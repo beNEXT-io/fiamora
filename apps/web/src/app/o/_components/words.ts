@@ -57,6 +57,7 @@ import type {
   LegalEntitySummary,
   MediationRow,
   MembershipRole,
+  NamedLeg,
   OperatorStanding,
   RevertSide,
   SeatRole,
@@ -2784,30 +2785,29 @@ export function chainAnswerWords(s: Pick<JudgedExternal["settlement"], "verdictA
 }
 
 /**
- * A settlement raised by others' legs, a line each — a participation where we
- * have one, "someone not on your books" where we do not, never a raw key —
- * or, with none, ruling 36's two: still coming, or finished and empty. The
- * refuse page's record, since desk chore 8c retired the tables that shared it.
+ * A settlement raised by others' legs, a line each — a party of ours BY NAME,
+ * as the queue names it (desk chore 9, R-43: the participation id the list it
+ * replaced printed is gone), "someone not on your books" where no account of
+ * ours holds the key, never a raw key — or, with none, ruling 36's two: still
+ * coming, or finished and empty. The refuse page's record, since desk chore 8c
+ * retired the tables that shared it; the names its own read's (`nameIngestedLegs`).
  */
-function ingestedLegLines(s: IngestedForRefusal["settlement"]): string[] {
-  if (s.legs.length === 0) return [s.ingestDisposition ? REFUSE_WORDS.noLegHere : REFUSE_WORDS.legsNotRead];
-  return s.legs.map(
-    (leg) =>
-      `leg ${leg.legId} · ${tokensWords(leg.amount)} · from ${leg.senderParticipationId ?? MEDIATE_WORDS.unknownParty} to ${leg.receiverParticipationId ?? MEDIATE_WORDS.unknownParty}`,
-  );
+function ingestedLegLines(s: IngestedForRefusal["settlement"], legs: readonly NamedLeg[]): string[] {
+  if (legs.length === 0) return [s.ingestDisposition ? REFUSE_WORDS.noLegHere : REFUSE_WORDS.legsNotRead];
+  return legs.map((leg) => `leg ${leg.legId} · ${tokensWords(leg.amount)} · from ${partyWords(leg.sender)} to ${partyWords(leg.receiver)}`);
 }
 
 /** A reference's short form, or that the chain has not yet named it — the refuse page's record. */
 const referenceCell = (settlementRef: string | null): string => (settlementRef ? truncate(settlementRef) : REFUSE_WORDS.referenceNotRecorded);
 
 /** The refuse page's record of the settlement (§3.3): reference, raised, the legs, the chain's status. */
-export function refuseRecordRows(row: IngestedForRefusal): readonly CaseRow[] {
+export function refuseRecordRows(row: IngestedForRefusal, legs: readonly NamedLeg[]): readonly CaseRow[] {
   const s = row.settlement;
   const k = REFUSE_WORDS.keys;
   return [
     { key: k.reference, lines: [referenceCell(s.settlementRef)] },
     { key: k.raised, lines: [afterLabel(raisedLine(s.raisedAt, s.createdAt), "raised ")] },
-    { key: k.legs, lines: ingestedLegLines(s) },
+    { key: k.legs, lines: ingestedLegLines(s, legs) },
     { key: k.chainStatus, lines: [`${chainStatusWords(s.chainStatus)}${s.chainStatus === 3 ? " · cleared" : ""}`] },
   ];
 }

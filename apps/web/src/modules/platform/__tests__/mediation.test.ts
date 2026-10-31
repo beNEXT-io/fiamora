@@ -158,7 +158,7 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
       kind: "issuance",
       state: "pending",
       parties: {
-        from: { kind: "issuer", name: W.entities.walkthrough.name },
+        from: { kind: "entity", name: W.entities.walkthrough.name },
         to: { kind: "investor", name: "Tom T." },
       },
       moreLegs: 0,
@@ -180,7 +180,7 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
     expect(b.get(S.sB1.id)).toMatchObject({
       kind: "issuance",
       state: "settled",
-      parties: { from: { kind: "issuer", name: W.entities.riverside.name }, to: { kind: "investor", name: W.people.ivy.email } },
+      parties: { from: { kind: "entity", name: W.entities.riverside.name }, to: { kind: "investor", name: W.people.ivy.email } },
       tokens: 40n,
       consideration: { amountMinor: 10_000n, currency: "GBP" },
       verdict: { id: W.verdicts.vSettleB1.id, action: "SETTLE", allowed: true, reasons: [], rulesetVersion: W.rulesets.settlement },
@@ -231,7 +231,7 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
       legs: [
         {
           legId: 0, tokens: 40n,
-          from: { kind: "issuer", name: W.entities.riverside.name },
+          from: { kind: "entity", name: W.entities.riverside.name },
           to: { kind: "investor", name: W.people.ivy.email },
           senderStatus: "affirmed", receiverStatus: "affirmed", mediatorStatus: "affirmed",
         },

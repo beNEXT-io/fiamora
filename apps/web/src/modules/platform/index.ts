@@ -1337,10 +1337,8 @@ export type SettlementKind = "issuance" | "external";
  * our investors by their display name else their address, or a key no
  * account of ours holds.
  */
-export type CaseParty =
-  | { kind: "issuer"; name: string }
-  | { kind: "investor"; name: string }
-  | { kind: "unknown" };
+/** A case's party — the one naming read's type (desk chore 9, addendum 1, C): `issuer` renamed `entity`, which no reader branched on. */
+export type CaseParty = PartyName;
 
 /** A verdict as the queue and the case file cite it: the codes and the version, never the investor's words. */
 export interface CaseVerdict {
@@ -1661,10 +1659,8 @@ interface CaseNames {
       status: string;
     }
   >;
-  /** A participation's person: the display name, else the address. */
-  participations: Map<string, string>;
-  /** A legal entity's name. */
-  entities: Map<string, string>;
+  /** A leg's party by name — `nameParties`, the one naming read (desk chore 9; R-43). */
+  party: (ref: ChainPartyRef) => PartyName;
 }
 
 /**
@@ -1677,9 +1673,11 @@ interface CaseNames {
  */
 async function caseNames(tenantId: string, assetId: string, settlements: readonly AssetSettlementView[]): Promise<CaseNames> {
   const orderIds = settlements.flatMap((s) => (s.orderId ? [s.orderId] : []));
-  const parties = settlements.flatMap((s) => s.legs.flatMap((leg) => [leg.sender, leg.receiver]));
-  const participationIds = [...new Set(parties.flatMap((p) => (p.kind === "investor" ? [p.participationId] : [])))];
-  const entityIds = [...new Set(parties.flatMap((p) => (p.kind === "issuer" ? [p.legalEntityId] : [])))];
+  // THE LEGS' PARTIES BY THE ONE NAMING READ (desk chore 9; R-43) — the orders' people are this read's own.
+  const party = await nameParties(
+    tenantId,
+    settlements.flatMap((s) => s.legs.flatMap((leg) => [leg.sender, leg.receiver])),
+  );
 
   const read = await withTenant(tenantId, async (tx) => {
     const [asset] = await tx
@@ -1707,25 +1705,11 @@ async function caseNames(tenantId: string, assetId: string, settlements: readonl
               and(eq(participations.tenantId, orders.tenantId), eq(participations.id, orders.participationId)),
             )
             .where(inArray(orders.id, orderIds));
-    const participationRows =
-      participationIds.length === 0
-        ? []
-        : await tx
-            .select({ id: participations.id, userId: participations.userId })
-            .from(participations)
-            .where(inArray(participations.id, participationIds));
-    const entityRows =
-      entityIds.length === 0
-        ? []
-        : await tx
-            .select({ id: legalEntities.id, name: legalEntities.legalName })
-            .from(legalEntities)
-            .where(inArray(legalEntities.id, entityIds));
-    return { asset, orderRows, participationRows, entityRows };
+    return { asset, orderRows };
   });
   if (!read.asset) throw new DeskRefusal();
 
-  const userIds = [...new Set([...read.orderRows.map((o) => o.userId), ...read.participationRows.map((p) => p.userId)])];
+  const userIds = [...new Set(read.orderRows.map((o) => o.userId))];
   const people =
     userIds.length === 0
       ? []
@@ -1748,8 +1732,7 @@ async function caseNames(tenantId: string, assetId: string, settlements: readonl
         },
       ]),
     ),
-    participations: new Map(read.participationRows.map((p) => [p.id, named(p.userId)])),
-    entities: new Map(read.entityRows.map((e) => [e.id, e.name])),
+    party,
   };
 }
 
@@ -1859,10 +1842,7 @@ function gateOf(facts: {
 
 /** A chain party as the platform names it. */
 function casePartyOf(ref: ChainPartyRef, names: CaseNames): CaseParty {
-  if (ref.kind === "unknown") return { kind: "unknown" };
-  const name = ref.kind === "investor" ? names.participations.get(ref.participationId) : names.entities.get(ref.legalEntityId);
-  if (name === undefined) throw new Error(`a settlement leg names ${ref.kind === "investor" ? "a participation" : "an entity"} this tenant does not hold`);
-  return { kind: ref.kind, name };
+  return names.party(ref);
 }
 
 /** A verdict as the case cites it. */
@@ -2050,7 +2030,7 @@ async function queueRowsOf(
       return {
         ...common,
         kind: "issuance",
-        parties: { from: { kind: "issuer", name: names.issuerOfRecord }, to: { kind: "investor", name: order.investor } },
+        parties: { from: { kind: "entity", name: names.issuerOfRecord }, to: { kind: "investor", name: order.investor } },
         moreLegs: 0,
         tokens: order.tokens,
         consideration: { amountMinor: considerationOf(order), currency: order.currency },
@@ -2405,13 +2385,48 @@ export type PartyName =
   | { kind: "unknown" };
 
 /**
- * THE ONE NAMING READ (desk chore 9; R-43). DESK CHORE 9, COMMIT 0 — a stub;
- * commit 1 reads the names.
+ * THE ONE NAMING READ (desk chore 9, the order §0.2; addendum 1, C; R-43):
+ * the parties the chain seam hands over as ids, named from `platform`'s own
+ * tables under the tenant — participations and entities by id — and the
+ * people from the identity table by id, the global table no tenant owns, as
+ * `listAssetSeats` reads it: the display name, else the address. Nothing is
+ * read for a list with no party of ours in it. A name that cannot be found is
+ * LOUD, never blank: every id came from a row this tenant holds, so a missing
+ * one is a defect, and a page that printed nothing for a party would hide it.
+ * The names are made where a page prints them and nowhere else — the case's
+ * parties, the cap table, the holders read, the refuse page's legs; a count
+ * needs none, and the verdict's recorded `context` keeps its ids.
  */
 export async function nameParties(tenantId: string, refs: readonly ChainPartyRef[]): Promise<(ref: ChainPartyRef) => PartyName> {
-  void tenantId;
-  void refs;
-  throw new Error("DESK CHORE 9, COMMIT 0 — nameParties is commit 1's");
+  const participationIds = [...new Set(refs.flatMap((r) => (r.kind === "investor" ? [r.participationId] : [])))];
+  const entityIds = [...new Set(refs.flatMap((r) => (r.kind === "issuer" ? [r.legalEntityId] : [])))];
+  const read =
+    participationIds.length === 0 && entityIds.length === 0
+      ? { participations: [], entities: [] }
+      : await withTenant(tenantId, async (tx) => ({
+          participations:
+            participationIds.length === 0
+              ? []
+              : await tx.select({ id: participations.id, userId: participations.userId }).from(participations).where(inArray(participations.id, participationIds)),
+          entities:
+            entityIds.length === 0
+              ? []
+              : await tx.select({ id: legalEntities.id, name: legalEntities.legalName }).from(legalEntities).where(inArray(legalEntities.id, entityIds)),
+        }));
+  const people = await peopleNamed(read.participations.map((p) => p.userId));
+  const personOf = new Map(read.participations.map((p) => [p.id, people.get(p.userId)]));
+  const entityOf = new Map(read.entities.map((e) => [e.id, e.name]));
+  return (ref) => {
+    if (ref.kind === "unknown") return { kind: "unknown" };
+    if (ref.kind === "investor") {
+      const name = personOf.get(ref.participationId);
+      if (name === undefined) throw new Error("a party names a participation this tenant does not hold, or a person the identity table does not");
+      return { kind: "investor", name };
+    }
+    const name = entityOf.get(ref.legalEntityId);
+    if (name === undefined) throw new Error("a party names an entity this tenant does not hold");
+    return { kind: "entity", name };
+  };
 }
 
 /** One leg of a stranger's settlement with its parties named — the refuse page's record (desk chore 9, addendum 1, C). */
@@ -2423,13 +2438,25 @@ export interface NamedLeg {
 }
 
 /**
- * THE REFUSE PAGE'S LEGS, NAMED (desk chore 9, addendum 1, C). DESK CHORE 9,
- * COMMIT 0 — a stub; commit 1 names them through `nameParties`.
+ * THE REFUSE PAGE'S LEGS, NAMED (desk chore 9, addendum 1, C; R-43): the
+ * page's own read, through `nameParties`, of one settlement's legs as the seam
+ * resolved them — a party of ours by name, an issuer's account by its entity,
+ * a key no account of ours holds unknown. `listIngestedForRefusal` does not
+ * name: it feeds the menu's count on every desk page, and a count needs none.
  */
 export async function nameIngestedLegs(tenantId: string, settlement: IngestedSettlementView): Promise<readonly NamedLeg[]> {
-  void tenantId;
-  void settlement;
-  throw new Error("DESK CHORE 9, COMMIT 0 — nameIngestedLegs is commit 1's");
+  const named = await nameParties(tenantId, settlement.legs.flatMap((leg) => [leg.sender, leg.receiver]));
+  return settlement.legs.map((leg) => ({ legId: leg.legId, amount: leg.amount, sender: named(leg.sender), receiver: named(leg.receiver) }));
+}
+
+/**
+ * THE REGISTER'S POSITIONS (desk chore 9, the order §0.3; addendum 1, I) —
+ * `holderOf`'s rule, once: the asset's own issuer's account is the remainder,
+ * never a position, and a zero is not a holder. The cap table, the holders
+ * read, the label's count and the audit's facts call it.
+ */
+function positionsOf(rows: readonly RegisterPosition[], issuerEntityId: string): RegisterPosition[] {
+  return rows.filter((p) => p.tokens !== 0n && !(p.party.kind === "issuer" && p.party.legalEntityId === issuerEntityId));
 }
 
 /** One holder of the register at a block (desk chore 9, the order §0.3; addendum 1, A). */
@@ -2477,33 +2504,106 @@ export type HoldersView =
     };
 
 /**
- * WHO READS AN ASSET'S HOLDERS (desk chore 9, ruling 9.1). DESK CHORE 9,
- * COMMIT 0 — a stub that admits nobody; commit 1 writes the rule.
+ * WHO READS AN ASSET'S HOLDERS (desk chore 9, the order §0.3; ruling 9.1):
+ * the operator's owner or an admin, the issuer seat, the auditor seat — and
+ * not the mediator, who judges settlements and has no stake in the register.
+ * ONE PREDICATE, the Holders tab's rule (`TAB_RULES`) and its read's gate
+ * (`holdersReaderOn`), so the tab and the read cannot disagree.
  */
 export function readsHolders(standing: AssetStanding): boolean {
-  void standing;
-  return false;
+  return standing.holdsOperator || standing.roles.includes("issuer") || standing.roles.includes("auditor");
+}
+
+/**
+ * THE HOLDERS' READER GATE (desk chore 9, the order §0.3): `readsHolders` over
+ * the desk's standing on THIS asset — the resolver's seats, never a second
+ * read of them, and the membership; one refusal, the desk's, for every
+ * reason; an id that is not one refused before it is sent anywhere. The owner
+ * or an admin is admitted by membership, as `settlementsReaderOn` admits them:
+ * the read runs under the desk's tenant, so another operator's asset is no row.
+ */
+function holdersReaderOn(desk: Desk, assetId: string): { tenantId: string; assetId: string } {
+  const input = parse(deskSchema, desk);
+  const wanted = z.string().uuid().safeParse(assetId);
+  if (!wanted.success) throw new DeskRefusal();
+  const roles = input.seats.filter((seat) => seat.assetId === wanted.data).map((seat) => seat.role);
+  if (!readsHolders({ roles, holdsOperator: ownsOrAdministers(desk) })) throw new DeskRefusal();
+  return { tenantId: input.tenantId, assetId: wanted.data };
+}
+
+/** The asset as the holders read needs it, the chain's row and the cursor — or the desk's refusal where it is no row. */
+async function holdersFacts(scope: { tenantId: string; assetId: string }) {
+  const seam = new ChainSeam();
+  const [asset, chain, cursor] = await Promise.all([
+    withTenant(scope.tenantId, async (tx) => {
+      const [row] = await tx
+        .select({ name: assets.name, declared: assets.totalSupply, entityId: assets.legalEntityId, issuer: legalEntities.legalName })
+        .from(assets)
+        .innerJoin(legalEntities, eq(legalEntities.id, assets.legalEntityId))
+        .where(eq(assets.id, scope.assetId));
+      return row;
+    }),
+    seam.chainAssetFor(scope),
+    seam.interpreterCursor(),
+  ]);
+  if (!asset) throw new DeskRefusal();
+  return { seam, asset, chain, cursor };
 }
 
 /**
  * THE REGISTER AT A BLOCK, NAMED (desk chore 9, the order §0.3; addendum 1,
- * A). DESK CHORE 9, COMMIT 0 — a stub; commit 1 reads it.
+ * A) — the Holders tab's read and its file's. The register summed to the
+ * block `blockFor` chooses: the interpreter's cursor by default, a block at or
+ * below it when asked, refused above it or with no cursor. Every holder named
+ * by the one naming read and keyed by its account, with what it holds, its
+ * first and last row's block clock and the settlements that moved it; the
+ * asset's own issuer the remainder and never a row, a zero no holder
+ * (`positionsOf`); the totals — issued, Σ positions; unissued, declared −
+ * issued; the issuer's name. Ordered by key, and NOTHING ABOUT THE VIEW'S
+ * ORDER OR CUT: those are the page's, and the file's (`holders.ts`). An asset
+ * with no on-chain id has no register to read, and says so.
  */
 export async function readHolders(desk: Desk, assetId: string, options: { block?: bigint | null } = {}): Promise<HoldersView> {
-  void desk;
-  void assetId;
-  void options;
-  throw new Error("DESK CHORE 9, COMMIT 0 — readHolders is commit 1's");
+  const scope = holdersReaderOn(desk, assetId);
+  const { seam, asset, chain, cursor } = await holdersFacts(scope);
+  if (!isTokenised(chain)) return { tokenised: false, assetId: scope.assetId };
+  const base = {
+    tokenised: true as const,
+    assetId: scope.assetId,
+    assetName: asset.name,
+    decimals: chain.decimals,
+    declared: asset.declared,
+    issuer: asset.issuer,
+    cursor: cursor ? { block: cursor.block } : null,
+  };
+  const choice = blockFor(cursor?.block ?? null, options.block ?? null);
+  if ("refused" in choice) {
+    return {
+      ...base,
+      register: choice.refused === "above-cursor" ? { kind: "refused", reason: "above-cursor", requested: choice.requested, cursor: choice.cursor } : { kind: "refused", reason: "no-cursor" },
+    };
+  }
+  const positions = positionsOf(await seam.holdingsAt(scope, choice.block), asset.entityId);
+  const named = await nameParties(scope.tenantId, positions.map((p) => p.party));
+  const holders = positions.map(
+    (p): RegisterHolder => ({ accountKey: p.accountKey, party: named(p.party), held: p.tokens, since: p.since, lastSettled: p.lastSettled, settlements: p.settlements }),
+  );
+  const issued = holders.reduce((total, holder) => total + holder.held, 0n);
+  return { ...base, register: { kind: "read", block: choice.block, basis: choice.basis, holders, issued, unissued: asset.declared - issued } };
 }
 
 /**
- * THE HOLDERS AT THE CURSOR, COUNTED — the live tab's label (desk chore 9,
- * the order §0.4). DESK CHORE 9, COMMIT 0 — a stub; commit 1 counts.
+ * THE HOLDERS AT THE CURSOR, COUNTED — the live tab's label, `Holders · n`
+ * (desk chore 9, the order §0.4; addendum 1, A): the register read at the
+ * cursor through the same gate and the same positions rule, and no names — a
+ * count needs none. Null where the asset is not tokenised or no cursor is
+ * recorded: the label then carries no count.
  */
 export async function countHolders(desk: Desk, assetId: string): Promise<number | null> {
-  void desk;
-  void assetId;
-  throw new Error("DESK CHORE 9, COMMIT 0 — countHolders is commit 1's");
+  const scope = holdersReaderOn(desk, assetId);
+  const { seam, asset, chain, cursor } = await holdersFacts(scope);
+  if (!isTokenised(chain) || cursor === null) return null;
+  return positionsOf(await seam.holdingsAt(scope, cursor.block), asset.entityId).length;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2511,12 +2611,12 @@ export async function countHolders(desk: Desk, assetId: string): Promise<number 
 /* coverage, evidence completeness, exceptions (SPEC-0005 C3)          */
 /* ------------------------------------------------------------------ */
 
-/** A holder as the platform names it: one of our investors, or a key no account of ours holds. */
-export type AuditHolderParty =
-  | { kind: "investor"; name: string }
-  /** An issuer account of an entity other than this asset's issuer — named by the entity, a holder like any other. */
-  | { kind: "entity"; name: string }
-  | { kind: "unknown" };
+/**
+ * A holder as the platform names it — the one naming read's type (desk chore 9, addendum 1, C): one of our
+ * investors, an issuer account of an entity other than this asset's issuer — named by the entity, a holder like
+ * any other — or a key no account of ours holds.
+ */
+export type AuditHolderParty = PartyName;
 
 /** One line of the cap table: the account, who it is, and its position as at the block. */
 export interface AuditHolder {
@@ -3213,52 +3313,12 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
   ]);
   const atBlock = "refused" in choice ? [] : choice.block === cursor?.block ? atCursor : await seam.holdingsAt(scope, choice.block);
 
-  // THE NAMES, from `platform`'s own tables under the asset's tenant; the
-  // people from the identity table by id, as `caseNames` reads them.
-  const positions = [...atCursor, ...atBlock];
-  const participationIds = [...new Set(positions.flatMap((p) => (p.party.kind === "investor" ? [p.party.participationId] : [])))];
-  const entityIds = [
-    ...new Set(positions.flatMap((p) => (p.party.kind === "issuer" && p.party.legalEntityId !== asset.entityId ? [p.party.legalEntityId] : []))),
-  ];
-  const read = await withTenant(scope.tenantId, async (tx) => ({
-    participations:
-      participationIds.length === 0
-        ? []
-        : await tx.select({ id: participations.id, userId: participations.userId }).from(participations).where(inArray(participations.id, participationIds)),
-    entities:
-      entityIds.length === 0
-        ? []
-        : await tx.select({ id: legalEntities.id, name: legalEntities.legalName }).from(legalEntities).where(inArray(legalEntities.id, entityIds)),
-  }));
-  const userIds = [...new Set(read.participations.map((p) => p.userId))];
-  const people =
-    userIds.length === 0
-      ? []
-      : await db.select({ id: users.id, email: users.email, displayName: users.displayName }).from(users).where(inArray(users.id, userIds));
-  const personOf = new Map(people.map((person) => [person.id, person.displayName ?? person.email]));
-  const participationName = new Map(read.participations.map((p) => [p.id, personOf.get(p.userId)]));
-  const entityName = new Map(read.entities.map((e) => [e.id, e.name]));
-
-  /** A position's holder, or null for the asset's own issuer — the remainder, never a holder. */
-  const holderOf = (position: RegisterPosition): AuditHolder | null => {
-    const party = position.party;
-    if (party.kind === "issuer" && party.legalEntityId === asset.entityId) return null;
-    if (party.kind === "investor") {
-      const name = participationName.get(party.participationId);
-      if (name === undefined) throw new Error("a register account names a participation this tenant does not hold");
-      return { accountKey: position.accountKey, party: { kind: "investor", name }, tokens: position.tokens };
-    }
-    if (party.kind === "issuer") {
-      const name = entityName.get(party.legalEntityId);
-      if (name === undefined) throw new Error("a register account names an entity this tenant does not hold");
-      return { accountKey: position.accountKey, party: { kind: "entity", name }, tokens: position.tokens };
-    }
-    return { accountKey: position.accountKey, party: { kind: "unknown" }, tokens: position.tokens };
-  };
+  // THE NAMES, BY THE ONE NAMING READ (desk chore 9; R-43) — of the positions alone: the asset's own issuer is
+  // the remainder, never a holder, and a zero is not a holder (`positionsOf`, the rule's one home).
+  const named = await nameParties(scope.tenantId, [...positionsOf(atCursor, asset.entityId), ...positionsOf(atBlock, asset.entityId)].map((p) => p.party));
   const holdersOf = (rows: readonly RegisterPosition[]): AuditHolder[] =>
-    rows
-      .map(holderOf)
-      .filter((holder): holder is AuditHolder => holder !== null && holder.tokens !== 0n)
+    positionsOf(rows, asset.entityId)
+      .map((position): AuditHolder => ({ accountKey: position.accountKey, party: named(position.party), tokens: position.tokens }))
       .sort((a, b) => (a.tokens > b.tokens ? -1 : a.tokens < b.tokens ? 1 : a.accountKey < b.accountKey ? -1 : 1));
   const sum = (holders: readonly AuditHolder[]): bigint => holders.reduce((total, holder) => total + holder.tokens, 0n);
 
@@ -3665,7 +3725,8 @@ async function assetFacts(scope: { tenantId: string; assetId: string }): Promise
     seam.evidenceOfAsset(scope),
   ]);
   const ordered = [...settlements].sort(byCreated);
-  const positions = atCursor.filter((position) => !(position.party.kind === "issuer" && position.party.legalEntityId === asset.entityId));
+  // THE POSITIONS' ONE RULE (desk chore 9, addendum 1, I): the issuer's remainder out, a zero dropped — no names.
+  const positions = positionsOf(atCursor, asset.entityId);
   const inPositions = positions.reduce((total, position) => total + position.tokens, 0n);
   const settled = ordered.filter((s) => s.domainState === "settled");
   const deciding = await decidingVerdicts(scope.tenantId, settled);

@@ -1248,7 +1248,7 @@ const queueRow = (over: Partial<MediationRow> = {}): MediationRow => ({
   settlementId: "dc8a0000-0002-4000-8000-000000000001",
   kind: "issuance",
   state: "pending",
-  parties: { from: { kind: "issuer", name: "Walkthrough Holdings Ltd" }, to: { kind: "investor", name: "Tom R." } },
+  parties: { from: { kind: "entity", name: "Walkthrough Holdings Ltd" }, to: { kind: "investor", name: "Tom R." } },
   moreLegs: 0,
   tokens: 105n,
   consideration: { amountMinor: 131250n, currency: "GBP" },
@@ -1510,7 +1510,7 @@ const caseFile = (over: Partial<CaseFile> = {}): CaseFile => ({
     {
       legId: 0,
       tokens: 100n,
-      from: { kind: "issuer", name: "Walkthrough Holdings Ltd" },
+      from: { kind: "entity", name: "Walkthrough Holdings Ltd" },
       to: { kind: "investor", name: "Tom R." },
       senderStatus: "affirmed",
       receiverStatus: "affirmed",
@@ -1899,7 +1899,12 @@ describe("desk chore 8a — the Settlements tab and the refuse page (§3.3, §3.
       assetId: "a5537000-0001-4000-8000-000000000001",
       createdAt: utc(2026, 9, 9, 0, 5),
       raisedAt: utc(2026, 9, 8, 23, 59),
-      legs: [{ legId: 0, amount: 250n, senderParticipationId: "9a5c0000-0001-4000-8000-000000000001", receiverParticipationId: null }],
+      legs: [
+        {
+          legId: 0, amount: 250n, senderParticipationId: "9a5c0000-0001-4000-8000-000000000001", receiverParticipationId: null,
+          sender: { kind: "investor", participationId: "9a5c0000-0001-4000-8000-000000000001" }, receiver: { kind: "unknown" },
+        },
+      ],
       allPartiesKnown: false,
       ingestDisposition: "recorded",
       chainStatus: 0,
@@ -1975,13 +1980,19 @@ describe("desk chore 8a — the Settlements tab and the refuse page (§3.3, §3.
       "Refusing records your verdict now; the chain's rejection lands when the runner signs it, and the row stays listed until the chain says so.",
     );
     expect(REFUSE_WORDS.button).toBe("Refuse this settlement");
-    expect(refuseRecordRows(awaiting())).toEqual([
+    // DESK CHORE 9 (R-43; addendum 1, C): the legs as the page's own read names them — the party by name, never its id.
+    const named = [{ legId: 0, amount: 250n, sender: { kind: "investor" as const, name: "Tom R." }, receiver: { kind: "unknown" as const } }];
+    expect(refuseRecordRows(awaiting(), named)).toEqual([
       { key: "reference", lines: ["0xea2601eb…cce673"] },
       { key: "raised", lines: ["8 Sep 2026, 23:59 UTC"] },
-      { key: "legs", lines: ["leg 0 · 250 tokens · from 9a5c0000-0001-4000-8000-000000000001 to someone not on your books"] },
+      { key: "legs", lines: ["leg 0 · 250 tokens · from Tom R. to someone not on your books"] },
       { key: "chain status", lines: ["pending"] },
     ]);
-    const bare = refuseRecordRows(awaiting({ raisedAt: null, legs: [], ingestDisposition: null, chainStatus: null }));
+    expect(refuseRecordRows(awaiting(), [{ ...named[0]!, sender: { kind: "entity", name: "Riverside Developments Ltd" } }])[2]).toEqual({
+      key: "legs",
+      lines: ["leg 0 · 250 tokens · from Riverside Developments Ltd to someone not on your books"],
+    });
+    const bare = refuseRecordRows(awaiting({ raisedAt: null, legs: [], ingestDisposition: null, chainStatus: null }), []);
     expect(bare).toEqual([
       { key: "reference", lines: ["0xea2601eb…cce673"] },
       { key: "raised", lines: ["9 Sep 2026, 00:05 UTC (our clock — no block time on this row)"] },

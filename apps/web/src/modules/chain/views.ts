@@ -385,6 +385,14 @@ export interface IngestedLegView {
   readonly senderParticipationId: string | null;
   /** Null when the receiver is a counterparty we have never provisioned. */
   readonly receiverParticipationId: string | null;
+  /**
+   * WHO EACH SIDE IS AS THE SEAM'S ONE RESOLVER SAYS IT (desk chore 9,
+   * addendum 1, B; R-43): `partiesOf`, which knows an issuer's account as well
+   * as an investor's — ids, never names. The participation ids above stay:
+   * R2's fold and the verdict's recorded context are theirs.
+   */
+  readonly sender: ChainPartyRef;
+  readonly receiver: ChainPartyRef;
 }
 
 /**
