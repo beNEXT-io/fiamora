@@ -70,6 +70,16 @@ describe.runIf(UNDER_GATE)("the holders read and the one naming read (desk chore
   beforeAll(async () => {
     owner = ownerPool();
     await plantMediationWorld(owner, W, { onChainIds: true });
+    // A ROUND TRIP ON F THAT NETS TO ZERO (the review's finding, commit 6): 3 to a key no account of ours holds and 3
+    // back, below the cursor — so a zero position stands in F's register, and a read that kept it as a holder would
+    // show it, and count it. This file's own rows, under its namespace's keys; swept with the world.
+    for (const [delta, block] of [[3n, 8_000_360n], [-3n, 8_000_370n]] as const) {
+      await owner.query(
+        `insert into chain_holdings_events (tenant_id, chain_asset_id, account_public_key, delta, block_number, event_index, observed_at, block_time, created_at)
+         values ($1, $2, $3, $4, $5, 1, $6, $6, $6)`,
+        [H.id, W.assets.f.chainId, W.keys.stranger, delta.toString(), block.toString(), W.at(5.97)],
+      );
+    }
     held = await holdCursor({ interpreter: { block: CURSOR, at: W.at(7) } });
     tom = await resolveDesk(W.people.tom.id, H.slug);
     priya = await resolveDesk(W.people.priya.id, H.slug);
@@ -159,7 +169,7 @@ describe.runIf(UNDER_GATE)("the holders read and the one naming read (desk chore
     expect(await readHolders(tom, W.assets.g.id)).toEqual({ tokenised: false, assetId: W.assets.g.id });
   });
 
-  it("the holders — another entity's issuer account is a holder named by its entity, never the remainder; 5 above the cursor counted nowhere", async () => {
+  it("the holders — another entity's issuer account is a holder named by its entity, never the remainder; 5 above the cursor counted nowhere; a position that nets to zero no holder", async () => {
     const view = await readHolders(tom, W.assets.f.id);
     if (!view.tokenised || view.register.kind !== "read") throw new Error("read");
     expect(byKey(view.register.holders)).toEqual(
@@ -173,6 +183,7 @@ describe.runIf(UNDER_GATE)("the holders read and the one naming read (desk chore
 
   it("the label's count — the holders at the cursor, for a reader the tab is live for; none where the asset is not tokenised", async () => {
     expect(await countHolders(tom, D())).toBe(2);
+    // F: Tom and the other entity — the stranger's round trip, netting to zero, counted nowhere.
     expect(await countHolders(tom, W.assets.f.id)).toBe(2);
     expect(await countHolders(tom, W.assets.g.id)).toBeNull();
     await expect(countHolders(priya, D())).rejects.toBeInstanceOf(DeskRefusal);

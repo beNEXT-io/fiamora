@@ -143,9 +143,17 @@
  * `FIXTURE_CHAIN=sweep` removes the layer's rows and nothing else — the
  * platform layer and the people stay — children first, with a check broader
  * than its delete, naming what it removed. It is the fixture's second
- * deletion, and it deletes the layer's own verdicts: lawful only because the
- * layer is never history — refused where a gateway watches, and never planted
- * on the founder's database.
+ * deletion, and it deletes the layer's own verdicts and, since desk chore 9,
+ * its own rows of `chain_holdings_events` — both INSERT-only for the app and
+ * the gateway: lawful only because the layer is never history — refused where
+ * a gateway watches, and never planted on the founder's database.
+ *
+ * A DATABASE PLANTED BEFORE DESK CHORE 9 holds the layer under its old ids and
+ * references (R-40 (a)'s re-cut). Planting over it is refused — a duplicate
+ * key, nothing kept — so sweep first: the sweep finds the layer's orders by
+ * their client reference as well as their ids, and takes an old layer whole
+ * (measured on the scratch: 0 rows of the layer remain, and the plant after
+ * it is the new layer, its attestation re-cut).
  *
  * # What it does not plant, and says so
  *
@@ -2383,14 +2391,24 @@ export async function sweepChainLayer(client, fixture) {
     ])
   ).rows.map((row) => row.id);
   const w1 = chain.w1;
-  const orderIds = [...chain.settlements.filter((s) => s.order).map((s) => s.order.id), ...w1.cases.map((c) => c.order.id)];
+  // THE LAYER'S ORDERS BY THEIR CLIENT REFERENCE AS WELL AS THEIR IDS (desk chore 9): R-40 (a)'s re-cut gave them new
+  // ids, so a database planted before it holds them under the old — found here by the reference the layer gives each,
+  // under the operator, and swept as the layer's own, their postings, referrals and events with them.
+  const layerOrders = [...chain.settlements.filter((s) => s.order).map((s) => s.order), ...w1.cases.map((c) => c.order)];
+  const foundOrders = new Map(
+    (await client.query(`select client_ref, id from orders where tenant_id = $1 and client_ref = any($2::text[])`, [halford.id, layerOrders.map((o) => o.clientRef)])).rows.map(
+      (row) => [row.client_ref, row.id],
+    ),
+  );
+  const orderIdOf = (order) => foundOrders.get(order.clientRef) ?? order.id;
+  const orderIds = [...new Set([...layerOrders.map((o) => o.id), ...layerOrders.map(orderIdOf)])];
   const verdictIds = [
     ...chain.settlements.flatMap((s) => [s.investVerdict, s.settleVerdict, s.refuseVerdict].filter(Boolean).map((v) => v.id)),
     ...w1.cases.flatMap((c) => [c.investVerdict, c.settleVerdict, c.decision?.verdict].filter(Boolean).map((v) => v.id)),
   ];
   const jobIds = [...chain.settlements.flatMap((s) => s.jobs.map((job) => job.id)), ...w1.cases.flatMap((c) => c.jobs.map((job) => job.id))];
   const postingReferences = w1.cases.flatMap((c) =>
-    [`order.accepted:${c.order.id}`, ...(c.refusedPosting ? [`order.refused:${c.order.id}`] : [])].flatMap((ref) => [`${ref}#debit`, `${ref}#credit`]),
+    [`order.accepted:${orderIdOf(c.order)}`, ...(c.refusedPosting ? [`order.refused:${orderIdOf(c.order)}`] : [])].flatMap((ref) => [`${ref}#debit`, `${ref}#credit`]),
   );
 
   const removed = {};
@@ -2455,7 +2473,7 @@ export async function sweepChainLayer(client, fixture) {
   ];
   const layerReferences = [
     `offering.published:${w1.offering.id}`,
-    ...w1.cases.flatMap((c) => [decidedEventReference(c.id), returnedEventReference(c.order.id)]),
+    ...w1.cases.flatMap((c) => [decidedEventReference(c.id), returnedEventReference(orderIdOf(c.order))]),
     exceptionEventReference(w2.explained.id),
     attestationEventReference(w2.attestation.id),
     ...auditorReferences,

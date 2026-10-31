@@ -163,8 +163,12 @@ export function csvHref(base: string, state: Pick<HoldersState, "q" | "sort" | "
  */
 export function ofIssued(held: bigint, issued: bigint): string {
   if (issued <= 0n) return "0.0";
-  const tenths = (held * 2000n + issued) / (2n * issued);
-  return `${tenths / 10n}.${tenths % 10n}`;
+  // A NEGATIVE POSITION (a gap in the projection, an issuer's key no account records) keeps its sign once, in front —
+  // never `-8.-9`; the magnitude is rounded half up as any other.
+  const sign = held < 0n ? "-" : "";
+  const magnitude = held < 0n ? -held : held;
+  const tenths = (magnitude * 2000n + issued) / (2n * issued);
+  return `${sign}${tenths / 10n}.${tenths % 10n}`;
 }
 
 /** THE CSV'S HEADER (§0.6; ruling 9.4). */
@@ -175,6 +179,20 @@ function field(value: string): string {
   return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
 }
 
+/**
+ * A NAME A SPREADSHEET WILL NOT RUN (desk chore 9, the review's finding): a
+ * legal entity's name is free text and a person's falls back to an address, so
+ * one opening with `=`, `+`, `-`, `@`, a tab or a carriage return would be read
+ * by Excel as a formula. Such a name gains a leading `'` — the spreadsheet's
+ * own mark for "this is text" — and only the name: every other field is
+ * written by the platform (a key, a figure, a day).
+ */
+const inert = (name: string): string => (/^[=+\-@\t\r]/.test(name) ? `'${name}` : name);
+
+/** A figure unformatted: the asset's decimals as the point, no grouping, a negative's sign in front. */
+const plainTokens = (amount: bigint, decimals: number): string =>
+  `${amount < 0n ? "-" : ""}${formatTokenAmount(amount < 0n ? -amount : amount, decimals).replaceAll(",", "")}`;
+
 /** An ISO day, or empty where the clock is unknown. */
 const isoDay = (d: Date | null): string => (d === null ? "" : d.toISOString().slice(0, 10));
 
@@ -182,18 +200,18 @@ const isoDay = (d: Date | null): string => (d === null ? "" : d.toISOString().sl
  * THE CSV (§0.6; ruling 9.4): the header, then every row given, in the order
  * given — the view unpaged — the full key, the figures unformatted (the
  * asset's decimals as its point, no grouping), a holder known only by key
- * with an empty `holder`; `\r\n` line ends, no BOM, no totals row: a
- * spreadsheet sums, and the page shows the totals.
+ * with an empty `holder`, a name a spreadsheet would run made inert; `\r\n`
+ * line ends, no BOM, no totals row: a spreadsheet sums, and the page shows
+ * the totals.
  */
 export function csvOf(rows: readonly RegisterHolder[], issued: bigint, decimals: number): string {
-  const plain = (amount: bigint) => formatTokenAmount(amount, decimals).replaceAll(",", "");
   return [
     CSV_HEADER.join(","),
     ...rows.map((row) =>
       [
-        row.party.kind === "unknown" ? "" : row.party.name,
+        row.party.kind === "unknown" ? "" : inert(row.party.name),
         row.accountKey,
-        plain(row.held),
+        plainTokens(row.held, decimals),
         ofIssued(row.held, issued),
         isoDay(row.since),
         isoDay(row.lastSettled),
