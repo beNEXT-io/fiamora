@@ -972,6 +972,8 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       "chain_settlement_legs",
       "chain_jobs",
       "chain_evidence",
+      // DESK CHORE 9: B's register.
+      "chain_holdings_events",
       "offerings",
       "orders",
       "verdicts",
@@ -1322,7 +1324,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     expect(second.report.chain.planted).toEqual([]);
   });
 
-  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 300 (C3's 200, W1's affirmed 100) · in positions 0, seven evidence steps missing — two of them the floor's (W3) — one side's revert not completed, and the one event the fixture leaves out on purpose (W2's fifth kind) — ten exceptions, every one open but the revert, which Priya explained (addendum 1's numbers, addendum 2's fifth step, W1's four cases, which owe none, W2's §7 and W3's floor)", async () => {
+  it("7b · C3 — the layer's B through the audit, as Priya its auditor reads it: settled 300 (C3's 200, W1's affirmed 100) · in positions 300, Tom alone (desk chore 9's register), seven evidence steps missing — two of them the floor's (W3) — one side's revert not completed, and the one event the fixture leaves out on purpose (W2's fifth kind) — nine exceptions, every one open but the revert, which Priya explained (addendum 1's numbers, addendum 2's fifth step, W1's four cases, which owe none, W2's §7, W3's floor and desk chore 9's register)", async () => {
     await setUp();
     await c1dRun("plant");
     const desk = await resolveDesk(await c1dPersonId(C1D_PRIYA), C1D_OPERATOR);
@@ -1331,11 +1333,16 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     try {
       const audit = await readAudit(desk, C1D_ASSET.B);
       expect(audit.tokenised).toBe(true);
-      // THE CASE THE FOURTH FIGURE EXISTS FOR: the register carries none of the 200 settled.
+      // DESK CHORE 9 (the order §0.8; addendum 1, D): THE REGISTER PLANTED HONESTLY — the two settlements that
+      // delivered, 200 and W1's affirmed 100, both to Tom — so the four agree, and the supply's exception is gone.
       // W1 (commit 7, declared): its affirmed 100 is settled too, and covered —
       // by a person's decision, named for what it was.
       expect(audit.supply).toEqual({
-        declared: 1000n, chainReported: 1000n, settled: 300n, inPositions: 0n, agree: false, disagreements: ["positions-vs-settled"],
+        declared: 1000n, chainReported: 1000n, settled: 300n, inPositions: 300n, agree: true, disagreements: [],
+      });
+      expect(audit.capTable).toMatchObject({
+        kind: "read", block: 2000n, basis: "cursor", inPositions: 300n, unissued: 700n,
+        holders: [{ party: { kind: "investor", name: "Tom R." }, tokens: 300n }],
       });
       expect(audit.coverage).toMatchObject({
         settled: 2,
@@ -1364,7 +1371,6 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
           x.detail.kind === "evidence" ? x.detail.step : x.detail.kind === "supply" ? x.detail.disagreement : null,
         ]),
       ).toEqual([
-        ["supply", null, "positions-vs-settled"],
         // W2's FIFTH KIND (R-22) FINDS WHAT W1 NOTICED — and W2 commit 9 writes it (§7), all but the
         // affirmed case's `SettlementDecided`, LEFT OUT ON PURPOSE: B's one `event` exception.
         ["event", c1dId("001b", "01"), null],
@@ -1381,7 +1387,6 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       ]);
       // EVERY ONE OPEN BUT THE STRANGER'S REVERT, WHICH PRIYA EXPLAINED (W2 §7).
       expect(audit.exceptions.map((x) => [x.kind, x.status])).toEqual([
-        ["supply", "open"],
         ["event", "open"],
         ["evidence", "open"],
         ["revert", "explained"],
@@ -1395,6 +1400,58 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     } finally {
       await held.release();
     }
+  });
+
+  it("7c · desk chore 9 — B's register, Tom alone: the two settlements that delivered, a claim's two deltas each at the layer's coordinates, every clock the settlement's settled_at; the stranger holds nothing; every short form its own (R-40 (a)); the issuer's account registered by the burst (R-40 (b))", async () => {
+    await setUp();
+    await c1dRun("plant");
+    const fixture = deskFixture(C1D);
+    const tomKey = fixture.chain.investorAccount.accountKey;
+    const issuerKey = fixture.chain.issuerAccount.accountKey;
+    const rows = (
+      await c1dOwner.query(
+        `select h.block_number::text as block, h.event_index, h.delta::text as delta, h.settlement_id,
+                h.account_public_key = $2 as tom, h.account_public_key = $3 as issuer,
+                h.block_time = s.settled_at and h.observed_at = s.settled_at as at_settled
+           from chain_holdings_events h join chain_assets a on a.id = h.chain_asset_id
+           join chain_settlements s on s.id = h.settlement_id
+          where a.asset_id = $1 order by h.block_number, h.event_index, h.delta`,
+        [C1D_ASSET.B, tomKey, issuerKey],
+      )
+    ).rows;
+    expect(rows).toEqual([
+      { block: "1003", event_index: 2, delta: "-200", settlement_id: c1dId("0015", "02"), tom: false, issuer: true, at_settled: true },
+      { block: "1003", event_index: 2, delta: "200", settlement_id: c1dId("0015", "02"), tom: true, issuer: false, at_settled: true },
+      { block: "1011", event_index: 1, delta: "-100", settlement_id: c1dId("001b", "01"), tom: false, issuer: true, at_settled: true },
+      { block: "1011", event_index: 1, delta: "100", settlement_id: c1dId("001b", "01"), tom: true, issuer: false, at_settled: true },
+    ]);
+    // A REJECTED SETTLEMENT MOVED NOTHING: the stranger of the rejected·external one holds no row.
+    const stranger = await c1dOwner.query(`select count(*)::int as n from chain_holdings_events where account_public_key = $1`, [fixture.chain.stranger]);
+    expect(stranger.rows[0].n).toBe(0);
+
+    // R-40 (a): EVERY SHORT FORM ITS OWN — a reference's first four bytes and last three; an order's first eight characters.
+    const refs = (await c1dOwner.query(`select encode(settlement_ref, 'hex') as ref from chain_settlements s join chain_assets a on a.id = s.chain_asset_id where a.asset_id = $1`, [C1D_ASSET.B])).rows.map(
+      (row) => `0x${row.ref.slice(0, 8)}…${row.ref.slice(-6)}`,
+    );
+    expect(refs).toHaveLength(8);
+    expect(new Set(refs).size, `the references' short forms: ${refs.join(", ")}`).toBe(8);
+    expect(refs.every((ref) => ref.startsWith(`0x${C1D.idPrefix}…`)), "the namespace's four bytes still lead").toBe(true);
+    const orders = [...fixture.chain.settlements.filter((s) => s.order).map((s) => s.order.id), ...fixture.chain.w1.cases.map((c) => c.order.id)];
+    expect(new Set(orders.map((id) => id.slice(0, 8))).size, `the orders' short forms: ${orders.map((id) => id.slice(0, 8)).join(", ")}`).toBe(6);
+    // …AND THE PARTITIONS HOLD (rule 27): every order opens with its namespace's first six, none with a namespace whole.
+    for (const id of orders) {
+      expect(id.startsWith(C1D.idPrefix.slice(0, 6)), id).toBe(true);
+      expect(["de5cf1a7", "de5c7e57", "de5cc1d0"].includes(id.slice(0, 8)), id).toBe(false);
+    }
+
+    // R-40 (b): THE ISSUER'S ACCOUNT REGISTERED BY THE BURST — its clock the burst's `register_accounts`, after B's chain row.
+    const registered = await c1dOwner.query(
+      `select i.registered_at = e.observed_at as at_burst, i.registered_at >= a.created_at as after_row
+         from chain_issuer_accounts i, chain_assets a, chain_evidence e
+        where i.account_public_key = $1 and a.asset_id = $2 and e.chain_asset_id = a.id and e.step = 'register_accounts'`,
+      [issuerKey, C1D_ASSET.B],
+    );
+    expect(registered.rows).toEqual([{ at_burst: true, after_row: true }]);
   });
 
   it("8 · the layer's sweep removes the layer and names what it removed — the platform layer and the people untouched, and a check broader than the delete", async () => {
@@ -1432,6 +1489,8 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       ledger_entries: 10,
       ledger_accounts: 1,
       chain_evidence: 28,
+      // DESK CHORE 9 (the order §0.8): B's register — two claims, two deltas each.
+      chain_holdings_events: 4,
       chain_jobs: 17,
       chain_settlement_legs: 8,
       chain_settlements: 8,
@@ -1448,7 +1507,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     expect(Object.values(swept.left).every((n) => n === 0), `left: ${JSON.stringify(swept.left)}`).toBe(true);
 
     const after = await c1dCounts();
-    for (const table of ["chain_asset_seats", "chain_issuer_accounts", "chain_investor_accounts", "chain_settlements", "chain_settlement_legs", "chain_evidence"]) {
+    for (const table of ["chain_asset_seats", "chain_issuer_accounts", "chain_investor_accounts", "chain_settlements", "chain_settlement_legs", "chain_evidence", "chain_holdings_events"]) {
       expect(after[table], table).toBe(0);
     }
     // NOT ZERO, BY DIFFERENCE: test 3's real order — click 8's — raised a

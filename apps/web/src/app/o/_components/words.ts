@@ -2934,7 +2934,9 @@ export function holdersRows(holders: readonly AuditHolder[], decimals: number): 
  * taken for the checks' own; the holders' table behind its disclosure, and no
  * disclosure where there is nothing to open (A2).
  */
-export function capTableCard(view: TokenisedAudit, now: Date): AuditCardView {
+export function capTableCard(view: TokenisedAudit, now: Date, holdersHref?: string): AuditCardView {
+  // DESK CHORE 9, COMMIT 0 — the Holders tab's address, taken and not yet drawn: the card's link is commit 4's.
+  void holdersHref;
   const k = AUDIT_CARD_WORDS.keys;
   const fmt = tokenFigure(view.decimals);
   const table = view.capTable;
@@ -3331,3 +3333,24 @@ export const AUDIT_FORM_ANSWERS = ["invalid", "not-this-asset", "not-a-holder", 
 export function auditFormAnswerOf(value: string | undefined): string | null {
   return value !== undefined && (AUDIT_FORM_ANSWERS as readonly string[]).includes(value) ? AUDIT_MESSAGES[value as AuditMessage] : null;
 }
+
+// ─── DESK CHORE 9 — the Holders tab (the order §0.5; the brief §2.C, §2.D) ───
+
+/**
+ * THE HOLDERS TAB'S WORDS (desk chore 9, the order §0.5): the card's title,
+ * the controls, the six columns, the cut's two links — one home, read by name
+ * (`w3-words.test.ts`).
+ *
+ * DESK CHORE 9, COMMIT 0 — the keys, stubbed; the words are commit 2's.
+ */
+export const HOLDERS_WORDS = {
+  title: "",
+  search: "",
+  searchPlaceholder: "",
+  asAtBlock: "",
+  read: "",
+  download: "",
+  columns: [] as readonly string[],
+  earlier: "",
+  later: "",
+};

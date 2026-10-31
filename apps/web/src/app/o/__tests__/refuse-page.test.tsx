@@ -247,6 +247,15 @@ describe.runIf(UNDER_GATE)("desk chore 8a — the refuse page: the gate, the rec
     expect(anchors(form)).toEqual([[caseAt(B, S.sB4.id), "Cancel"]]);
   });
 
+  // DESK CHORE 9 (R-43; addendum 1, C): THE LEGS NAMED AS THE QUEUE NAMES THEM — a party of ours by name, never by its
+  // participation id; a key no account of ours holds in the words for one. Read on E's stranger, the one with a leg.
+  it("the record's legs name their parties — Tom by his name, never his participation's id; the stranger in the words for one (R-43)", async () => {
+    const html = await open("martin", H, E, S.sE7.id);
+    const said = words(html);
+    expect(said).toContain("leg 0 · 4 tokens · from Tom T. to someone not on your books");
+    expect(html).not.toContain(R.participations.tom.id);
+  });
+
   it("the form's own answer comes back to it (desk chore 8c, §0.5; addendum 1, §B) — a fault, in the page-wide banner's words; every other key is another page's, and says nothing here", async () => {
     const banner = (html: string) => words(html).filter((line) => line === "Something went wrong on our side. Try again.");
     expect(banner(await open("martin", H, B, S.sB4.id, { msg: "failed" }))).toEqual(["Something went wrong on our side. Try again."]);

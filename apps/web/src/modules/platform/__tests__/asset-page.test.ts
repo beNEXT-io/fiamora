@@ -432,6 +432,33 @@ describe("who may open an asset's page (SPEC-0005 C1c)", () => {
   });
 });
 
+/**
+ * DESK CHORE 9 (the order §0.4; ruling 9.1; addendum 1, E): SIX TABS BY STANDING — Holders between Orders and
+ * Settlements, live for the owner or an admin, the issuer seat or the auditor seat, the mediator's ghost saying why
+ * (`issuer-auditor-or-admin`). Every standing the resolver can return — the operator held or not, each of the eight
+ * sets of seats — and the whole row for each, so a rule that moved any tab is seen.
+ */
+describe("six tabs by standing (desk chore 9) — every standing, the whole row", () => {
+  const ROLES = ["issuer", "mediator", "auditor"] as const;
+  const standings = [false, true].flatMap((holdsOperator) =>
+    Array.from({ length: 8 }, (_, mask) => ({ holdsOperator, roles: ROLES.filter((_, i) => (mask >> i) & 1) })),
+  );
+  it.each(standings)("%j", (standing) => {
+    const has = (role: (typeof ROLES)[number]) => standing.roles.includes(role);
+    const op = standing.holdsOperator;
+    expect(tabsFor(standing).tabs.map((tab) => [tab.id, tab.live, tab.reason])).toEqual([
+      ["overview", true, null],
+      ["offerings", op || has("issuer"), "issuer-or-admin"],
+      ["orders", op || has("issuer"), "issuer-or-admin"],
+      ["holders", op || has("issuer") || has("auditor"), "issuer-auditor-or-admin"],
+      ["settlements", op || has("mediator") || has("auditor"), "owner-mediator-or-auditor"],
+      ["audit", has("auditor"), "no-seat"],
+    ]);
+    // ASKED FOR BY NAME: Holders opens where it is live, and Overview where it is a ghost.
+    expect(tabsFor(standing, "holders").open).toBe(op || has("issuer") || has("auditor") ? "holders" : "overview");
+  });
+});
+
 describe("the strip and the asset's offerings", () => {
   beforeEach(plantSeats);
 

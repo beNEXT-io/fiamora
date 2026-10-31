@@ -950,6 +950,46 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
     });
 
     /**
+     * DESK CHORE 9 (addendum 1, B; R-43): each leg also says who its parties
+     * are AS THE SEAM'S ONE RESOLVER SAYS IT — `partiesOf`, which knows an
+     * issuer's account as well as an investor's — so an issuer on an external
+     * leg stops reading as a stranger on the refuse page. The participation ids
+     * stay as they were, for `allPartiesKnown` and the verdict's context: an
+     * issuer's account is still no participation, and R2's default-refuse
+     * does not move.
+     */
+    it("names each leg's parties by the seam's one resolver — an issuer's account by its entity, an investor by participation, a stranger unknown — and leaves the ids and the fold as they were", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      const participation = await aProvisionedInvestor("c2");
+      await owner.query(
+        `insert into chain_issuer_accounts (tenant_id, legal_entity_id, account_public_key, encryption_public_key, derivation_label)
+         values ($1, $2, decode($3, 'hex'), decode($3, 'hex'), 'issuer:dc9-reads')`,
+        [TENANT_A, ENTITY_A, "d1".repeat(32)],
+      );
+      await anIngested(chainAssetId, "a9".repeat(32), [
+        { sender: "d1", receiver: "c2" },
+        { sender: "c2", receiver: "f1" },
+      ]);
+
+      const [awaiting] = await seam.ingestedAwaitingVerdict(TENANT_A);
+      expect(awaiting!.legs).toMatchObject([
+        {
+          sender: { kind: "issuer", legalEntityId: ENTITY_A },
+          receiver: { kind: "investor", participationId: participation },
+          senderParticipationId: null,
+          receiverParticipationId: participation,
+        },
+        {
+          sender: { kind: "investor", participationId: participation },
+          receiver: { kind: "unknown" },
+          senderParticipationId: participation,
+          receiverParticipationId: null,
+        },
+      ]);
+      expect(awaiting!.allPartiesKnown, "an issuer's account is no participation: R2's fold is unchanged").toBe(false);
+    });
+
+    /**
      * THE DANGEROUS DEFAULT. Folding `&&` from `true` over an empty leg list
      * yields `true` — "all parties known" for a settlement whose parties have
      * not been read yet. For a gate whose purpose is refusing strangers that is

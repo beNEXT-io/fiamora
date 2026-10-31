@@ -1382,6 +1382,10 @@ export class ChainSeam {
           party: partyOf(r.key),
           tokens: BigInt(r.tokens),
           rows: Number.parseInt(r.rows, 10),
+          // DESK CHORE 9, COMMIT 0 — the three aggregates, null and zero until commit 1 reads them.
+          since: null,
+          lastSettled: null,
+          settlements: 0,
         }),
       );
     });

@@ -42,7 +42,7 @@ import type { ChainPanelView, ServiceHealth, ServiceObservation } from "@/module
 import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVerdict, InboxRow, InboxStranger, IngestedForRefusal, JudgedExternal, MediationRow, OfferingRequirement, OperatorOrder, StripInvitation, StripRevoked, StripSeat } from "@/modules/platform";
 // DESK CHORE 8b: the audit's facts, as the tree's read carries them.
 import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, AuditHolderParty, AuditRefusalRow, AuditView, ExceptionRow, ExceptionStatus } from "@/modules/platform";
-import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS } from "@/modules/platform";
+import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, tabsFor } from "@/modules/platform";
 import {
   ACT_MESSAGES,
   ACTS_BY_STATUS,
@@ -313,6 +313,22 @@ describe("the tabs (§3.7)", () => {
     // DESK CHORE 8c (§3.1, §3.9): the one tab's three readers — the owner or an admin, the mediator seat, the auditor seat.
     expect(ghostLabel(ghost("settlements", "owner-mediator-or-auditor"))).toBe("Settlements · owner, mediator or auditor");
     expect(ghostLabel(ghost("audit", "no-seat"))).toBe("Audit · no seat");
+  });
+
+  // DESK CHORE 9 (ruling 9.3): the issuer's ghosts shortened, Holders' its own, the settlements' unchanged — the words
+  // asked of the row as the rule makes it for a mediator alone, the reader who sees the most ghosts.
+  it("six tabs, the ghosts in ruling 9.3's words — a mediator alone's row", () => {
+    const row = tabsFor({ roles: ["mediator"], holdsOperator: false }).tabs.map((tab) => (tab.live ? tabLabel(tab.id, null) : ghostLabel(tab)));
+    expect(row).toEqual([
+      "Overview",
+      "Offerings · issuer or admin",
+      "Orders · issuer or admin",
+      "Holders · issuer, auditor or admin",
+      "Settlements",
+      "Audit · no seat",
+    ]);
+    // THE LIVE LABEL CARRIES ITS COUNT, as every list tab's (desk chore 5) — Holders · n, the holders at the cursor.
+    expect(tabsFor({ roles: ["auditor"], holdsOperator: false }).tabs.filter((tab) => tab.id === ("holders" as string)).map((tab) => tabLabel(tab.id, 1))).toEqual(["Holders · 1"]);
   });
 });
 
@@ -2108,6 +2124,18 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
     expect(lines(rowOf(chosen, "since attested"))).toEqual(["plain:diff: shown at the cursor only"]);
     // DESK CHORE 8c (§3.5; ruling 6.6): the card's block through num's separators — the file keeps its own spelling.
     expect(lines(rowOf(chosen, "the checks"))).toEqual(["plain:the checks below are at the cursor, block 26,419,848 — a settlement's state is current, not historical"]);
+  });
+
+  // DESK CHORE 9 (the order §0.7; addendum 1, G): THE DISCLOSURE BECOMES A LINK to the Holders tab, at the card's foot —
+  // the summary's words kept, its use changed; the card's rows stand. Read and refused alike, the link is there.
+  it("capTableCard — Show the holders a link to the Holders tab at the card's foot, the disclosure gone; the rows as they were", () => {
+    const HOLDERS = "/o/h/assets/a?tab=holders";
+    const card = capTableCard(auditView(), DC8B_NOW, HOLDERS);
+    expect(card).toMatchObject({ link: { text: "Show the holders", href: HOLDERS }, disclosures: [] });
+    expect(card.rows.map((row) => row.key)).toEqual(["holders", "unissued", "since attested"]);
+    expect(capTableCard(auditView({ capTable: { kind: "refused", reason: "above-cursor", requested: 30_000_000n } }), DC8B_NOW, HOLDERS)).toMatchObject({
+      link: { text: "Show the holders", href: HOLDERS },
+    });
   });
 
   it("capTableCard — refused: above the cursor muted, the reader's own ask; no cursor amber, nothing can be attested (A1)", () => {

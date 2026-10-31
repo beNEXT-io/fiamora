@@ -573,6 +573,17 @@ export interface RegisterPosition {
   readonly tokens: bigint;
   /** How many rows were summed. */
   readonly rows: number;
+  /**
+   * THE THREE FACTS THE HOLDERS TAB'S COLUMNS NEED (desk chore 9, the order
+   * §0.1), from the same grouped query as the sum: the earliest and the latest
+   * `block_time` of the account's rows to the block — the block's own clock
+   * (0054, backfilled by 0055), never `observed_at`; null only where every row
+   * was harvested before 0052 — and how many distinct settlements moved it, the
+   * mint's null excluded by `count(distinct …)`'s own rule.
+   */
+  readonly since: Date | null;
+  readonly lastSettled: Date | null;
+  readonly settlements: number;
 }
 
 /**

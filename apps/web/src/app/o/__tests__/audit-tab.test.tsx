@@ -285,6 +285,15 @@ describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId] — the Audit tab: four c
     expect(headLinkOf(attestations, "Attest")).toBe(`${assetAt(W.assets.d.id)}/attestations/new`);
   });
 
+  // DESK CHORE 9 (the order §0.7; addendum 1, G): THE CARD'S FOOT a link to the Holders tab — live for the auditor (§0.4)
+  // — and no disclosure of its own; the card's rows stand.
+  it("the Cap table card's foot — Show the holders a link to the Holders tab, and no disclosure (desk chore 9)", async () => {
+    const cap = cardOf(await open("tom", slug(), W.assets.d.id, { tab: "audit" }), "Cap table");
+    expect(cap).toContain(`<a href="/o/${slug()}/assets/${W.assets.d.id}?tab=holders" class="text-neutral-900 underline underline-offset-4">Show the holders</a>`);
+    expect(cap).not.toContain("<details");
+    expect(tonedRows(cap).map(([key]) => key)).toEqual(["holders", "unissued", "since attested"]);
+  });
+
   it("the cap table at a block — chosen below the cursor, before the first claim, refused above the cursor; *the checks* said where the card is not at the cursor, and the checks stay there", async () => {
     const middle = cardOf(await open("tom", slug(), W.assets.d.id, { tab: "audit", block: "8000200" }), "Cap table");
     expect(asideOf(middle)).toEqual({ text: "at block 8,000,200 — chosen", amber: false });

@@ -2388,6 +2388,125 @@ export async function readCaseFile(
 }
 
 /* ------------------------------------------------------------------ */
+/* The Holders tab: one naming read, the register at a block           */
+/* (SPEC-0005 desk chore 9)                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A PARTY BY NAME (desk chore 9, the order §0.2; addendum 1, C; R-43): an
+ * investor by their participation's person, an issuer account by its legal
+ * entity, or a key no account of ours holds. ONE TYPE for the case's parties,
+ * the cap table's holders, the holders read and the refuse page's legs.
+ */
+export type PartyName =
+  | { kind: "investor"; name: string }
+  /** An issuer account, named by its legal entity — the asset's issuer of record or another's. */
+  | { kind: "entity"; name: string }
+  | { kind: "unknown" };
+
+/**
+ * THE ONE NAMING READ (desk chore 9; R-43). DESK CHORE 9, COMMIT 0 — a stub;
+ * commit 1 reads the names.
+ */
+export async function nameParties(tenantId: string, refs: readonly ChainPartyRef[]): Promise<(ref: ChainPartyRef) => PartyName> {
+  void tenantId;
+  void refs;
+  throw new Error("DESK CHORE 9, COMMIT 0 — nameParties is commit 1's");
+}
+
+/** One leg of a stranger's settlement with its parties named — the refuse page's record (desk chore 9, addendum 1, C). */
+export interface NamedLeg {
+  legId: number;
+  amount: bigint;
+  sender: PartyName;
+  receiver: PartyName;
+}
+
+/**
+ * THE REFUSE PAGE'S LEGS, NAMED (desk chore 9, addendum 1, C). DESK CHORE 9,
+ * COMMIT 0 — a stub; commit 1 names them through `nameParties`.
+ */
+export async function nameIngestedLegs(tenantId: string, settlement: IngestedSettlementView): Promise<readonly NamedLeg[]> {
+  void tenantId;
+  void settlement;
+  throw new Error("DESK CHORE 9, COMMIT 0 — nameIngestedLegs is commit 1's");
+}
+
+/** One holder of the register at a block (desk chore 9, the order §0.3; addendum 1, A). */
+export interface RegisterHolder {
+  /** `0x` + the 32-byte account key — the register is kept by it. */
+  accountKey: string;
+  party: PartyName;
+  held: bigint;
+  /** The account's first and last row's block clock to the block; null where none was recorded. */
+  since: Date | null;
+  lastSettled: Date | null;
+  /** The distinct settlements that moved it. */
+  settlements: number;
+}
+
+/** The register at the block asked for, or why it was not read (desk chore 9; `blockFor`'s refusals). */
+export type HoldersRegister =
+  | {
+      kind: "read";
+      block: bigint;
+      basis: "cursor" | "chosen";
+      /** Every holder, ordered by key — the view's order and cut are the page's (addendum 1, A). */
+      holders: RegisterHolder[];
+      /** Σ positions. */
+      issued: bigint;
+      /** Declared − Σ positions: the remainder with the issuer. */
+      unissued: bigint;
+    }
+  | { kind: "refused"; reason: "above-cursor"; requested: bigint; cursor: bigint }
+  | { kind: "refused"; reason: "no-cursor" };
+
+/** THE HOLDERS READ (desk chore 9, the order §0.3; addendum 1, A): the asset and its register at a block — or that it is not on chain. */
+export type HoldersView =
+  | { tokenised: false; assetId: string }
+  | {
+      tokenised: true;
+      assetId: string;
+      assetName: string;
+      decimals: number;
+      declared: bigint;
+      /** The asset's issuer of record: the remainder is with it. */
+      issuer: string;
+      cursor: { block: bigint } | null;
+      register: HoldersRegister;
+    };
+
+/**
+ * WHO READS AN ASSET'S HOLDERS (desk chore 9, ruling 9.1). DESK CHORE 9,
+ * COMMIT 0 — a stub that admits nobody; commit 1 writes the rule.
+ */
+export function readsHolders(standing: AssetStanding): boolean {
+  void standing;
+  return false;
+}
+
+/**
+ * THE REGISTER AT A BLOCK, NAMED (desk chore 9, the order §0.3; addendum 1,
+ * A). DESK CHORE 9, COMMIT 0 — a stub; commit 1 reads it.
+ */
+export async function readHolders(desk: Desk, assetId: string, options: { block?: bigint | null } = {}): Promise<HoldersView> {
+  void desk;
+  void assetId;
+  void options;
+  throw new Error("DESK CHORE 9, COMMIT 0 — readHolders is commit 1's");
+}
+
+/**
+ * THE HOLDERS AT THE CURSOR, COUNTED — the live tab's label (desk chore 9,
+ * the order §0.4). DESK CHORE 9, COMMIT 0 — a stub; commit 1 counts.
+ */
+export async function countHolders(desk: Desk, assetId: string): Promise<number | null> {
+  void desk;
+  void assetId;
+  throw new Error("DESK CHORE 9, COMMIT 0 — countHolders is commit 1's");
+}
+
+/* ------------------------------------------------------------------ */
 /* The Audit tab: the cap table at a block, the supply check, verdict  */
 /* coverage, evidence completeness, exceptions (SPEC-0005 C3)          */
 /* ------------------------------------------------------------------ */

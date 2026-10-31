@@ -245,6 +245,7 @@ import pg from "pg";
 import { holdCursor, holdStatus } from "./_gateway-live.mjs";
 
 import { databaseName } from "./_gate-target.mjs";
+import { deskFixture } from "./fixture-desk.mjs";
 import { assert, createHarness } from "./_harness.mjs";
 import { pageSource } from "./_page-source.mjs";
 import { sweepFixtures } from "./sweep-fixtures.mjs";
@@ -1935,13 +1936,21 @@ const BURST_EVENTS = (step, event) =>
 /** A key's fingerprint, its first four bytes and its last three — read from the fixture's rows, never typed. */
 const KEY = /^0x[0-9a-f]{8}…[0-9a-f]{6}$/;
 /**
- * A settlement's row: its stored word, the chain's word — blank, since the
- * fixture's settlements carry no chain status, and the column says nothing
- * before one — its order and its reference, each as the column shortens it.
- * The fixture's ids and references differ only in their middles, so every
- * row's short forms read alike.
+ * B'S SIX SETTLEMENTS WITH AN ORDER, as the evidence page lists them — oldest
+ * first: each its stored word, the chain's word — blank, since the fixture's
+ * settlements carry no chain status (R-40 (c), a later fixture chore's), and
+ * the column says nothing before one — its order and its reference, each as
+ * the column shortens it. READ FROM THE FIXTURE, never retyped (desk chore 9,
+ * R-40 (a); rule 15): since the re-cut, every short form is its own.
  */
-const EVIDENCE_SETTLEMENT = (status) => ROW(status, "", "de5cf1a7", "0xde5cf1a7…000000");
+const EVIDENCE_SETTLEMENTS = (() => {
+  const { chain } = deskFixture();
+  const short = (ref) => `0x${ref.toString("hex").slice(0, 8)}…${ref.toString("hex").slice(-6)}`;
+  return [...chain.settlements, ...chain.w1.cases]
+    .filter((s) => s.order)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .map((s) => ROW(s.state, "", s.order.id.slice(0, 8), short(s.ref)));
+})();
 
 async function plantException() {
   await withDatabase(async (client) => {
@@ -2004,7 +2013,8 @@ async function unplantException() {
 const PLANTED = {
   id: "de5cf1a7-0d08-4000-8000-000000000001",
   ref: "de5cf1a7dc080001".padEnd(64, "0"),
-  strangers: "de5cf1a7c1d00003".padEnd(64, "0"),
+  // THE REJECTED STRANGER'S REFERENCE, READ FROM THE FIXTURE (desk chore 9, R-40 (a); rule 15) — never retyped.
+  strangers: deskFixture().chain.settlements.find((s) => s.key === "rejected").ref.toString("hex"),
   tokens: 40,
   at: "2026-09-29T11:30:00Z",
 };
@@ -2316,7 +2326,7 @@ const CHAIN_PEOPLE = [
           "0 queued · 1 failing · nothing queued",
           "Settlements",
           ROW("Status", "Chain", "Order", "Reference"),
-          ...["pending", "settled", "settled", "reverted", "pending", "pending"].map(EVIDENCE_SETTLEMENT),
+          ...EVIDENCE_SETTLEMENTS,
         ],
         // EACH STEP'S WITNESS, BY ITS BLOCK NUMBER (PR 10, 3(c)): the link Subscan resolves.
         anchorsInclude: [997, 998, 999, 1000].map((block) => [`https://polymesh-testnet.subscan.io/block/${block}`, "subscan"]),
