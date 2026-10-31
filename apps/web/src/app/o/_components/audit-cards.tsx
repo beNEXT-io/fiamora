@@ -72,6 +72,14 @@ export function AuditCard({ card }: { card: AuditCardView }): ReactNode {
           <Table cols={d.columns.map((label) => ({ label, width: DISCLOSURE_WIDTHS[label] }))} rows={d.rows.map((r) => ({ key: r.key, cells: r.cells.map(disclosureCell) }))} />
         </details>
       ))}
+      {/* THE CARD'S FOOT (desk chore 9, addendum 1, G): a link where the card has one — the Cap table's to the Holders tab. */}
+      {card.link ? (
+        <p>
+          <a href={card.link.href} className="text-neutral-900 underline underline-offset-4">
+            {card.link.text}
+          </a>
+        </p>
+      ) : null}
     </Card>
   );
 }

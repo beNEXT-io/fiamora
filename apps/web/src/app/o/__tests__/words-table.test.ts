@@ -42,7 +42,8 @@ import type { ChainPanelView, ServiceHealth, ServiceObservation } from "@/module
 import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVerdict, InboxRow, InboxStranger, IngestedForRefusal, JudgedExternal, MediationRow, OfferingRequirement, OperatorOrder, StripInvitation, StripRevoked, StripSeat } from "@/modules/platform";
 // DESK CHORE 8b: the audit's facts, as the tree's read carries them.
 import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, AuditHolderParty, AuditRefusalRow, AuditView, ExceptionRow, ExceptionStatus } from "@/modules/platform";
-import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS } from "@/modules/platform";
+import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, tabsFor } from "@/modules/platform";
+import { truncate } from "../_components/shared";
 import {
   ACT_MESSAGES,
   ACTS_BY_STATUS,
@@ -121,6 +122,12 @@ import {
   exceptionsAside,
   heldRecordRows,
   ghostLabel,
+  holdersAside,
+  holdersCut,
+  holdersTabView,
+  holdersTotals,
+  noHolderAtBlock,
+  noHolderMatches,
   grantedCell,
   hhmm,
   inFlightAside,
@@ -309,10 +316,93 @@ describe("the tabs (§3.7)", () => {
 
   it("a ghost carries no count — ghostLabel unchanged", () => {
     const ghost = (id: AssetTab["id"], reason: AssetTab["reason"]): AssetTab => ({ id, live: false, reason });
-    expect(ghostLabel(ghost("offerings", "issuer-or-admin"))).toBe("Offerings · issuer seat or admin");
+    // DESK CHORE 9 (ruling 9.3): *issuer seat or admin* shortened, so six tabs fit the content width.
+    expect(ghostLabel(ghost("offerings", "issuer-or-admin"))).toBe("Offerings · issuer or admin");
+    expect(ghostLabel(ghost("holders", "issuer-auditor-or-admin"))).toBe("Holders · issuer, auditor or admin");
     // DESK CHORE 8c (§3.1, §3.9): the one tab's three readers — the owner or an admin, the mediator seat, the auditor seat.
     expect(ghostLabel(ghost("settlements", "owner-mediator-or-auditor"))).toBe("Settlements · owner, mediator or auditor");
     expect(ghostLabel(ghost("audit", "no-seat"))).toBe("Audit · no seat");
+  });
+
+  // DESK CHORE 9 (ruling 9.3): the issuer's ghosts shortened, Holders' its own, the settlements' unchanged — the words
+  // asked of the row as the rule makes it for a mediator alone, the reader who sees the most ghosts.
+  it("six tabs, the ghosts in ruling 9.3's words — a mediator alone's row", () => {
+    const row = tabsFor({ roles: ["mediator"], holdsOperator: false }).tabs.map((tab) => (tab.live ? tabLabel(tab.id, null) : ghostLabel(tab)));
+    expect(row).toEqual([
+      "Overview",
+      "Offerings · issuer or admin",
+      "Orders · issuer or admin",
+      "Holders · issuer, auditor or admin",
+      "Settlements",
+      "Audit · no seat",
+    ]);
+    // THE LIVE LABEL CARRIES ITS COUNT, as every list tab's (desk chore 5) — Holders · n, the holders at the cursor.
+    expect(tabsFor({ roles: ["auditor"], holdsOperator: false }).tabs.filter((tab) => tab.id === "holders").map((tab) => tabLabel(tab.id, 1))).toEqual(["Holders · 1"]);
+  });
+});
+
+/**
+ * DESK CHORE 9 (the order §0.5; addendum 1, H) — THE HOLDERS TAB'S SENTENCES, each a row; and its view over a
+ * synthetic register of 237, the one place the cut's line and its two links are read with a register past a page.
+ */
+describe("the Holders tab's words (desk chore 9)", () => {
+  it.each([
+    [holdersAside(26_513_339n, "cursor", { block: 26_513_339n }), "at block 26,513,339 — the cursor"],
+    [holdersAside(26_112_612n, "chosen", { block: 26_513_339n }), "at block 26,112,612 — chosen · the cursor is at 26,513,339"],
+    [holdersTotals(590n, 5000n, 4410n, "Walkthrough Holdings Ltd", 0), "issued 590 of 5,000 · unissued 4,410 — with Walkthrough Holdings Ltd"],
+    [holdersCut(1, 100, 237), "holders 1–100 of 237"],
+    [noHolderMatches("zzz"), 'no holder matches "zzz"'],
+    [noHolderAtBlock(5000n, 0), "no holder at this block — issued 0 of 5,000"],
+  ])("%s", (made, said) => {
+    expect(made).toBe(said);
+  });
+
+  const key = (n: number) => `0x${n.toString(16).padStart(64, "0")}`;
+  const register = Array.from({ length: 237 }, (_, i) => ({
+    accountKey: key(i + 1),
+    party: { kind: "investor" as const, name: `Holder ${i + 1}` },
+    held: BigInt(1000 - i),
+    since: utc(2026, 9, 29, 10, 15),
+    lastSettled: null,
+    settlements: 1,
+  }));
+  const issued = register.reduce((total, h) => total + h.held, 0n);
+  const view = {
+    tokenised: true as const, assetId: "a", assetName: "Walkthrough Ordinaries", decimals: 0, declared: 500_000n, issuer: "Walkthrough Holdings Ltd",
+    cursor: { block: 26_513_339n },
+    register: { kind: "read" as const, block: 26_513_339n, basis: "cursor" as const, holders: register, issued, unissued: 500_000n - issued },
+  };
+  const state = { q: "", block: null, sort: "held" as const, dir: "desc" as const, page: 2 };
+
+  it("holdersTabView over 237 — the second hundred, the cut said with both its links, every other part of the address kept; a clock not known a dash", () => {
+    const tab = holdersTabView(view, state, "/o/h/assets/a");
+    if (tab.kind !== "register" || tab.table === null || !("rows" in tab.table)) throw new Error("a table");
+    expect(tab.table.rows.map((row) => row.name).slice(0, 2)).toEqual(["Holder 101", "Holder 102"]);
+    expect(tab.table.rows).toHaveLength(100);
+    expect(tab.table.rows[0]).toMatchObject({ held: "900", since: "29 Sep 2026", lastSettled: "—", settlements: "1", shortKey: truncate(key(101)), fullKey: key(101) });
+    expect(tab.cut).toEqual({
+      line: "holders 101–200 of 237",
+      earlier: "/o/h/assets/a?tab=holders&sort=held&dir=desc",
+      later: "/o/h/assets/a?tab=holders&sort=held&dir=desc&page=3",
+    });
+    expect(tab.totals).toBe(`issued ${num(issued)} of 500,000 · unissued ${num(500_000n - issued)} — with Walkthrough Holdings Ltd`);
+  });
+
+  it("holdersTabView — refused above the cursor: the Audit's sentence muted, the controls kept, no table and no file; no cursor amber; not tokenised the one sentence", () => {
+    const above = holdersTabView({ ...view, register: { kind: "refused", reason: "above-cursor", requested: 30_000_000n, cursor: 26_513_339n } }, { ...state, block: 30_000_000n }, "/o/h/assets/a");
+    expect(above).toMatchObject({
+      kind: "register",
+      aside: { text: "block 30,000,000 is above the projection's cursor, block 26,513,339 — the projection cannot answer past what it has read", tone: "muted" },
+      controls: { csvHref: null, block: { value: "30000000" } },
+      table: null,
+      totals: null,
+      cut: null,
+    });
+    expect(holdersTabView({ ...view, cursor: null, register: { kind: "refused", reason: "no-cursor" } }, state, "/o/h/assets/a")).toMatchObject({
+      aside: { text: "the projection's cursor is not recorded yet — there is no block to read the register at", tone: "amber" },
+    });
+    // NOT TOKENISED: the Audit's own sentence (addendum 1, H).
+    expect(holdersTabView({ tokenised: false, assetId: "a" }, state, "/o/h/assets/a")).toEqual({ kind: "sentence", text: "Not tokenised — nothing on chain to audit." });
   });
 });
 
@@ -1232,7 +1322,7 @@ const queueRow = (over: Partial<MediationRow> = {}): MediationRow => ({
   settlementId: "dc8a0000-0002-4000-8000-000000000001",
   kind: "issuance",
   state: "pending",
-  parties: { from: { kind: "issuer", name: "Walkthrough Holdings Ltd" }, to: { kind: "investor", name: "Tom R." } },
+  parties: { from: { kind: "entity", name: "Walkthrough Holdings Ltd" }, to: { kind: "investor", name: "Tom R." } },
   moreLegs: 0,
   tokens: 105n,
   consideration: { amountMinor: 131250n, currency: "GBP" },
@@ -1494,7 +1584,7 @@ const caseFile = (over: Partial<CaseFile> = {}): CaseFile => ({
     {
       legId: 0,
       tokens: 100n,
-      from: { kind: "issuer", name: "Walkthrough Holdings Ltd" },
+      from: { kind: "entity", name: "Walkthrough Holdings Ltd" },
       to: { kind: "investor", name: "Tom R." },
       senderStatus: "affirmed",
       receiverStatus: "affirmed",
@@ -1883,7 +1973,12 @@ describe("desk chore 8a — the Settlements tab and the refuse page (§3.3, §3.
       assetId: "a5537000-0001-4000-8000-000000000001",
       createdAt: utc(2026, 9, 9, 0, 5),
       raisedAt: utc(2026, 9, 8, 23, 59),
-      legs: [{ legId: 0, amount: 250n, senderParticipationId: "9a5c0000-0001-4000-8000-000000000001", receiverParticipationId: null }],
+      legs: [
+        {
+          legId: 0, amount: 250n, senderParticipationId: "9a5c0000-0001-4000-8000-000000000001", receiverParticipationId: null,
+          sender: { kind: "investor", participationId: "9a5c0000-0001-4000-8000-000000000001" }, receiver: { kind: "unknown" },
+        },
+      ],
       allPartiesKnown: false,
       ingestDisposition: "recorded",
       chainStatus: 0,
@@ -1959,13 +2054,19 @@ describe("desk chore 8a — the Settlements tab and the refuse page (§3.3, §3.
       "Refusing records your verdict now; the chain's rejection lands when the runner signs it, and the row stays listed until the chain says so.",
     );
     expect(REFUSE_WORDS.button).toBe("Refuse this settlement");
-    expect(refuseRecordRows(awaiting())).toEqual([
+    // DESK CHORE 9 (R-43; addendum 1, C): the legs as the page's own read names them — the party by name, never its id.
+    const named = [{ legId: 0, amount: 250n, sender: { kind: "investor" as const, name: "Tom R." }, receiver: { kind: "unknown" as const } }];
+    expect(refuseRecordRows(awaiting(), named)).toEqual([
       { key: "reference", lines: ["0xea2601eb…cce673"] },
       { key: "raised", lines: ["8 Sep 2026, 23:59 UTC"] },
-      { key: "legs", lines: ["leg 0 · 250 tokens · from 9a5c0000-0001-4000-8000-000000000001 to someone not on your books"] },
+      { key: "legs", lines: ["leg 0 · 250 tokens · from Tom R. to someone not on your books"] },
       { key: "chain status", lines: ["pending"] },
     ]);
-    const bare = refuseRecordRows(awaiting({ raisedAt: null, legs: [], ingestDisposition: null, chainStatus: null }));
+    expect(refuseRecordRows(awaiting(), [{ ...named[0]!, sender: { kind: "entity", name: "Riverside Developments Ltd" } }])[2]).toEqual({
+      key: "legs",
+      lines: ["leg 0 · 250 tokens · from Riverside Developments Ltd to someone not on your books"],
+    });
+    const bare = refuseRecordRows(awaiting({ raisedAt: null, legs: [], ingestDisposition: null, chainStatus: null }), []);
     expect(bare).toEqual([
       { key: "reference", lines: ["0xea2601eb…cce673"] },
       { key: "raised", lines: ["9 Sep 2026, 00:05 UTC (our clock — no block time on this row)"] },
@@ -2056,10 +2157,10 @@ const rowOf = (card: AuditCardView, key: string) => card.rows.find((row) => row.
 const CASE_HREF = (settlementId: string) => `/o/h/assets/a/cases/${settlementId}`;
 
 /** The Cap table card at the drawing's clock — the clock its head's halt clause reads (chain chore 3). */
-const capTable = (view: Tokenised) => capTableCard(view, DC8B_NOW);
+const capTable = (view: Tokenised) => capTableCard(view, DC8B_NOW, "/o/h/assets/a?tab=holders");
 
 describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5)", () => {
-  it("capTableCard — at the cursor: the block as the aside, muted; one holder, the unissued, no attestation yet; no *the checks* row; the holders behind their disclosure", () => {
+  it("capTableCard — at the cursor: the block as the aside, muted; one holder, the unissued, no attestation yet; no *the checks* row; the holders one link away (desk chore 9)", () => {
     const card = capTable(auditView());
     expect(card.title).toBe("Cap table");
     expect(card.aside).toEqual({ text: "at block 26,419,848 — the cursor", tone: "muted" });
@@ -2067,10 +2168,12 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
     expect(lines(rowOf(card, "holders"))).toEqual(["plain:one — Tom R. · 590"]);
     expect(lines(rowOf(card, "unissued"))).toEqual(["plain:4,410 of 5,000 — with Walkthrough Holdings Ltd"]);
     expect(lines(rowOf(card, "since attested"))).toEqual(["plain:no attestation yet — the diff begins with the first"]);
-    expect(card.disclosures).toEqual([{ summary: "Show the holders", columns: ["Holder", "Tokens"], rows: [{ key: KEY_TOM, cells: ["Tom R.", "590"] }] }]);
+    // DESK CHORE 9 (addendum 1, G): the holders' table is the Holders tab's — the card's foot links to it.
+    expect(card.disclosures).toEqual([]);
+    expect(card.link).toEqual({ text: "Show the holders", href: "/o/h/assets/a?tab=holders" });
   });
 
-  it("capTableCard — three holders counted, an unnamed one by its key in the table; none yet, and no disclosure where there is nothing to open", () => {
+  it("capTableCard — three holders counted; none yet; the link at the foot either way (desk chore 9)", () => {
     const three = capTable(
       auditView({
         capTable: {
@@ -2080,15 +2183,11 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
       }),
     );
     expect(lines(rowOf(three, "holders"))).toEqual(["plain:3 holders"]);
-    expect(three.disclosures[0]?.rows.map((row) => row.cells)).toEqual([
-      ["Tom R.", "590"],
-      ["Riverside Developments Ltd", "100"],
-      ["a holder known only by key 0x77aa77aa…0f0f0f", "10"],
-    ]);
+    expect([three.disclosures, three.link?.text]).toEqual([[], "Show the holders"]);
     const none = capTable(auditView({ capTable: { kind: "read", block: 26_419_848n, basis: "cursor", holders: [], inPositions: 0n, unissued: 5000n, since: null } }));
     expect(lines(rowOf(none, "holders"))).toEqual(["plain:none yet"]);
     expect(lines(rowOf(none, "unissued"))).toEqual(["plain:5,000 of 5,000 — with Walkthrough Holdings Ltd"]);
-    expect(none.disclosures).toEqual([]);
+    expect([none.disclosures, none.link?.text]).toEqual([[], "Show the holders"]);
   });
 
   it("capTableCard — since attested drops the block (A1): the diff's words alone; and at a chosen block, the diff not shown and *the checks* in the tree's spelling", () => {
@@ -2108,6 +2207,18 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
     expect(lines(rowOf(chosen, "since attested"))).toEqual(["plain:diff: shown at the cursor only"]);
     // DESK CHORE 8c (§3.5; ruling 6.6): the card's block through num's separators — the file keeps its own spelling.
     expect(lines(rowOf(chosen, "the checks"))).toEqual(["plain:the checks below are at the cursor, block 26,419,848 — a settlement's state is current, not historical"]);
+  });
+
+  // DESK CHORE 9 (the order §0.7; addendum 1, G): THE DISCLOSURE BECOMES A LINK to the Holders tab, at the card's foot —
+  // the summary's words kept, its use changed; the card's rows stand. Read and refused alike, the link is there.
+  it("capTableCard — Show the holders a link to the Holders tab at the card's foot, the disclosure gone; the rows as they were", () => {
+    const HOLDERS = "/o/h/assets/a?tab=holders";
+    const card = capTableCard(auditView(), DC8B_NOW, HOLDERS);
+    expect(card).toMatchObject({ link: { text: "Show the holders", href: HOLDERS }, disclosures: [] });
+    expect(card.rows.map((row) => row.key)).toEqual(["holders", "unissued", "since attested"]);
+    expect(capTableCard(auditView({ capTable: { kind: "refused", reason: "above-cursor", requested: 30_000_000n } }), DC8B_NOW, HOLDERS)).toMatchObject({
+      link: { text: "Show the holders", href: HOLDERS },
+    });
   });
 
   it("capTableCard — refused: above the cursor muted, the reader's own ask; no cursor amber, nothing can be attested (A1)", () => {
@@ -2589,13 +2700,13 @@ describe("chain chore 3 — the watcher's halt, read where the pulse is read (§
 
   it("the Cap table head — at the cursor the halt's age in amber after the block; at a chosen block the reader's own, muted; no halt, as it was (the order §0.7)", () => {
     const halt = observation(halted(new Date(DC8B_NOW.getTime() - 7_200_000)));
-    expect(capTableCard({ ...auditView(), observed: halt }, DC8B_NOW).aside).toEqual({
+    expect(capTableCard({ ...auditView(), observed: halt }, DC8B_NOW, null).aside).toEqual({
       text: "at block 26,419,848 — the cursor · the watcher halted 2 h ago",
       tone: "amber",
     });
     const chosen = { ...auditView({ observed: halt }), capTable: { kind: "read" as const, block: 26_419_800n, basis: "chosen" as const, holders: [TOM], inPositions: 590n, unissued: 4410n, since: null } };
-    expect(capTableCard(chosen, DC8B_NOW).aside).toEqual({ text: "at block 26,419,800 — chosen", tone: "muted" });
-    expect(capTableCard(auditView({ observed: observation() }), DC8B_NOW).aside).toEqual({ text: "at block 26,419,848 — the cursor", tone: "muted" });
+    expect(capTableCard(chosen, DC8B_NOW, null).aside).toEqual({ text: "at block 26,419,800 — chosen", tone: "muted" });
+    expect(capTableCard(auditView({ observed: observation() }), DC8B_NOW, null).aside).toEqual({ text: "at block 26,419,848 — the cursor", tone: "muted" });
   });
 });
 

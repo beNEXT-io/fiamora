@@ -239,4 +239,36 @@ describe("desk chore 4 — the asset's Orders and Settlements tabs, on the media
     expect(words(lee)).toContain("Settlements · owner, mediator or auditor");
     expect(hrefsOf(body(lee)).filter((href) => href.includes("/cases/"))).toEqual([]);
   });
+
+  /**
+   * DESK CHORE 9 (the order §0.4; ruling 9.3; addendum 1, E): SIX TABS, AS EACH READER SEES THE ROW — Holders between
+   * Orders and Settlements, live for the owner or an admin, the issuer seat or the auditor seat; the ghosts in 9.3's
+   * words. B carries no on-chain id in this file's world, so a live Holders carries no count (addendum 1, A); the
+   * list tabs' counts are read as `n`.
+   */
+  it("six tabs by standing, rendered — the owner, a mediator and auditor, a plain member, the mediator alone (desk chore 9)", async () => {
+    const row = async (person: Person, assetId: string) => {
+      const html = await open(person, assetId, {});
+      const start = html.indexOf('<nav aria-label="Tabs"');
+      return words(html.slice(start, html.indexOf("</nav>", start))).map((label) => label.replace(/ · \d+$/, " · n"));
+    };
+    expect(await row("martin", B.id)).toEqual(["Overview", "Offerings · n", "Orders · n", "Holders", "Settlements", "Audit · no seat"]);
+    expect(await row("priya", B.id)).toEqual(["Overview", "Offerings · issuer or admin", "Orders · issuer or admin", "Holders", "Settlements", "Audit"]);
+    expect(await row("lee", B.id)).toEqual([
+      "Overview",
+      "Offerings · issuer or admin",
+      "Orders · issuer or admin",
+      "Holders · issuer, auditor or admin",
+      "Settlements · owner, mediator or auditor",
+      "Audit · no seat",
+    ]);
+    expect(await row("kai", W.assets.a.id)).toEqual([
+      "Overview",
+      "Offerings · issuer or admin",
+      "Orders · issuer or admin",
+      "Holders · issuer, auditor or admin",
+      "Settlements",
+      "Audit · no seat",
+    ]);
+  });
 });

@@ -245,6 +245,7 @@ import pg from "pg";
 import { holdCursor, holdStatus } from "./_gateway-live.mjs";
 
 import { databaseName } from "./_gate-target.mjs";
+import { deskFixture } from "./fixture-desk.mjs";
 import { assert, createHarness } from "./_harness.mjs";
 import { pageSource } from "./_page-source.mjs";
 import { sweepFixtures } from "./sweep-fixtures.mjs";
@@ -263,6 +264,13 @@ const CHAIN_RUN = process.env.SHOTS_CHAIN === "1";
  */
 const CC3_RUN = process.env.SHOTS_SET === "chain-chore-3";
 if (CC3_RUN && !CHAIN_RUN) throw new Error("SHOTS_SET=chain-chore-3 is the chain run's: set SHOTS_CHAIN=1, on a database with the fixture's chain layer");
+/**
+ * DESK CHORE 9 — A SET OF ITS OWN (the order §0.10): `SHOTS_SET=desk-chore-9` on the chain run takes the Holders
+ * tab's nine pictures — B is the fixture's one tokenised asset, its register Tom alone — into `docs/gates/desk-chore-9/`,
+ * with the CSV read back against the table's row and the tab row measured for Martin, Tom and Priya.
+ */
+const DC9_RUN = process.env.SHOTS_SET === "desk-chore-9";
+if (DC9_RUN && !CHAIN_RUN) throw new Error("SHOTS_SET=desk-chore-9 is the chain run's: set SHOTS_CHAIN=1, on a database with the fixture's chain layer");
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
   : path.resolve(
@@ -272,7 +280,7 @@ const OUT = process.env.SHOTS_OUT
       "..",
       "docs",
       "gates",
-      ...(CC3_RUN ? ["chain-chore-3"] : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
+      ...(CC3_RUN ? ["chain-chore-3"] : DC9_RUN ? ["desk-chore-9"] : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
     );
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
@@ -442,32 +450,41 @@ const ADE_AT_ABC = ["ABC Fintech Ltd", "Ade O.", ...OWNER_MENU(ABC_TREE)];
 /** The owner's crumb above an asset (desk chore 4): its ancestors on one line, every step a link. */
 const CRUMB = (...steps) => ["Legal entities", ...steps].join(" › ");
 /**
- * THE FIVE TABS BY STANDING (desk chore 4 §3; desk chore 8c, §3), as the strip
- * of links and ghosts reads: Overview for anyone; Offerings and Orders the
- * issuer seat's or the operator's; Settlements the operator's, a mediator's or
- * an auditor's — one tab for its three readers, Mediate gone into it; Audit by
- * its seat — each ghost saying why. Every ghost stands: the toggle is gone, and
- * no picture asks for `?ghosts=hidden` (desk chore 5, addendum 3). Nobody the
- * shots sign in holds an issuer's seat alone, so no picture draws the
- * Settlements ghost (`owner, mediator or auditor`); the words table pins it.
+ * THE SIX TABS BY STANDING (desk chore 4 §3; desk chore 8c, §3; desk chore 9,
+ * §0.4), as the strip of links and ghosts reads: Overview for anyone;
+ * Offerings and Orders the issuer seat's or the operator's; Holders the
+ * operator's, the issuer seat's or the auditor seat's; Settlements the
+ * operator's, a mediator's or an auditor's — one tab for its three readers,
+ * Mediate gone into it; Audit by its seat — each ghost saying why, in ruling
+ * 9.3's words. Every ghost stands: the toggle is gone, and no picture asks for
+ * `?ghosts=hidden` (desk chore 5, addendum 3). Nobody the shots sign in holds
+ * an issuer's seat alone, so no picture draws the Settlements ghost (`owner,
+ * mediator or auditor`); the words table pins it.
  */
-const ISSUER_GHOSTS = ["Offerings · issuer seat or admin", "Orders · issuer seat or admin"];
+const ISSUER_GHOSTS = ["Offerings · issuer or admin", "Orders · issuer or admin"];
 /**
- * THE OPERATOR'S FOUR, A LIVE LIST TAB CARRYING ITS COUNT (desk chore 5,
+ * HOLDERS, LIVE OR A GHOST (desk chore 9): live, it carries the holders at the
+ * cursor — B's one, Tom, on the chain run, where B is on chain and the cursor
+ * is held; no count on an asset with no register (addendum 1, A).
+ */
+const HOLDERS_ON_B = CHAIN_RUN ? "Holders · 1" : "Holders";
+const HOLDERS_GHOST = "Holders · issuer, auditor or admin";
+/**
+ * THE OPERATOR'S FIVE, A LIVE LIST TAB CARRYING ITS COUNT (desk chore 5,
  * §3.7) — the fixture's numbers at the run's state, read off its rows by SQL
  * when this was written: A holds Tranche 1 and no orders on either layer; B
  * none on the platform layer, and on the chain layer the draft tranche and
  * W1's offering with Tom's six orders; C none. A ghost carries no count.
  */
-const OWNER_TABS = (offerings, orders) => ["Overview", `Offerings · ${offerings}`, `Orders · ${orders}`, "Settlements"];
+const OWNER_TABS = (offerings, orders, holders = "Holders") => ["Overview", `Offerings · ${offerings}`, `Orders · ${orders}`, holders, "Settlements"];
 const TABS = {
-  priyaOnB: ["Overview", ...ISSUER_GHOSTS, "Settlements", "Audit"],
-  priyaOnA: ["Overview", ...ISSUER_GHOSTS, "Settlements", "Audit · no seat"],
-  tomOnA: ["Overview", ...ISSUER_GHOSTS, "Settlements", "Audit"],
+  priyaOnB: ["Overview", ...ISSUER_GHOSTS, HOLDERS_ON_B, "Settlements", "Audit"],
+  priyaOnA: ["Overview", ...ISSUER_GHOSTS, HOLDERS_GHOST, "Settlements", "Audit · no seat"],
+  tomOnA: ["Overview", ...ISSUER_GHOSTS, "Holders", "Settlements", "Audit"],
   // DESK CHORE 8c (addendum 1, A4): the auditor's seat the chain run stages for Tom on B, for dc8-13 and dc8-14.
-  tomOnB: ["Overview", ...ISSUER_GHOSTS, "Settlements", "Audit"],
+  tomOnB: ["Overview", ...ISSUER_GHOSTS, HOLDERS_ON_B, "Settlements", "Audit"],
   martinOnA: [...OWNER_TABS(1, 0), "Audit · no seat"],
-  martinOnB: [...(CHAIN_RUN ? OWNER_TABS(2, 6) : OWNER_TABS(0, 0)), "Audit · no seat"],
+  martinOnB: [...(CHAIN_RUN ? OWNER_TABS(2, 6, HOLDERS_ON_B) : OWNER_TABS(0, 0)), "Audit · no seat"],
   adeOnC: [...OWNER_TABS(0, 0), "Audit · no seat"],
 };
 /** The Desk's head, every reader's (desk chore 3 §5): its title and the charter's sentence. */
@@ -1935,13 +1952,21 @@ const BURST_EVENTS = (step, event) =>
 /** A key's fingerprint, its first four bytes and its last three — read from the fixture's rows, never typed. */
 const KEY = /^0x[0-9a-f]{8}…[0-9a-f]{6}$/;
 /**
- * A settlement's row: its stored word, the chain's word — blank, since the
- * fixture's settlements carry no chain status, and the column says nothing
- * before one — its order and its reference, each as the column shortens it.
- * The fixture's ids and references differ only in their middles, so every
- * row's short forms read alike.
+ * B'S SIX SETTLEMENTS WITH AN ORDER, as the evidence page lists them — oldest
+ * first: each its stored word, the chain's word — blank, since the fixture's
+ * settlements carry no chain status (R-40 (c), a later fixture chore's), and
+ * the column says nothing before one — its order and its reference, each as
+ * the column shortens it. READ FROM THE FIXTURE, never retyped (desk chore 9,
+ * R-40 (a); rule 15): since the re-cut, every short form is its own.
  */
-const EVIDENCE_SETTLEMENT = (status) => ROW(status, "", "de5cf1a7", "0xde5cf1a7…000000");
+const EVIDENCE_SETTLEMENTS = (() => {
+  const { chain } = deskFixture();
+  const short = (ref) => `0x${ref.toString("hex").slice(0, 8)}…${ref.toString("hex").slice(-6)}`;
+  return [...chain.settlements, ...chain.w1.cases]
+    .filter((s) => s.order)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .map((s) => ROW(s.state, "", s.order.id.slice(0, 8), short(s.ref)));
+})();
 
 async function plantException() {
   await withDatabase(async (client) => {
@@ -2004,7 +2029,8 @@ async function unplantException() {
 const PLANTED = {
   id: "de5cf1a7-0d08-4000-8000-000000000001",
   ref: "de5cf1a7dc080001".padEnd(64, "0"),
-  strangers: "de5cf1a7c1d00003".padEnd(64, "0"),
+  // THE REJECTED STRANGER'S REFERENCE, READ FROM THE FIXTURE (desk chore 9, R-40 (a); rule 15) — never retyped.
+  strangers: deskFixture().chain.settlements.find((s) => s.key === "rejected").ref.toString("hex"),
   tokens: 40,
   at: "2026-09-29T11:30:00Z",
 };
@@ -2316,7 +2342,7 @@ const CHAIN_PEOPLE = [
           "0 queued · 1 failing · nothing queued",
           "Settlements",
           ROW("Status", "Chain", "Order", "Reference"),
-          ...["pending", "settled", "settled", "reverted", "pending", "pending"].map(EVIDENCE_SETTLEMENT),
+          ...EVIDENCE_SETTLEMENTS,
         ],
         // EACH STEP'S WITNESS, BY ITS BLOCK NUMBER (PR 10, 3(c)): the link Subscan resolves.
         anchorsInclude: [997, 998, 999, 1000].map((block) => [`https://polymesh-testnet.subscan.io/block/${block}`, "subscan"]),
@@ -3106,6 +3132,195 @@ const CC3_PEOPLE = [
   },
 ];
 
+/**
+ * DESK CHORE 9 — THE HOLDERS TAB'S NINE (the order §0.10; addendum 1, F):
+ * Martin's Holders tab on B — one holder, the totals (dc9-01), the CSV read
+ * back against the table's row, the tab row measured; sorted by Holder, the
+ * arrow moved (dc9-02); the search *tom* (dc9-03); a search with no match
+ * (dc9-04); a chosen block before the first settlement — no holder at this
+ * block (dc9-05); a block above the cursor — refused, the controls kept
+ * (dc9-06); Tom's Audit card with the link (dc9-07) and his Holders tab live
+ * (dc9-08), his auditor's seat staged on B as 8c's A4 staged it and the seats
+ * counted before and after; Priya's page on A with the ghost (dc9-09) — she
+ * holds B's auditor seat, so on B the tab is live for her. B's register is Tom
+ * alone, 300 (the fixture, desk chore 9); the cursor is held at 2,000.
+ */
+const FIXTURE_DC9 = deskFixture();
+const TOM_KEY = `0x${FIXTURE_DC9.chain.investorAccount.accountKey.toString("hex")}`;
+const TOM_SHORT = `${TOM_KEY.slice(0, 10)}…${TOM_KEY.slice(-6)}`;
+const B_TOTALS = "issued 300 of 1,000 · unissued 700 — with Riverside Developments Ltd";
+/** The tab row as each reader draws it, measured (desk chore 9, the order §0.4) — said at the run's end. */
+const TAB_WIDTHS = {};
+
+/** THE TAB ROW AT THE DRAWN WIDTH (the order §0.4): the labels' extent, and that it is one line — asked of the page a person sees. */
+const tabRow = (who) => async (page, where) => {
+  const boxes = await page.locator('nav[aria-label="Tabs"] li').evaluateAll((items) =>
+    items.map((item) => {
+      const box = item.getBoundingClientRect();
+      return { left: box.left, right: box.right, top: box.top };
+    }),
+  );
+  const room = await page.locator('nav[aria-label="Tabs"] ul').evaluate((list) => list.getBoundingClientRect().width);
+  const width = Math.max(...boxes.map((box) => box.right)) - Math.min(...boxes.map((box) => box.left));
+  // ONE LINE IS ONE TOP: every label's top the same (a pixel's measure, never money — and spelled so `money-boundary` agrees).
+  const lines = new Set(boxes.map((box) => Math.trunc(box.top))).size;
+  assert(boxes.length === 6, `${where}: ${boxes.length} tabs in the row, expected six`);
+  assert(lines === 1, `${where}: the tab row wraps onto ${lines} lines (${px(width)} px in ${px(room)})`);
+  TAB_WIDTHS[who] = { width, room };
+  log(`✓ ${who}'s tab row: ${px(width)} px of ${px(room)}, one line`);
+};
+
+/** A measure in pixels to a tenth, for the log. */
+const px = (value) => value.toLocaleString("en-GB", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+/** A day as the table prints it (`29 Sep 2026`), as the file writes it (`2026-09-29`). */
+const isoOfDay = (said) => new Date(`${said} 00:00 UTC`).toISOString().slice(0, 10);
+
+/**
+ * THE FILE AGAINST THE TABLE (the order §0.10): the CSV the page links to, fetched in this session — its name, its
+ * header and its one row — and that row against the table's first, as the markup draws it: the name, the full key
+ * the Holder cell's title carries, the figures unformatted, the days as ISO days, the settlements.
+ */
+async function csvAgainstTable(page, where) {
+  const href = await page.locator("a", { hasText: "Download CSV" }).getAttribute("href");
+  assert(href !== null, `${where}: no Download CSV link`);
+  const fetched = await page.request.get(`${ORIGIN}${href}`);
+  assert(fetched.status() === 200, `${where}: the CSV at ${href} answered ${fetched.status()}`);
+  const disposition = fetched.headers()["content-disposition"];
+  assert(disposition === 'attachment; filename="riverside-loan-notes-holders-at-2000.csv"', `${where}: the CSV is named ${disposition}`);
+  const lines = (await fetched.text()).split("\r\n");
+  const row = page.locator("table tbody tr").first();
+  const cells = await row.locator("td").allInnerTexts();
+  const key = await row.locator("td span[title]").first().getAttribute("title");
+  const name = (cells[0] ?? "").split("\n")[0]?.trim();
+  const fromTable = [name, key, cells[1]?.replaceAll(",", ""), cells[2]?.replace(/%$/, ""), isoOfDay(cells[3] ?? ""), isoOfDay(cells[4] ?? ""), cells[5]].join(",");
+  assert(lines[0] === "holder,account_key,held,of_issued,since,last_settled,settlements", `${where}: the CSV's header is ${lines[0]}`);
+  assert(lines[1] === fromTable, `${where}: the CSV's first row is ${lines[1]}, and the table's reads ${fromTable}`);
+  assert(lines.length === 3 && lines[2] === "", `${where}: the CSV carries ${lines.length - 2} rows past the header, the table one`);
+  log(`✓ the CSV agrees with the table: ${lines[0]} / ${lines[1]}`);
+}
+
+const DC9_PEOPLE = [
+  {
+    who: "martin",
+    email: "martin@halford.demo",
+    landing: {
+      path: "/o/halford-demo/desk",
+      never: ABC_ONLY,
+      learn: (html, where) => {
+        const ids = learnCards(html, "halford-demo", [A, B], where);
+        ID.A = ids[A];
+        ID.B = ids[B];
+      },
+    },
+    shots: [
+      {
+        name: "dc9-01-martin-asset-b-holders-one-holder-the-totals",
+        path: () => `${at("halford-demo", "B")()}?tab=holders`,
+        status: 200,
+        contains: ["Holders · 1", "at block 2,000 — the cursor", "Tom R.", TOM_SHORT, "100.0%", "29 Sep 2026", B_TOTALS, "Download CSV"],
+        htmlIncludes: [`<span title="${TOM_KEY}" class="flex flex-col">`, 'aria-sort="descending"'],
+        never: ABC_ONLY,
+        inspect: async (page, where) => {
+          await csvAgainstTable(page, where);
+          await tabRow("Martin")(page, where);
+        },
+      },
+      {
+        name: "dc9-02-martin-asset-b-holders-sorted-by-holder",
+        path: () => `${at("halford-demo", "B")()}?tab=holders&sort=holder&dir=asc`,
+        status: 200,
+        contains: ["Tom R.", B_TOTALS],
+        htmlIncludes: ['aria-sort="ascending"', '<span aria-hidden="true"> ↑</span>'],
+        never: ABC_ONLY,
+      },
+      {
+        name: "dc9-03-martin-asset-b-holders-search-tom",
+        path: () => `${at("halford-demo", "B")()}?tab=holders&q=tom`,
+        status: 200,
+        contains: ["Tom R.", TOM_SHORT],
+        // THE SEARCH KEPT: the field's own value, and the block form's hidden copy of it.
+        htmlIncludes: ['name="q" value="tom"', 'type="hidden" name="q" value="tom"'],
+        never: ABC_ONLY,
+      },
+      {
+        name: "dc9-04-martin-asset-b-holders-search-no-match",
+        path: () => `${at("halford-demo", "B")()}?tab=holders&q=zzz`,
+        status: 200,
+        contains: ['no holder matches "zzz"'],
+        never: [...ABC_ONLY, TOM_SHORT],
+      },
+      {
+        name: "dc9-05-martin-asset-b-holders-before-the-first-settlement",
+        path: () => `${at("halford-demo", "B")()}?tab=holders&block=1002`,
+        status: 200,
+        contains: ["at block 1,002 — chosen · the cursor is at 2,000", "no holder at this block — issued 0 of 1,000"],
+        never: [...ABC_ONLY, TOM_SHORT],
+      },
+      {
+        name: "dc9-06-martin-asset-b-holders-above-the-cursor-refused",
+        path: () => `${at("halford-demo", "B")()}?tab=holders&block=2001`,
+        status: 200,
+        contains: ["block 2,001 is above the projection's cursor, block 2,000 — the projection cannot answer past what it has read", "as at block"],
+        never: [...ABC_ONLY, "Download CSV", TOM_SHORT],
+      },
+    ],
+  },
+  {
+    who: "tom",
+    email: "tom@halford.demo",
+    landing: { path: "/o/halford-demo/desk", never: ["Riverside", ...ABC_ONLY] },
+    shots: [
+      {
+        name: "dc9-07-tom-asset-b-audit-cap-table-show-the-holders",
+        path: () => `${at("halford-demo", "B")()}?tab=audit`,
+        status: 200,
+        before: stageTomOnB,
+        contains: [CAP_TABLE, "one — Tom R. · 300", "Show the holders"],
+        get anchorsInclude() {
+          return [[`${at("halford-demo", "B")()}?tab=holders`, "Show the holders"]];
+        },
+        never: ABC_ONLY,
+        // THE CAP TABLE CARD HOLDS NO DISCLOSURE NOW (addendum 1, G) — asked of that card alone: the coverage card's stays.
+        inspect: async (page, where) => {
+          const card = await page.locator('section[aria-label="Cap table"]').innerHTML();
+          assert(!card.includes("<details"), `${where}: the Cap table card still holds a disclosure`);
+          assert(card.includes(">Show the holders</a>"), `${where}: the Cap table card's foot carries no link`);
+        },
+      },
+      {
+        name: "dc9-08-tom-asset-b-holders-live",
+        path: () => `${at("halford-demo", "B")()}?tab=holders`,
+        status: 200,
+        contains: ["Holders · 1", "Tom R.", B_TOTALS],
+        never: ABC_ONLY,
+        inspect: tabRow("Tom"),
+        after: endTomOnB,
+      },
+    ],
+  },
+  {
+    who: "priya",
+    email: "priya@halford.demo",
+    // SHE SITS AT TWO OPERATORS, so she lands on the chooser; her profile block names ABC Fintech, so its words are not swept.
+    landing: { path: "/o", never: ASSET_NAMES },
+    shots: [
+      {
+        name: "dc9-09-priya-asset-a-holders-a-ghost",
+        path: () => `${at("halford-demo", "A")()}?tab=holders`,
+        status: 200,
+        contains: [HOLDERS_GHOST],
+        htmlIncludes: [
+          `<span class="block pb-2 text-neutral-400">${HOLDERS_GHOST}</span>`,
+          'aria-current="page" class="block border-b-2 border-neutral-900 pb-2 font-semibold">Overview</a>',
+        ],
+        never: ['aria-label="Holders"'],
+        inspect: tabRow("Priya"),
+      },
+    ],
+  },
+];
+
 const log = (message) => console.log(`  ${message}`);
 
 let output = "";
@@ -3328,7 +3543,7 @@ try {
   /** The pictures showing a record list at its default key column (desk chore 8a, A3). */
   let recorded = 0;
 
-  for (const person of CC3_RUN ? CC3_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
+  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
 
     // THE LANDING — checked, not photographed: C1b's pictures stand; this is
@@ -3378,6 +3593,8 @@ try {
         await submit(page, shot.submit, at);
       }
       const lines = await check(page, shot, at, shot.act || shot.submit ? undefined : status);
+      // WHAT A PICTURE ASKS OF THE PAGE ITSELF, beyond its words (desk chore 9): the file it links to, the row it draws.
+      await shot.inspect?.(page, at);
       const carded = (await page.content()).includes(`class="${CARD_CLASS}"`);
       const listed = (await page.content()).includes(`class="${RECORD_CLASS}"`);
       // THE FILE IS ITS SUM (W2, the brief's click 6): every attestation's file
@@ -3411,6 +3628,12 @@ try {
   }
 
   if (CHAIN_RUN) {
+    // THE TAB ROWS, MEASURED (desk chore 9, the order §0.4): every reader's measured, and the widest said.
+    if (DC9_RUN) {
+      assert(Object.keys(TAB_WIDTHS).length === 3, `the tab rows measured: ${Object.keys(TAB_WIDTHS).join(", ")}, expected Martin's, Tom's and Priya's`);
+      const [widest, at] = Object.entries(TAB_WIDTHS).sort(([, a], [, b]) => b.width - a.width)[0];
+      log(`✓ the widest tab row is ${widest}'s, ${px(at.width)} px of ${px(at.room)} — every row on one line`);
+    }
     console.log(
       `\n✓ shots taken: ${taken}, under ${SHOWN}/ — the chain run photographs no refusal; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`,
     );

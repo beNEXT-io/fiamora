@@ -30,7 +30,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { REPO_ROOT, code } from "@/test/source-scan";
-import { AUDIT_WORDS, DESK_WORDS, INBOX_WORDS, SEAT_WORDS, SHELL_WORDS } from "../_components/words";
+import { AUDIT_WORDS, DESK_WORDS, HOLDERS_WORDS, INBOX_WORDS, SEAT_WORDS, SHELL_WORDS } from "../_components/words";
 
 const HOME = "apps/web/src/app/o/_components/words.ts";
 
@@ -95,6 +95,18 @@ describe("W3 (i) — the words: one home, read from it, typed nowhere else", () 
       seat_none: "no invitation is being redeemed",
     });
     expect(AUDIT_WORDS.notShownYet).toBe("the chain has not shown it yet");
+    // DESK CHORE 9 (the order §0.5; the brief §2.C, §2.D): the Holders tab's words, as the drawing and the order word them.
+    expect(HOLDERS_WORDS).toEqual({
+      title: "Holders",
+      search: "Search",
+      searchPlaceholder: "name or key",
+      asAtBlock: "as at block",
+      read: "Read",
+      download: "Download CSV",
+      columns: ["Holder", "Held", "Of issued", "Since", "Last settled", "Settlements"],
+      earlier: "earlier",
+      later: "later",
+    });
   });
 
   it("is read from its home by name — every key, by a page, a route, a component or a line builder beside the words", () => {
@@ -108,6 +120,8 @@ describe("W3 (i) — the words: one home, read from it, typed nowhere else", () 
         .filter((key) => !key.startsWith("seat_"))
         .map((key) => `SEAT_WORDS.${key}`),
       "AUDIT_WORDS.notShownYet",
+      // DESK CHORE 9: the Holders tab's, read by name as the other tables' are.
+      ...Object.keys(HOLDERS_WORDS).map((key) => `HOLDERS_WORDS.${key}`),
     ].filter((reference) => !new RegExp(`${reference.replace(".", "\\.")}\\b`).test(sources));
     expect(unread, "W3's words no page reads by name").toEqual([]);
     // THE ?msg= KEYS ARE READ BY THE KEY A REDIRECT CARRIES, on the pages that answer them: the chooser the redeem's,

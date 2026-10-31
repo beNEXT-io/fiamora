@@ -15,6 +15,7 @@ import { ACT_REASONS, ADMITTED_STATUS_CHANGES, AUDIT_REFUSALS, DECIDE_REFUSALS, 
 import type { Shown } from "./pill";
 import type { Cell } from "./table";
 import { type CaseActName, type ExceptionActName, actSetting } from "./operator-form";
+import { HOLDER_SORTS, HOLDERS_PAGE_SIZE, type HoldersState, csvHref, headerHref, holdersHref, holdersPage, ofIssued } from "./holders";
 import type {
   CaseException,
   CompleteResult,
@@ -44,6 +45,7 @@ import type {
   ExceptionRow,
   ExceptionStatus,
   GhostReason,
+  HoldersView,
   OfferingRequirement,
   OperatorOrder,
   RequirementPin,
@@ -57,6 +59,7 @@ import type {
   LegalEntitySummary,
   MediationRow,
   MembershipRole,
+  NamedLeg,
   OperatorStanding,
   RevertSide,
   SeatRole,
@@ -227,16 +230,20 @@ export const ASSET_WORDS = {
   none: "none",
   noSeat: "no seat",
   // DESK CHORE 4 — WHY A TAB IS A GHOST, beside "no seat": the issuer's tabs and the operator's.
-  issuerOrAdmin: "issuer seat or admin",
+  // DESK CHORE 9 (ruling 9.3): shortened from *issuer seat or admin*, so six tabs fit the content width.
+  issuerOrAdmin: "issuer or admin",
+  // DESK CHORE 9 (ruling 9.3) — THE HOLDERS' THREE READERS: the owner or an admin, the issuer seat, the auditor seat.
+  issuerAuditorOrAdmin: "issuer, auditor or admin",
   // DESK CHORE 8c — THE SETTLEMENTS' THREE READERS (the brief §3.9): the owner or an admin, the mediator seat, the auditor
   // seat. `owner or admin` retired with its last reader, the operator-only Settlements tab.
   ownerMediatorOrAuditor: "owner, mediator or auditor",
   // DESK CHORE 4 — SIX TABS BY STANDING; Issue retired, its panel the Overview's and its list the Offerings tab's.
-  // DESK CHORE 8c — FIVE: Mediate folded into Settlements.
+  // DESK CHORE 8c — FIVE: Mediate folded into Settlements. DESK CHORE 9 — SIX: Holders between Orders and Settlements.
   tabs: {
     overview: "Overview",
     offerings: "Offerings",
     orders: "Orders",
+    holders: "Holders",
     settlements: "Settlements",
     audit: "Audit",
   } satisfies Record<AssetTabId, string>,
@@ -1051,6 +1058,7 @@ export function cardLine(card: DeskCard): string {
 /** Why a ghost is one, in the reader's words — the issuer's tabs, the operator's, a seat's (desk chore 4). */
 const GHOST_WORDS: Record<GhostReason, string> = {
   "issuer-or-admin": ASSET_WORDS.issuerOrAdmin,
+  "issuer-auditor-or-admin": ASSET_WORDS.issuerAuditorOrAdmin,
   "owner-mediator-or-auditor": ASSET_WORDS.ownerMediatorOrAuditor,
   "no-seat": ASSET_WORDS.noSeat,
 };
@@ -1352,8 +1360,8 @@ const auditRef = (settlementRef: string | null) => (settlementRef ? truncate(set
 /** A stored `YYYY-MM-DD` of an instant, UTC — a date input's value. */
 const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 
-/** A holder as the audit names it: by name, or by key where the platform cannot name it. */
-const holderName = (h: AuditHolder) => (h.party.kind === "unknown" ? `a holder known only by key ${truncate(h.accountKey)}` : h.party.name);
+/** A holder as the audit names it: by name, or by key where the platform cannot name it — the Holders tab's too (desk chore 9). */
+const holderName = (h: Pick<AuditHolder, "accountKey" | "party">) => (h.party.kind === "unknown" ? `a holder known only by key ${truncate(h.accountKey)}` : h.party.name);
 
 /**
  * A BLOCK AS EACH READER SPELLS IT (desk chore 8c, §3.5; ruling 6.6): the card
@@ -2784,30 +2792,29 @@ export function chainAnswerWords(s: Pick<JudgedExternal["settlement"], "verdictA
 }
 
 /**
- * A settlement raised by others' legs, a line each — a participation where we
- * have one, "someone not on your books" where we do not, never a raw key —
- * or, with none, ruling 36's two: still coming, or finished and empty. The
- * refuse page's record, since desk chore 8c retired the tables that shared it.
+ * A settlement raised by others' legs, a line each — a party of ours BY NAME,
+ * as the queue names it (desk chore 9, R-43: the participation id the list it
+ * replaced printed is gone), "someone not on your books" where no account of
+ * ours holds the key, never a raw key — or, with none, ruling 36's two: still
+ * coming, or finished and empty. The refuse page's record, since desk chore 8c
+ * retired the tables that shared it; the names its own read's (`nameIngestedLegs`).
  */
-function ingestedLegLines(s: IngestedForRefusal["settlement"]): string[] {
-  if (s.legs.length === 0) return [s.ingestDisposition ? REFUSE_WORDS.noLegHere : REFUSE_WORDS.legsNotRead];
-  return s.legs.map(
-    (leg) =>
-      `leg ${leg.legId} · ${tokensWords(leg.amount)} · from ${leg.senderParticipationId ?? MEDIATE_WORDS.unknownParty} to ${leg.receiverParticipationId ?? MEDIATE_WORDS.unknownParty}`,
-  );
+function ingestedLegLines(s: IngestedForRefusal["settlement"], legs: readonly NamedLeg[]): string[] {
+  if (legs.length === 0) return [s.ingestDisposition ? REFUSE_WORDS.noLegHere : REFUSE_WORDS.legsNotRead];
+  return legs.map((leg) => `leg ${leg.legId} · ${tokensWords(leg.amount)} · from ${partyWords(leg.sender)} to ${partyWords(leg.receiver)}`);
 }
 
 /** A reference's short form, or that the chain has not yet named it — the refuse page's record. */
 const referenceCell = (settlementRef: string | null): string => (settlementRef ? truncate(settlementRef) : REFUSE_WORDS.referenceNotRecorded);
 
 /** The refuse page's record of the settlement (§3.3): reference, raised, the legs, the chain's status. */
-export function refuseRecordRows(row: IngestedForRefusal): readonly CaseRow[] {
+export function refuseRecordRows(row: IngestedForRefusal, legs: readonly NamedLeg[]): readonly CaseRow[] {
   const s = row.settlement;
   const k = REFUSE_WORDS.keys;
   return [
     { key: k.reference, lines: [referenceCell(s.settlementRef)] },
     { key: k.raised, lines: [afterLabel(raisedLine(s.raisedAt, s.createdAt), "raised ")] },
-    { key: k.legs, lines: ingestedLegLines(s) },
+    { key: k.legs, lines: ingestedLegLines(s, legs) },
     { key: k.chainStatus, lines: [`${chainStatusWords(s.chainStatus)}${s.chainStatus === 3 ? " · cleared" : ""}`] },
   ];
 }
@@ -2867,9 +2874,9 @@ export const AUDIT_CARD_WORDS = {
     sixSteps: "the six steps",
     missing: "missing",
   },
+  // DESK CHORE 9 (addendum 1, G): the Cap table card's link to the Holders tab — a disclosure's summary until then.
   showHolders: "Show the holders",
   showRefusals: "Show the refusals",
-  holdersColumns: ["Holder", "Tokens"],
   coverageColumns: ["Tokens", "Reference", "Decision"],
   refusalsColumns: ["Tokens", "Reference", "Sender", "Receiver"],
   exceptionsColumns: ["Finding", "Settlement", "State", "When", ""],
@@ -2902,12 +2909,13 @@ export interface AuditDisclosure {
   rows: readonly { key: string; cells: readonly AuditCell[] }[];
 }
 
-/** One of the four cards (§3.4): its title, its result as the aside, its rows, its disclosures. */
+/** One of the four cards (§3.4): its title, its result as the aside, its rows, its disclosures — and the link at its foot, where it has one (desk chore 9, addendum 1, G). */
 export interface AuditCardView {
   title: string;
   aside: ToneLine;
   rows: readonly AuditRow[];
   disclosures: readonly AuditDisclosure[];
+  link: { text: string; href: string } | null;
 }
 
 const said = (text: string, tone: LineTone = "plain"): ToneLine => ({ text, tone });
@@ -2915,12 +2923,6 @@ const auditRow = (key: string, ...lines: (string | ToneLine)[]): AuditRow => ({
   key,
   lines: lines.map((line) => (typeof line === "string" ? said(line) : line)),
 });
-
-/** THE CAP TABLE'S DISCLOSURE (§3.4): a row per holder — Holder · Tokens — largest first, as the register reads. */
-export function holdersRows(holders: readonly AuditHolder[], decimals: number): AuditDisclosure["rows"] {
-  const fmt = tokenFigure(decimals);
-  return holders.map((h) => ({ key: h.accountKey, cells: [holderName(h), fmt(h.tokens)] }));
-}
 
 /**
  * THE CAP TABLE CARD (§3.4; addendum 1, A1): its block as the aside — the
@@ -2931,10 +2933,14 @@ export function holdersRows(holders: readonly AuditHolder[], decimals: number): 
  * attestation without its block — the Attestations card's aside names the
  * last, and the diff is always against it; *the checks* in the tree's two
  * spellings where the card is not at the cursor, so a chosen block is never
- * taken for the checks' own; the holders' table behind its disclosure, and no
- * disclosure where there is nothing to open (A2).
+ * taken for the checks' own. DESK CHORE 9 (the order §0.7; addendum 1, G):
+ * THE HOLDERS' DISCLOSURE IS A LINK — *Show the holders*, its words kept and
+ * its use changed — to the Holders tab, at the card's foot, read and refused
+ * alike: the register's own tab, live for the auditor, holds the table.
  */
-export function capTableCard(view: TokenisedAudit, now: Date): AuditCardView {
+export function capTableCard(view: TokenisedAudit, now: Date, holdersHref: string | null): AuditCardView {
+  // NULL ONLY WHERE NO CARD IS DRAWN: the attest page reads the card's aside alone.
+  const link = holdersHref === null ? null : { text: AUDIT_CARD_WORDS.showHolders, href: holdersHref };
   const k = AUDIT_CARD_WORDS.keys;
   const fmt = tokenFigure(view.decimals);
   const table = view.capTable;
@@ -2943,7 +2949,7 @@ export function capTableCard(view: TokenisedAudit, now: Date): AuditCardView {
   if (table.kind === "refused") {
     const aside =
       table.reason === "above-cursor" && view.cursor ? said(capRefusalWords(table.requested, view.cursor, num), "muted") : said(AUDIT_WORDS.noCursor, "amber");
-    return { title, aside, rows: [checks], disclosures: [] };
+    return { title, aside, rows: [checks], disclosures: [], link };
   }
   const atCursor = table.basis === "cursor";
   const holders = table.holders;
@@ -2963,8 +2969,8 @@ export function capTableCard(view: TokenisedAudit, now: Date): AuditCardView {
       auditRow(k.since, !atCursor ? AUDIT_WORDS.diffAtCursorOnly : table.since ? sinceWords(table.since, fmt) : AUDIT_WORDS.noAttestation),
       ...(atCursor ? [] : [checks]),
     ],
-    disclosures:
-      holders.length === 0 ? [] : [{ summary: AUDIT_CARD_WORDS.showHolders, columns: AUDIT_CARD_WORDS.holdersColumns, rows: holdersRows(holders, view.decimals) }],
+    disclosures: [],
+    link,
   };
 }
 
@@ -2993,6 +2999,7 @@ export function supplyCard(view: TokenisedAudit): AuditCardView {
       auditRow(k.inPositions, fmt(s.inPositions)),
     ],
     disclosures: [],
+    link: null,
   };
 }
 
@@ -3078,6 +3085,7 @@ export function coverageCard(view: TokenisedAudit, caseHref: (settlementId: stri
     aside,
     rows: [auditRow(k.settled, settledWords), auditRow(k.refusals, said(refusalsWords(refusals), refusals.some((r) => r.revert === "not-completed") ? "amber" : "plain"))],
     disclosures,
+    link: null,
   };
 }
 
@@ -3099,6 +3107,7 @@ export function evidenceCard(view: TokenisedAudit): AuditCardView {
       ...(gaps.length === 0 ? [] : [auditRow(k.missing, ...gaps)]),
     ],
     disclosures: [],
+    link: null,
   };
 }
 
@@ -3294,7 +3303,7 @@ export function attestRecordRows(view: TokenisedAudit, now: Date): readonly Audi
   const cursor = view.cursor;
   return [
     auditRow("cursor", cursor ? `at block ${num(cursor.block)} — the projection's cursor, ${ageWords(cursor.at, now)} ago` : said(AUDIT_REFUSALS["no-cursor"], "amber")),
-    auditRow("cap table", capTableCard(view, now).aside),
+    auditRow("cap table", capTableCard(view, now, null).aside),
     auditRow("supply", supplyCard(view).aside),
     auditRow("coverage", coverageAside(view)),
     auditRow("evidence", evidenceCard(view).aside),
@@ -3330,4 +3339,163 @@ export const AUDIT_FORM_ANSWERS = ["invalid", "not-this-asset", "not-a-holder", 
 /** `?msg=` as one of an auditor's act page's own answers, in its sentence — or nothing: a member of the list by value, never a name the prototype lends. */
 export function auditFormAnswerOf(value: string | undefined): string | null {
   return value !== undefined && (AUDIT_FORM_ANSWERS as readonly string[]).includes(value) ? AUDIT_MESSAGES[value as AuditMessage] : null;
+}
+
+// ─── DESK CHORE 9 — the Holders tab (the order §0.5; the brief §2.C, §2.D) ───
+
+/**
+ * THE HOLDERS TAB'S WORDS (desk chore 9, the order §0.5): the card's title,
+ * the controls, the six columns, the cut's two links — one home, read by name
+ * (`w3-words.test.ts`). The sentences that carry a figure are the builders
+ * beneath, each a row of `words-table.test.ts`.
+ */
+export const HOLDERS_WORDS = {
+  title: "Holders",
+  search: "Search",
+  searchPlaceholder: "name or key",
+  asAtBlock: "as at block",
+  read: "Read",
+  download: "Download CSV",
+  columns: ["Holder", "Held", "Of issued", "Since", "Last settled", "Settlements"],
+  earlier: "earlier",
+  later: "later",
+} as const;
+
+/** The card's aside (§0.5): the block the register is read at, and where the cursor stands when the block is chosen. */
+export function holdersAside(block: bigint, basis: "cursor" | "chosen", cursor: { block: bigint } | null): string {
+  return basis === "cursor" || cursor === null ? `at block ${num(block)} — the cursor` : `at block ${num(block)} — chosen · the cursor is at ${num(cursor.block)}`;
+}
+
+/** The totals line beneath the table (§0.5): `issued 590 of 5,000 · unissued 4,410 — with Walkthrough Holdings Ltd`. */
+export function holdersTotals(issued: bigint, declared: bigint, unissued: bigint, issuer: string, decimals: number): string {
+  const fmt = tokenFigure(decimals);
+  return `issued ${fmt(issued)} of ${fmt(declared)} · unissued ${fmt(unissued)} — with ${issuer}`;
+}
+
+/** The cut, where the view is cut (§0.5): `holders 1–100 of 237`. */
+export const holdersCut = (from: number, to: number, total: number): string => `holders ${num(from)}–${num(to)} of ${num(total)}`;
+
+/** A search that matched nothing (§0.5): `no holder matches "zzz"`. */
+export const noHolderMatches = (q: string): string => `no holder matches "${q}"`;
+
+/** A block with no position yet (§0.5): `no holder at this block — issued 0 of 5,000`. */
+export function noHolderAtBlock(declared: bigint, decimals: number): string {
+  const fmt = tokenFigure(decimals);
+  return `no holder at this block — issued ${fmt(0n)} of ${fmt(declared)}`;
+}
+
+/** A hidden input a form carries so the other control's value, and the sort, survive it (§0.5). */
+export type HiddenField = readonly [name: string, value: string];
+
+/** One holder's row as it draws, finished on the server (rule 19): the Holder cell's two lines and its title, the five figures. */
+export interface HolderRowView {
+  key: string;
+  name: string;
+  shortKey: string;
+  fullKey: string;
+  held: string;
+  ofIssued: string;
+  since: string;
+  lastSettled: string;
+  settlements: string;
+}
+
+/** A header as the table draws it: the column's words, the link that sorts by it, and which way where it is the sorted one. */
+export interface HolderHeadView {
+  text: string;
+  href: string;
+  sort?: "ascending" | "descending";
+}
+
+/** The two forms and the link, as they draw (§0.5): each form's hidden inputs and its field's value; the CSV's address, where there is a register to file. */
+export interface HoldersControlsView {
+  search: { q: string; hidden: readonly HiddenField[] };
+  block: { value: string; hidden: readonly HiddenField[] };
+  csvHref: string | null;
+}
+
+/** THE HOLDERS TAB, FINISHED ON THE SERVER (desk chore 9, the order §0.5; addendum 1, H) — or the one sentence where there is no register. */
+export type HoldersTabView =
+  | { kind: "sentence"; text: string }
+  | {
+      kind: "register";
+      aside: ToneLine;
+      controls: HoldersControlsView;
+      /** The table's heads and rows — or, in its place, the one sentence: a search with no match, a block with no position. Null on a refused block. */
+      table: { heads: readonly HolderHeadView[]; rows: readonly HolderRowView[] } | { empty: string } | null;
+      totals: string | null;
+      cut: { line: string; earlier: string | null; later: string | null } | null;
+    };
+
+/**
+ * THE HOLDERS TAB'S VIEW (desk chore 9, the order §0.5; addendum 1, A, H):
+ * the read and the page's state made into what the card draws. Not tokenised,
+ * the one sentence. A refused block: the Audit's sentence in the Audit's tone
+ * as the aside — muted above the cursor, the reader's own ask; amber with no
+ * cursor — and THE CONTROLS KEPT, so a reader who typed a block above the
+ * cursor can type another; no table, no file. Read: the aside the block; the
+ * forms each carrying the other's value and the sort; the CSV at the block
+ * the view read at; the six heads, each a link that sorts; the hundred rows of
+ * the listing's cut — or the sentence in the table's place; the totals; the
+ * cut where there is one.
+ */
+export function holdersTabView(view: HoldersView, state: HoldersState, base: string): HoldersTabView {
+  if (!view.tokenised) return { kind: "sentence", text: AUDIT_WORDS.notTokenised };
+  const register = view.register;
+  const blockValue = state.block === null ? "" : state.block.toString();
+  const controls: HoldersControlsView = {
+    search: {
+      q: state.q,
+      hidden: [["tab", "holders"], ...(state.block === null ? [] : [["block", blockValue] as const]), ["sort", state.sort], ["dir", state.dir]],
+    },
+    block: {
+      value: blockValue,
+      hidden: [["tab", "holders"], ...(state.q === "" ? [] : [["q", state.q] as const]), ["sort", state.sort], ["dir", state.dir]],
+    },
+    csvHref: register.kind === "read" ? csvHref(base, state, register.block) : null,
+  };
+  if (register.kind === "refused") {
+    const aside =
+      register.reason === "above-cursor" ? said(capRefusalWords(register.requested, { block: register.cursor }, num), "muted") : said(AUDIT_WORDS.noCursor, "amber");
+    return { kind: "register", aside, controls, table: null, totals: null, cut: null };
+  }
+  const fmt = tokenFigure(view.decimals);
+  const cut = holdersPage(register.holders, state);
+  const heads = HOLDER_SORTS.map(
+    (sort, i): HolderHeadView => ({
+      text: HOLDERS_WORDS.columns[i]!,
+      href: headerHref(base, state, sort),
+      ...(state.sort === sort ? { sort: state.dir === "asc" ? ("ascending" as const) : ("descending" as const) } : {}),
+    }),
+  );
+  const table =
+    register.holders.length === 0
+      ? { empty: noHolderAtBlock(view.declared, view.decimals) }
+      : cut.total === 0
+        ? { empty: noHolderMatches(state.q) }
+        : {
+            heads,
+            rows: cut.rows.map(
+              (h): HolderRowView => ({
+                key: h.accountKey,
+                name: holderName(h),
+                shortKey: truncate(h.accountKey),
+                fullKey: h.accountKey,
+                held: fmt(h.held),
+                ofIssued: `${ofIssued(h.held, register.issued)}%`,
+                since: h.since ? day(h.since) : "—",
+                lastSettled: h.lastSettled ? day(h.lastSettled) : "—",
+                settlements: num(h.settlements),
+              }),
+            ),
+          };
+  const page = (n: number | null) => (n === null ? null : holdersHref(base, { q: state.q, block: state.block, sort: state.sort, dir: state.dir, page: n }));
+  return {
+    kind: "register",
+    aside: said(holdersAside(register.block, register.basis, view.cursor), "muted"),
+    controls,
+    table,
+    totals: register.holders.length === 0 ? null : holdersTotals(register.issued, view.declared, register.unissued, view.issuer, view.decimals),
+    cut: cut.total > HOLDERS_PAGE_SIZE ? { line: holdersCut(cut.from, cut.to, cut.total), earlier: page(cut.earlier), later: page(cut.later) } : null,
+  };
 }

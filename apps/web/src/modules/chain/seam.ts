@@ -931,6 +931,8 @@ export class ChainSeam {
       const known = new Map(
         provisioned.map((p) => [p.key.toString("hex"), p.participationId] as const),
       );
+      // AND WHO EACH KEY IS, by the one resolver (desk chore 9, addendum 1, B): an issuer's account too.
+      const partyOf = await partiesOf(tx);
 
       const byRef = await latestChainStatusByRef(tx);
       const raised = await raisedAtByRef(tx);
@@ -969,6 +971,8 @@ export class ChainSeam {
               amount: row.amount ?? 0n,
               senderParticipationId: sender,
               receiverParticipationId: receiver,
+              sender: partyOf(row.senderKey),
+              receiver: partyOf(row.receiverKey),
             },
           ],
           // A LEGLESS SETTLEMENT IS NOT "ALL PARTIES KNOWN". Folding from `true`
@@ -1366,6 +1370,11 @@ export class ChainSeam {
           key: chainHoldingsEvents.accountPublicKey,
           tokens: sql<string>`sum(${chainHoldingsEvents.delta})`,
           rows: sql<string>`count(*)`,
+          // DESK CHORE 9 (the order §0.1): the block's own clock, never `observed_at`; the mint's null settlement
+          // left out of the count by `count(distinct …)`'s own rule, never out of the clocks.
+          since: sql<Date | null>`min(${chainHoldingsEvents.blockTime})`.mapWith(chainHoldingsEvents.blockTime),
+          lastSettled: sql<Date | null>`max(${chainHoldingsEvents.blockTime})`.mapWith(chainHoldingsEvents.blockTime),
+          settlements: sql<string>`count(distinct ${chainHoldingsEvents.settlementId})`,
         })
         .from(chainHoldingsEvents)
         .innerJoin(
@@ -1382,6 +1391,9 @@ export class ChainSeam {
           party: partyOf(r.key),
           tokens: BigInt(r.tokens),
           rows: Number.parseInt(r.rows, 10),
+          since: r.since,
+          lastSettled: r.lastSettled,
+          settlements: Number.parseInt(r.settlements, 10),
         }),
       );
     });

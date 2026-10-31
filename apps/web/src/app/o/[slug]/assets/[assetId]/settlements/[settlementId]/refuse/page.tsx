@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
-import { listIngestedForRefusal, ownsOrAdministers, readDeskOperator } from "@/modules/platform";
+import { listIngestedForRefusal, nameIngestedLegs, ownsOrAdministers, readDeskOperator } from "@/modules/platform";
 import { ActPage } from "../../../../../../_components/act-page";
 import { ClearFlash } from "../../../../../../_components/clear-flash";
 import { assetsAt, deskAt, entitiesAt } from "../../../../../../_components/offering-desk";
@@ -29,8 +29,9 @@ import { refuseSettlement } from "../../../actions";
  *
  * THE PAGE, IN THE ACT PAGES' SHAPE (`ActPage`): the crumb, the asset's
  * ancestors and the asset; the heading; ruling 31's two truths said at the
- * act; *The settlement* as a record — reference, raised, the legs, the
- * chain's status; the one button and *Cancel* back to the case, where its
+ * act; *The settlement* as a record — reference, raised, the legs with their
+ * parties named by this page's own read (`nameIngestedLegs`, desk chore 9;
+ * R-43), the chain's status; the one button and *Cancel* back to the case, where its
  * link stands since desk chore 8c (§0.5).
  *
  * POSTED: `refuseSettlement`, unbound, every value from the page — the
@@ -75,6 +76,9 @@ export default async function RefusePage({
     (candidate) => candidate.settlement.id === settlementId && candidate.settlement.assetId === asset.id && !candidate.refusalRecorded,
   );
   if (!row) notFound();
+  // ITS LEGS NAMED, BY THIS PAGE'S OWN READ (desk chore 9, addendum 1, C; R-43): the queue above stays a list of
+  // ids — it feeds the menu's count on every page — and the names are made here, where they are printed.
+  const legs = await nameIngestedLegs(desk.tenantId, row.settlement);
 
   // THE FORM'S OWN ANSWER (§0.5): a fault, in the page-wide banner's words — looked up as an own key, never indexed;
   // every other key is another page's, and says nothing here.
@@ -90,7 +94,7 @@ export default async function RefusePage({
       ]}
       heading={REFUSE_WORDS.heading}
       sentence={REFUSE_WORDS.sentence}
-      record={{ title: REFUSE_WORDS.record, rows: refuseRecordRows(row) }}
+      record={{ title: REFUSE_WORDS.record, rows: refuseRecordRows(row, legs) }}
       banner={failed ? BANNERS.failed.text : null}
       flash={
         <Suspense fallback={null}>
