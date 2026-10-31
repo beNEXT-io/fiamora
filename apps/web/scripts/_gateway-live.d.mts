@@ -27,3 +27,19 @@ export interface HeldCursor {
 }
 
 export declare function holdCursor(rows: CursorRows, options?: { url?: string }): Promise<HeldCursor>;
+
+/** A heartbeat with nothing else to say is a live process under this many seconds old (chain chore 3, R-23). */
+export declare const LIVE_WITHIN_SECONDS: number;
+
+/** The pulse and the halt a status hold plants (chain chore 3). */
+export interface StatusPlant {
+  instance?: string;
+  heartbeatSecondsAgo: number;
+  halt?: { secondsAgo: number; block: bigint; text: string } | null;
+}
+
+export interface HeldStatus {
+  release(): Promise<void>;
+}
+
+export declare function holdStatus(plant: StatusPlant, options?: { url?: string }): Promise<HeldStatus>;

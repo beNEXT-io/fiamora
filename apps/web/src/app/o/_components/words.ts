@@ -11,12 +11,13 @@ import { CHAIN_STATUS_WORDS, truncate } from "./shared";
 import type { ChainAssetView, ChainPanelView, EvidenceRow, SeatView, ServiceHealth, ServiceObservation, SettlementState } from "@/modules/chain";
 import type { DecisionReasonCode } from "@/modules/compliance";
 import { assertCurrency, currencyLabel, formatMoney } from "@/modules/ledger";
-import { ACT_REASONS, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
+import { ACT_REASONS, ADMITTED_STATUS_CHANGES, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
 import type { Shown } from "./pill";
 import type { Cell } from "./table";
-import type { CaseActName, ExceptionActName } from "./operator-form";
+import { type CaseActName, type ExceptionActName, actSetting } from "./operator-form";
 import type {
   CaseException,
+  CompleteResult,
   AssetOffering,
   AttestationLine,
   AssetSeat,
@@ -78,6 +79,13 @@ export const DESK_SENTENCE =
 export const DESK_WORDS = {
   awaiting: "Awaiting you",
   seats: "Your seats, by asset",
+  /**
+   * THE DESK'S ONE LINE WHEN THE GATEWAY NEEDS A PERSON (chain chore 3,
+   * ruling 9.1; addendum 1, D) — the head of `gatewayLine`, for the operator's
+   * owner or an admin where the operator has something on chain; §2a rule 7's
+   * one exception on the Desk: silent in the normal state.
+   */
+  gateway: "The chain gateway needs a person",
 } as const;
 
 export const CARD_WORDS = {
@@ -822,6 +830,11 @@ export const ACT_MESSAGES = {
   // why, under the latest attempt's own clock — so a reloaded stale link, or an
   // attempt whose event failed, misleads no one.
   "still-owed": "still owed — the decision's lines below say what and why",
+  // R-42 (chain chore 3; addendum 1, G): a completion that wrote a decision's lost event says which, in the reader's
+  // words — `?msg=` carries a key, never the event's type, which stays on the server (rule 19).
+  "completed-decided": "completed: the decision's record written — nothing else was owed",
+  "completed-returned": "completed: the order's return recorded — nothing else was owed",
+  "completed-decided-returned": "completed: the decision's record written · the order's return recorded — nothing else was owed",
   "nothing-owed": "nothing is owed — the decision is complete",
   invalid: "the act was not understood — choose a reason and try again",
   failed: "the act could not be recorded — nothing was decided; try again",
@@ -834,6 +847,26 @@ export const ACT_MESSAGES = {
   settlement_already_refused: "refusal already recorded — nothing was recorded twice; the chain's rejection lands when the runner signs it",
 } as const;
 export type ActMessage = keyof typeof ACT_MESSAGES;
+
+/**
+ * WHAT "COMPLETE THE DECISION" ANSWERS (W1 addendum 3, #3; R-42, chain chore
+ * 3, addendum 1, G), in precedence: still owed; then what it completed — the
+ * raise, the money, both; then the decision's lost events it wrote; then
+ * nothing owed. Moved here from `actions.ts` so its table is a test (rule 4).
+ */
+export function completionMessage(done: Pick<CompleteResult, "act" | "completed" | "owed" | "wrote">): ActMessage {
+  if (done.owed.raise || done.owed.money) return "still-owed";
+  if (done.completed.raise && done.completed.money) return "completed-refusal-money";
+  if (done.completed.raise) return done.act === "affirm" ? "completed-affirmation" : "completed-refusal";
+  if (done.completed.money) return "completed-money";
+  // R-42: THE LOST EVENTS IT WROTE, by name in the reader's words — after what it completed, before nothing.
+  const decided = done.wrote.includes("SettlementDecided");
+  const returned = done.wrote.includes("OrderReturned");
+  if (decided && returned) return "completed-decided-returned";
+  if (decided) return "completed-decided";
+  if (returned) return "completed-returned";
+  return "nothing-owed";
+}
 
 /** `?msg=` as one of the act's messages, or nothing — an own key, never one the prototype lends. */
 export function actMessageOf(value: string | undefined): string | null {
@@ -1279,11 +1312,12 @@ const plural = (n: number | bigint) => (n === 1 || n === 1n ? "" : "s");
  * The acts each status admits (W2 §4.13): open → explain, close; explained → close, reopen; closed → reopen.
  * THE ONE LIST (desk chore 8b, §0.3): the Exceptions table draws its links from it and the act pages' gate reads it.
  */
-export const ACTS_BY_STATUS = {
-  open: ["explain", "close"],
-  explained: ["close", "reopen"],
-  closed: ["reopen"],
-} as const satisfies Record<ExceptionStatus, readonly ExceptionActName[]>;
+export const ACTS_BY_STATUS: { readonly [S in ExceptionStatus]: readonly ExceptionActName[] } = {
+  // DERIVED, NOT KEPT (R-45, chain chore 3): the platform's admitted changes, each as the act that sets it.
+  open: ADMITTED_STATUS_CHANGES.open.map(actSetting),
+  explained: ADMITTED_STATUS_CHANGES.explained.map(actSetting),
+  closed: ADMITTED_STATUS_CHANGES.closed.map(actSetting),
+};
 
 /** A count of tokens at the asset's exponent, signed where it can fall below zero (I-13). */
 const tokenFigure = (decimals: number) => (amount: bigint) =>
@@ -1739,11 +1773,17 @@ export const EVIDENCE_WORDS = {
     seats: "seats",
     freeSeats: "free seats",
     workerHeartbeat: "worker heartbeat",
+    // CHAIN CHORE 3 (the order §0.7; addendum 1, E): the watcher's halt, beside the pulse.
+    watcher: "watcher",
     replicaRoot: "replica root",
     accountRootAge: "account root age",
     assetRootAge: "asset root age",
     jobs: "jobs",
   },
+  /** *watcher* while the pulse is fresh and no halt is set (chain chore 3; addendum 1, E). */
+  watcherRunning: "running",
+  /** *watcher* with no fresh pulse — the heartbeat row above it says why, in amber. */
+  watcherNotKnown: "not known — the worker is not beating",
   /** The panel's *not recorded — why* reasons, as the panel says them. */
   notRecorded: "not recorded",
   why: {
@@ -1823,6 +1863,12 @@ export function onChainFindings(health: ServiceHealth, now: Date): string[] {
   if (observed === null || neverBeaten(observed.heartbeatAt)) return findings;
   const since = secondsSince(observed.heartbeatAt, now);
   if (since > STALE_AFTER_SECONDS) findings.push(`no pulse for ${ageWords(observed.heartbeatAt, now)} — is chain-gateway serve running?`);
+  // THE WATCHER'S HALT (chain chore 3, the order §0.5): after the pulse, before the roots — its clock and its block, or no halt.
+  if (observed.watchHaltedAt !== null && observed.watchHaltBlock !== null) {
+    findings.push(
+      `the watcher halted ${ageWords(observed.watchHaltedAt, now)} ago at block ${num(observed.watchHaltBlock)} — chain-derived state is stale; the fix is the gateway's README (vendor-metadata)`,
+    );
+  }
   if (observed.rootMatches === false) findings.push("the replica root does not match the chain's — the service refuses to prove");
   for (const [root, seconds, window] of [
     ["account", observed.accountRootAgeSeconds, ACCOUNT_ROOT_WINDOW],
@@ -1855,6 +1901,43 @@ export function inFlightAside(burstState: ChainAssetView["burstState"], health: 
   const findings = [...(observed === null || neverBeaten(observed.heartbeatAt) ? [ON_CHAIN_WORDS.noWorker] : []), ...onChainFindings(health, now)];
   const word = `tokenizing — ${burstState}`;
   return findings.length === 0 ? { text: word, tone: "muted" } : { text: [word, ...findings].join(" · "), tone: "amber" };
+}
+
+/**
+ * WHAT THE DESK'S LINE SAYS — the card's own head and findings (chain chore 3;
+ * addendum 1, D(b)): *no worker has reported yet* first where no worker ever
+ * has, as the card's head does, then `onChainFindings`. The Desk and the card
+ * read one row and never disagree about it.
+ */
+export function gatewayFindings(health: ServiceHealth, now: Date): string[] {
+  const observed = health.observed;
+  return [...(observed === null || neverBeaten(observed.heartbeatAt) ? [ON_CHAIN_WORDS.noWorker] : []), ...onChainFindings(health, now)];
+}
+
+/**
+ * THE DESK'S ONE LINE (chain chore 3, ruling 9.1): `The chain gateway needs a
+ * person — ⟨the findings, joined by ·⟩`, or nothing at all where there is no
+ * finding — §2a rule 7: the normal state is silent.
+ */
+export function gatewayLine(findings: readonly string[]): string | null {
+  return findings.length === 0 ? null : `${DESK_WORDS.gateway} — ${findings.join(" · ")}`;
+}
+
+/**
+ * *watcher*, the evidence page's row (chain chore 3, the order §0.7; addendum
+ * 1, E): halted — `halted at block N since ⟨ISO⟩ — ⟨the halt's text⟩`, amber;
+ * running — only while the pulse is fresh and no halt is set, muted; otherwise
+ * not known, muted, because the heartbeat row above it already says why.
+ */
+export function watcherLine(observed: ServiceObservation | null, now: Date): ToneLine {
+  if (observed !== null && observed.watchHaltedAt !== null && observed.watchHaltBlock !== null) {
+    return {
+      text: `halted at block ${num(observed.watchHaltBlock)} since ${isoSecond(observed.watchHaltedAt)} — ${observed.watchHaltText ?? ""}`,
+      tone: "amber",
+    };
+  }
+  const beating = observed !== null && !neverBeaten(observed.heartbeatAt) && secondsSince(observed.heartbeatAt, now) <= STALE_AFTER_SECONDS;
+  return { text: beating ? EVIDENCE_WORDS.watcherRunning : EVIDENCE_WORDS.watcherNotKnown, tone: "muted" };
 }
 
 /** *chain asset*: `#40 · AHP2HVRLZR`, as the Desk's card line names it; `not tokenised` for no row, or a row without its id. */
@@ -2171,6 +2254,7 @@ export function evidenceView(panel: ChainPanelView, now: Date): EvidenceView {
     keys.push({ key: named.freeSeats, text: freeSeatsLine(seats.length, maxSeats), tone: "plain" });
   }
   keys.push({ key: named.workerHeartbeat, ...heartbeatLine(observed?.heartbeatAt ?? null, now) });
+  keys.push({ key: named.watcher, ...watcherLine(observed, now) });
   if (observed === null || observed.rootMatches === null) {
     keys.push({ key: named.replicaRoot, text: notRecorded(why.replica), tone: "muted" });
   } else {
@@ -2850,7 +2934,7 @@ export function holdersRows(holders: readonly AuditHolder[], decimals: number): 
  * taken for the checks' own; the holders' table behind its disclosure, and no
  * disclosure where there is nothing to open (A2).
  */
-export function capTableCard(view: TokenisedAudit): AuditCardView {
+export function capTableCard(view: TokenisedAudit, now: Date): AuditCardView {
   const k = AUDIT_CARD_WORDS.keys;
   const fmt = tokenFigure(view.decimals);
   const table = view.capTable;
@@ -2863,9 +2947,13 @@ export function capTableCard(view: TokenisedAudit): AuditCardView {
   }
   const atCursor = table.basis === "cursor";
   const holders = table.holders;
+  // WHY THE CURSOR STANDS STILL (chain chore 3, the order §0.7): at the cursor, while the watcher is halted, the halt's
+  // age after the block, in amber — a chosen block is the reader's own read and says nothing of it.
+  const haltedAt = atCursor ? (view.observed?.watchHaltedAt ?? null) : null;
+  const head = `at block ${num(table.block)} — ${atCursor ? "the cursor" : "chosen"}`;
   return {
     title,
-    aside: said(`at block ${num(table.block)} — ${atCursor ? "the cursor" : "chosen"}`, "muted"),
+    aside: haltedAt === null ? said(head, "muted") : said(`${head} · the watcher halted ${ageWords(haltedAt, now)} ago`, "amber"),
     rows: [
       auditRow(
         k.holders,
@@ -3206,7 +3294,7 @@ export function attestRecordRows(view: TokenisedAudit, now: Date): readonly Audi
   const cursor = view.cursor;
   return [
     auditRow("cursor", cursor ? `at block ${num(cursor.block)} — the projection's cursor, ${ageWords(cursor.at, now)} ago` : said(AUDIT_REFUSALS["no-cursor"], "amber")),
-    auditRow("cap table", capTableCard(view).aside),
+    auditRow("cap table", capTableCard(view, now).aside),
     auditRow("supply", supplyCard(view).aside),
     auditRow("coverage", coverageAside(view)),
     auditRow("evidence", evidenceCard(view).aside),

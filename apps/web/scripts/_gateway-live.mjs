@@ -14,6 +14,14 @@
 import pg from "pg";
 import { databaseName } from "./_gate-target.mjs";
 
+/**
+ * A HEARTBEAT YOUNGER THAN THIS IS A LIVE PROCESS — ten minutes. One number for
+ * the fixture's refusal, the cursor harness and the gateway's start-of-`serve`
+ * reclaim (chain chore 3, R-23; `jobs.rs`'s `LIVE_WITHIN`, which a Rust test
+ * reads from this line).
+ */
+export const LIVE_WITHIN_SECONDS = 600;
+
 /** The freshest heartbeat: its age in whole seconds, and the instance that wrote it. */
 export const HEARTBEAT_SQL =
   "select instance, extract(epoch from (now() - heartbeat_at))::int as age from chain_service_status order by heartbeat_at desc limit 1";
@@ -28,7 +36,7 @@ export const HEARTBEAT_SQL =
 export function heartbeatRefusal({ subject, database, heartbeatAgeSeconds, instance }) {
   // NO HEARTBEAT, OR ONE OLDER THAN TEN MINUTES: no gateway is running. The
   // epoch — the "never beaten" a version-pair writer leaves — is very old.
-  const running = heartbeatAgeSeconds !== null && heartbeatAgeSeconds !== undefined && heartbeatAgeSeconds < 600;
+  const running = heartbeatAgeSeconds !== null && heartbeatAgeSeconds !== undefined && heartbeatAgeSeconds < LIVE_WITHIN_SECONDS;
   if (!running) return null;
   const age = heartbeatAgeSeconds < 0 ? -heartbeatAgeSeconds : heartbeatAgeSeconds;
   const told = `${(age - (age % 60)) / 60} min ${age % 60} s ${heartbeatAgeSeconds < 0 ? "ahead of the database's clock" : "old"}`;
@@ -138,6 +146,101 @@ export async function holdCursor(rows, { url = process.env.MIGRATION_DATABASE_UR
     async release() {
       const problems = await restore();
       if (problems.length > 0) throw new Error(`the cursor harness's release: ${problems.join("; ")}`);
+    },
+  };
+}
+
+/**
+ * The status row's columns a hold plants and puts back — the pulse and the watcher's halt (chain chore 3). AS TEXT:
+ * a `Date` keeps milliseconds and the column keeps microseconds, so a clock compared after a round trip through JS
+ * would never match the row it came from.
+ */
+const STATUS_COLUMNS =
+  "heartbeat_at::text as heartbeat_at, updated_at::text as updated_at, watch_halted_at::text as watch_halted_at, watch_halt_block::text as watch_halt_block, watch_halt_text";
+
+/**
+ * THE GATEWAY'S STATUS ROW, HELD FOR A PICTURE (chain chore 3; addendum 1,
+ * K6) — `holdCursor`'s rules, on the continuous instance's row the desk reads:
+ *
+ *   (a) A LIVE GATEWAY REFUSES THE HOLD before any write — the rule above.
+ *   (b) It plants the pulse and the halt it is given — a heartbeat that many
+ *       seconds old; a halt that many seconds old at a block with its text, or
+ *       none — and nothing else on the row.
+ *   (c) IT RESTORES ONLY WHAT IT SAVED, AND ONLY WHILE THE ROW STILL HOLDS
+ *       WHAT IT PLANTED: a row it found is put back as found; a row it planted
+ *       where none was is taken away. A row that moved is reported and left.
+ *   (d) ITS LEFTOVER CHECK IS BROADER THAN ITS RESTORE: after the release, no
+ *       row of any instance carries the planted halt's text or the planted
+ *       heartbeat — so a restore too narrow to find its own plant is caught.
+ *
+ * Written as the owner (`MIGRATION_DATABASE_URL`): the row is the gateway's.
+ */
+export async function holdStatus(
+  { instance = "gateway", heartbeatSecondsAgo, halt = null },
+  { url = process.env.MIGRATION_DATABASE_URL } = {},
+) {
+  if (!url) throw new Error("MIGRATION_DATABASE_URL is not set — the status row is the gateway's, written here as the owner");
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
+  let planted = null;
+  let found = null;
+  try {
+    const beat = (await client.query(HEARTBEAT_SQL)).rows[0];
+    const refusal = heartbeatRefusal({
+      subject: "the status harness",
+      database: databaseName(url),
+      heartbeatAgeSeconds: beat?.age ?? null,
+      instance: beat?.instance ?? null,
+    });
+    if (refusal) throw new Error(`${refusal} — and the status row is its own, so nothing was written`);
+    found = (await client.query(`select ${STATUS_COLUMNS} from chain_service_status where instance = $1`, [instance])).rows[0] ?? null;
+    planted = (
+      await client.query(
+        `insert into chain_service_status (instance, heartbeat_at, updated_at, watch_halted_at, watch_halt_block, watch_halt_text)
+         values ($1, now() - make_interval(secs => $2), now(), now() - make_interval(secs => $3), $4, $5)
+         on conflict (instance) do update set
+           heartbeat_at = excluded.heartbeat_at, updated_at = excluded.updated_at,
+           watch_halted_at = excluded.watch_halted_at, watch_halt_block = excluded.watch_halt_block, watch_halt_text = excluded.watch_halt_text
+         returning ${STATUS_COLUMNS}`,
+        [instance, heartbeatSecondsAgo, halt?.secondsAgo ?? null, halt?.block?.toString() ?? null, halt?.text ?? null],
+      )
+    ).rows[0];
+  } catch (cause) {
+    await client.end().catch(() => {});
+    throw cause;
+  }
+
+  return {
+    /** Puts back what it found, only while the row holds the plant; then asks broader than the restore. */
+    async release() {
+      const problems = [];
+      try {
+        const held = [instance, planted.heartbeat_at, planted.watch_halt_text];
+        const still = `instance = $1 and heartbeat_at::text = $2 and watch_halt_text is not distinct from $3`;
+        const { rowCount } = found
+          ? await client.query(
+              `update chain_service_status
+                  set heartbeat_at = $4::timestamptz, updated_at = $5::timestamptz, watch_halted_at = $6::timestamptz,
+                      watch_halt_block = $7::bigint, watch_halt_text = $8
+                where ${still}`,
+              [...held, found.heartbeat_at, found.updated_at, found.watch_halted_at, found.watch_halt_block, found.watch_halt_text],
+            )
+          : await client.query(`delete from chain_service_status where ${still}`, held);
+        if (rowCount !== 1) problems.push(`the ${instance} row moved while held — something else wrote it, and it is left as it stands`);
+        const left = (
+          await client.query(
+            `select count(*)::int as n from chain_service_status
+              where ($1::text is not null and watch_halt_text = $1) or heartbeat_at::text = $2`,
+            [planted.watch_halt_text, planted.heartbeat_at],
+          )
+        ).rows[0]?.n;
+        if (left !== 0) problems.push(`${left} status row(s) still carry the planted halt or heartbeat after the release`);
+      } catch (cause) {
+        problems.push(`the ${instance} row could not be restored: ${cause.message}`);
+      } finally {
+        await client.end().catch(() => {});
+      }
+      if (problems.length > 0) throw new Error(`the status harness's release: ${problems.join("; ")}`);
     },
   };
 }

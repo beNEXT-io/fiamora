@@ -64,6 +64,8 @@ import type {
   IngestedSettlementView,
   JudgedExternalView,
   RejectEvidence,
+  ServiceHealth,
+  ServiceObservation,
   SettlementState,
 } from "@/modules/chain";
 import type { AccountRef, Money } from "@/modules/ledger";
@@ -880,6 +882,23 @@ export async function readDeskOperator(desk: Desk): Promise<DeskOperator> {
 export function ownsOrAdministers(desk: Desk): boolean {
   const input = parse(deskSchema, desk);
   return input.membership === "owner" || input.membership === "admin";
+}
+
+/**
+ * THE GATEWAY, AS THE DESK'S LINE READS IT (chain chore 3, ruling 9.1;
+ * addendum 1, D): the service's health for the operator's owner or an admin,
+ * where the operator has something on chain — a tokenised asset, or a job
+ * queued or failing in its queue. Null for anyone else, and for an operator
+ * with no stake in the gateway: a stopped `serve` is no news to an operator
+ * that has never tokenised. The findings are the card's own (`words.ts`).
+ */
+export async function readDeskGateway(desk: Desk): Promise<ServiceHealth | null> {
+  if (!ownsOrAdministers(desk)) return null;
+  const tenantId = parse(deskSchema, desk).tenantId;
+  const seam = new ChainSeam();
+  const [health, onChain] = await Promise.all([seam.serviceHealth(tenantId), seam.chainAssetsByAsset(tenantId)]);
+  const stake = [...onChain.values()].some((chain) => isTokenised(chain)) || health.queued > 0 || health.failed > 0;
+  return stake ? health : null;
 }
 
 /**
@@ -2573,6 +2592,13 @@ export type AuditView =
       issuer: string;
       /** The interpreter's cursor; the four checks are always at it. */
       cursor: { block: bigint; at: Date } | null;
+      /**
+       * WHAT THE GATEWAY LAST SAID OF ITSELF (chain chore 3; addendum 1, H) —
+       * the chain module's own observation, one read of the status row, so the
+       * Cap table head can say why the cursor stands still while the watcher is
+       * halted. Null where no worker has ever reported.
+       */
+      observed: ServiceObservation | null;
       /** When the asset's burst completed — the attest form's default period begins there (W2 §4.13); null where not recorded. */
       tokenisedAt: Date | null;
       /** The register at the block asked for — the only thing that follows `?block=`. */
@@ -3043,7 +3069,7 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
   const scope = seatedOn(desk, assetId, "auditor");
   const seam = new ChainSeam();
 
-  const [asset, chain, cursor] = await Promise.all([
+  const [asset, chain, cursor, observed] = await Promise.all([
     withTenant(scope.tenantId, async (tx) => {
       const [row] = await tx
         .select({ declared: assets.totalSupply, entityId: assets.legalEntityId, issuer: legalEntities.legalName })
@@ -3054,6 +3080,8 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
     }),
     seam.chainAssetFor(scope),
     seam.interpreterCursor(),
+    // WHY THE CURSOR MAY STAND STILL (chain chore 3; addendum 1, H): the gateway's own word on itself, one read.
+    seam.serviceObservation(),
   ]);
   if (!asset) throw new DeskRefusal();
   if (!isTokenised(chain)) return { tokenised: false, assetId: scope.assetId };
@@ -3214,6 +3242,7 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
     decimals: chain.decimals,
     issuer: asset.issuer,
     cursor,
+    observed,
     tokenisedAt: chain.completedAt ?? null,
     capTable,
     supply,
@@ -3241,6 +3270,19 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
 
 /** An exception's status (A-6): the auditor's latest row on its key rules; with no row, open. */
 export type ExceptionStatus = "open" | "explained" | "closed";
+
+/**
+ * THE CHANGES AN EXCEPTION'S STATUS ADMITS (W2 §4.13; R-45, chain chore 3,
+ * addendum 1, F) — the platform's table and the one definition: open →
+ * explained or closed; explained → closed or open; closed → open.
+ * `setExceptionStatus` refuses anything else, whatever a form posted, and the
+ * desk's `ACTS_BY_STATUS` is derived from this rather than kept beside it.
+ */
+export const ADMITTED_STATUS_CHANGES = {
+  open: ["explained", "closed"],
+  explained: ["closed", "open"],
+  closed: ["open"],
+} as const satisfies Record<ExceptionStatus, readonly ExceptionStatus[]>;
 
 /** The kinds an exception can be: C3's four, the `event` W2 derives (R-22), and a finding recorded by hand (I-5). */
 export type ExceptionKind = "supply" | "coverage" | "revert" | "evidence" | "event" | "finding";
@@ -3276,6 +3318,8 @@ export const AUDIT_REFUSALS = {
   "not-a-holder": "not a holder of this asset at the cursor",
   "no-such-exception": "no such exception on this asset",
   already: "already in that status — nothing was recorded",
+  // R-45 (chain chore 3; addendum 1, F): the platform's own refusal of an act the status does not admit — the page's gate is a 404 and has no words.
+  "not-admitted": "not an act this exception's status admits — nothing was recorded",
   "no-cursor": "no cursor is recorded — there is no block to attest at",
   period: "the period must end today or before, and begin before it ends",
   "finding-required": "a finding is required — \"no findings\" is one",
@@ -3720,6 +3764,10 @@ export async function setExceptionStatus(
       : null;
   if (subject === null) throw new AuditRefusal("no-such-exception");
   if (subject.status === request.status) throw new AuditRefusal("already");
+  // R-45 (chain chore 3; addendum 1, F): THE PLATFORM'S OWN REFUSAL of an act the status does not admit — the page's
+  // gate 404s it, and a forged post meets this. Nothing is healed or written before it.
+  const admitted: readonly ExceptionStatus[] = ADMITTED_STATUS_CHANGES[subject.status];
+  if (!admitted.includes(request.status)) throw new AuditRefusal("not-admitted");
   const faults = await healAuditEvents(scope.tenantId, scope.assetId);
   const id = randomUUID();
   await writeAuditorRow(
@@ -8068,12 +8116,14 @@ async function completeDecision(
   settlement: AssetSettlementView,
   decision: DecisionRecord,
   order: { id: string },
-): Promise<{ jobId: string | null; raiseOwed: boolean; moneyOwed: boolean; faults: unknown[]; why: string | null }> {
+): Promise<{ jobId: string | null; raiseOwed: boolean; moneyOwed: boolean; faults: unknown[]; why: string | null; wrote: DecisionEventType[] }> {
   const faults: unknown[] = [];
+  // WHAT THIS ATTEMPT WROTE THAT WAS LOST (R-42, chain chore 3): each event `recordEvent` newly appended — never one it found.
+  const wrote: DecisionEventType[] = [];
   let raiseWhy: string | null = null;
   let moneyWhy: string | null = null;
   try {
-    await recordEvent({
+    const decided = await recordEvent({
       tenantId,
       stream: `settlement:${settlement.id}`,
       type: "SettlementDecided",
@@ -8084,6 +8134,7 @@ async function completeDecision(
       ...(decision.userId ? { actorUserId: decision.userId } : {}),
       reference: decidedEventReference(settlement.id),
     });
+    if (!decided.deduplicated) wrote.push("SettlementDecided");
   } catch (cause) {
     faults.push(cause);
   }
@@ -8133,7 +8184,7 @@ async function completeDecision(
     // A fault here leaves the money returned: it is logged, never owed.
     if (!moneyOwed) {
       try {
-        await recordEvent({
+        const returned = await recordEvent({
           tenantId,
           stream: `order:${order.id}`,
           type: "OrderReturned",
@@ -8141,12 +8192,13 @@ async function completeDecision(
           ...(decision.userId ? { actorUserId: decision.userId } : {}),
           reference: returnedEventReference(order.id),
         });
+        if (!returned.deduplicated) wrote.push("OrderReturned");
       } catch (cause) {
         faults.push(cause);
       }
     }
   }
-  return { jobId, raiseOwed, moneyOwed, faults, why: raiseWhy ?? moneyWhy };
+  return { jobId, raiseOwed, moneyOwed, faults, why: raiseWhy ?? moneyWhy, wrote };
 }
 
 /** Why a refusal's money is still owed when no fault is the reason. */
@@ -8234,9 +8286,19 @@ export interface CompleteResult {
   owed: { raise: boolean; money: boolean };
   /** Why something is still owed, in a line — a fault's first line, or the cause in words; null when nothing is. */
   why: string | null;
+  /**
+   * WHAT THIS ATTEMPT WROTE THAT WAS LOST (R-42; chain chore 3, addendum 1, G):
+   * the decision's events newly recorded by it — `recordEvent`'s
+   * `deduplicated: false` — in the order written. Empty when every event was
+   * already there, which is the common case.
+   */
+  wrote: readonly DecisionEventType[];
   /** Each cause caught, returned for the caller to log — no module logs. */
   faults: readonly unknown[];
 }
+
+/** The two events a decision is owed on its streams — `SettlementDecided` on the settlement's, `OrderReturned` on a refused order's. */
+export type DecisionEventType = "SettlementDecided" | "OrderReturned";
 
 /** The gates a person meets before any decided case is completed — the act's first four, in its order. */
 const COMPLETION_GATES: readonly DecideRefusalKey[] = ["no-seat", "unknown", "external", "party"];
@@ -8317,7 +8379,7 @@ export async function completeDecided(
   } catch (cause) {
     faults.push(cause);
   }
-  return { act: decided.act, completed, owed, why, faults };
+  return { act: decided.act, completed, owed, why, wrote: done.wrote, faults };
 }
 
 /**

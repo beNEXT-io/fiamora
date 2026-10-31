@@ -811,7 +811,8 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       // staged as the owner; the next press writes it again — once, and nothing else.
       await owner.query(`delete from events where tenant_id = $1 and reference = $2`, [H, returnedEventReference(order.id)]);
       expect(await returnedEvents(order.id), "staged: lost").toHaveLength(0);
-      await complete("priya", s.id);
+      // R-42 (chain chore 3; addendum 1, G): the attempt SAYS what it wrote — the order's return, and nothing else.
+      expect(await complete("priya", s.id)).toMatchObject({ completed: { raise: false, money: false }, owed: { raise: false, money: false }, wrote: ["OrderReturned"] });
       expect(await returnedEvents(order.id), "healed, once").toHaveLength(1);
       expect(await legs(`order.refused:${order.id}`), "still one posting").toHaveLength(2);
     });
@@ -819,10 +820,23 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
     it("nothing owed: nothing to complete, nothing written but the attempt", async () => {
       await ready();
       const before = await footprint(S.sAffirmed.id);
-      expect(await complete("priya", S.sAffirmed.id)).toMatchObject({ completed: { raise: false, money: false }, owed: { raise: false, money: false }, why: null });
+      expect(await complete("priya", S.sAffirmed.id)).toMatchObject({ completed: { raise: false, money: false }, owed: { raise: false, money: false }, why: null, wrote: [] });
       expect(await footprint(S.sAffirmed.id), "the attempt is an event; no row, no job, no verdict").toMatchObject({
         holds: before.holds, decisions: before.decisions, verdicts: before.verdicts, jobs: before.jobs,
       });
+    });
+
+    it("R-42 (chain chore 3; addendum 1, G) — a decision whose event was lost: the attempt writes it, once, and SAYS so — `wrote` names it; the next press wrote nothing", async () => {
+      await ready();
+      const s = S.sAffirmed;
+      const reference = decidedEventReference(s.id);
+      // THE EVENT THAT NEVER LANDED, staged as the owner: the decision stands, its event does not.
+      await owner.query(`delete from events where tenant_id = $1 and reference = $2`, [H, reference]);
+      expect(await complete("priya", s.id)).toMatchObject({ completed: { raise: false, money: false }, owed: { raise: false, money: false }, wrote: ["SettlementDecided"] });
+      const decided = async () => (await owner.query(`select count(*)::int as n from events where tenant_id = $1 and reference = $2`, [H, reference])).rows[0]?.n;
+      expect(await decided(), "written, once").toBe(1);
+      expect(await complete("priya", s.id), "the next press: already there").toMatchObject({ wrote: [] });
+      expect(await decided(), "still once").toBe(1);
     });
   });
 });

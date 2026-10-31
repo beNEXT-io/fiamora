@@ -240,6 +240,103 @@ pub async fn requeue_due(db: &ChainDb) -> Result<u64> {
     Ok(requeued)
 }
 
+/// A HEARTBEAT YOUNGER THAN THIS IS A LIVE PROCESS — the one threshold the
+/// fixture's refusal and the cursor harness use (`apps/web/scripts/
+/// _gateway-live.mjs`, `LIVE_WITHIN_SECONDS`), bound to it by a test that
+/// reads that file (rule 15): two languages, one number.
+pub const LIVE_WITHIN: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// What `serve`'s start did with the jobs a process left `running` (R-23).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reclaim {
+    /// Nothing was touched: a `drain-once` beat this many seconds ago, so the
+    /// job it claimed may be in flight.
+    Skipped {
+        /// The one-shot's heartbeat's age, in whole seconds.
+        beat_seconds_ago: i64,
+    },
+    /// This many `running` rows were returned to `queued`.
+    Reclaimed(u64),
+}
+
+/// The line `serve` prints for a reclaim, or `None` when there was nothing to
+/// say — none reclaimed (the order §0.4: nothing printed when none).
+pub fn reclaim_report(reclaim: Reclaim) -> Option<String> {
+    match reclaim {
+        Reclaim::Reclaimed(0) => None,
+        Reclaim::Reclaimed(n) => Some(format!(
+            "reclaimed {n} job(s) left running by a dead process"
+        )),
+        Reclaim::Skipped { beat_seconds_ago } => Some(format!(
+            "reclaim skipped: drain-once beat {beat_seconds_ago} s ago — its job may be live"
+        )),
+    }
+}
+
+/// JOBS LEFT `running` BY A DEAD PROCESS, RETURNED TO THE QUEUE AT `serve`'s
+/// START — R-23 (chain chore 3; addendum 1, C).
+///
+/// One `serve` runs, so at its start a `running` row is a dead process's by
+/// construction — a `serve` killed mid-job, whose claim nothing would ever
+/// release. `attempts` already counted that claim (`claim`, above), so the
+/// reclaim adds none: the row goes back to `queued` as it stands.
+///
+/// EXCEPT WHILE A ONE-SHOT IS LIVE. `drain-once` claims through the same
+/// `claim` with `serve` off (the README's hand-drain sequence), and a `serve`
+/// started during one would hand its live claim back to the queue and then
+/// claim it again — a second submission of a job in flight. So the one-shot's
+/// heartbeat is read first (`once_instance`, `INSTANCE_ONCE` in production):
+/// younger than `LIVE_WITHIN` and nothing is reclaimed, and `serve` says why.
+///
+/// The two-step shape of `requeue_due`: discovery untenanted, each write under
+/// the tenant its row names.
+pub async fn reclaim_running(db: &ChainDb, once_instance: &str) -> Result<Reclaim> {
+    // THE ONE-SHOT'S PULSE FIRST: its age in whole seconds, or nothing where
+    // it has never beaten.
+    let beat: Option<i64> = sqlx::query_scalar(
+        "select extract(epoch from (now() - heartbeat_at))::bigint
+           from chain_service_status where instance = $1",
+    )
+    .bind(once_instance)
+    .fetch_optional(db.untenanted_pool())
+    .await
+    .context("read the one-shot's heartbeat")?;
+    let live = i64::try_from(LIVE_WITHIN.as_secs()).unwrap_or(i64::MAX);
+    if let Some(age) = beat.filter(|age| *age < live) {
+        return Ok(Reclaim::Skipped {
+            beat_seconds_ago: age,
+        });
+    }
+
+    let running = sqlx::query("select id, tenant_id from chain_jobs where state = 'running'")
+        .fetch_all(db.untenanted_pool())
+        .await
+        .context("discover jobs left running")?;
+
+    let mut reclaimed = 0u64;
+    for row in running {
+        let id: Uuid = row.get("id");
+        let tenant_id: Uuid = row.get("tenant_id");
+        let n = db
+            .with_tenant(tenant_id, move |tx| {
+                Box::pin(async move {
+                    let r = sqlx::query(
+                        "update chain_jobs set state = 'queued'
+                          where id = $1 and state = 'running'",
+                    )
+                    .bind(id)
+                    .execute(&mut **tx)
+                    .await?;
+                    Ok(r.rows_affected())
+                })
+            })
+            .await
+            .with_context(|| format!("reclaim job {id} under tenant {tenant_id}"))?;
+        reclaimed += n;
+    }
+    Ok(Reclaim::Reclaimed(reclaimed))
+}
+
 /// Returns a claimed job to the queue because a PRECONDITION is not met yet.
 ///
 /// # A wait is not a failure, and must not become one
@@ -487,6 +584,58 @@ mod tests {
     use serde_json::json;
 
     use super::tests_support::committed_contract;
+
+    /// R-23 (chain chore 3; addendum 1, C) — ONE THRESHOLD, TWO LANGUAGES. The
+    /// reclaim's "a one-shot is live" and the web harness's "a gateway is
+    /// live" are the same rule, so the number is asked of the JS file itself
+    /// (rule 15), not retyped: `export const LIVE_WITHIN_SECONDS = N;` in
+    /// `apps/web/scripts/_gateway-live.mjs`, and its one use.
+    #[test]
+    fn the_live_threshold_is_the_web_harness_own() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../apps/web/scripts/_gateway-live.mjs");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{} is unreadable: {e}", path.display()));
+        let declared: Vec<u64> = text
+            .lines()
+            .filter_map(|line| {
+                line.trim()
+                    .strip_prefix("export const LIVE_WITHIN_SECONDS = ")
+            })
+            .filter_map(|rest| rest.trim_end_matches(';').trim().parse().ok())
+            .collect();
+        assert_eq!(
+            declared,
+            vec![LIVE_WITHIN.as_secs()],
+            "_gateway-live.mjs declares LIVE_WITHIN_SECONDS once, and it is ours"
+        );
+        assert!(
+            text.contains("heartbeatAgeSeconds < LIVE_WITHIN_SECONDS"),
+            "and the web harness judges a heartbeat by it, not by a literal of its own"
+        );
+    }
+
+    /// R-23 — THE START'S LINE: the reclaimed count, the reason a reclaim was
+    /// skipped, and nothing at all when nothing was left running.
+    #[test]
+    fn the_reclaim_says_what_it_did_or_nothing() {
+        assert_eq!(reclaim_report(Reclaim::Reclaimed(0)), None);
+        assert_eq!(
+            reclaim_report(Reclaim::Reclaimed(1)).as_deref(),
+            Some("reclaimed 1 job(s) left running by a dead process")
+        );
+        assert_eq!(
+            reclaim_report(Reclaim::Reclaimed(3)).as_deref(),
+            Some("reclaimed 3 job(s) left running by a dead process")
+        );
+        assert_eq!(
+            reclaim_report(Reclaim::Skipped {
+                beat_seconds_ago: 42
+            })
+            .as_deref(),
+            Some("reclaim skipped: drain-once beat 42 s ago — its job may be live")
+        );
+    }
 
     #[test]
     fn reads_the_supply_from_the_committed_contract() {

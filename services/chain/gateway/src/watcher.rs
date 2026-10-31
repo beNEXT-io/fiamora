@@ -1117,6 +1117,52 @@ pub fn halt_line(block: i64, executing: u32, vendored: u32) -> String {
     )
 }
 
+/// THE WATCHER HALTED — one type for every halt (chain chore 3; addendum 1, B).
+///
+/// Four places halt the scan: a parent this node cannot give (the runtime
+/// that executed a block is unreadable), a window whose first block executed
+/// under a spec this build must not decode, a boundary into one mid-window,
+/// and a block the node cannot give. Each said so in text alone, and `serve`
+/// told a halt from an ordinary fault by finding `HALTED` in it. Now each
+/// raises this, and `serve` asks the error what it is
+/// (`downcast_ref::<WatchHalted>()`, which reaches through `.context` layers)
+/// — the text is for people, never parsed.
+///
+/// `Display` is `line`, unchanged: every test that reads a halt by
+/// `format!("{err}")` reads the same words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchHalted {
+    /// The block the watcher would not read — the halting block, NOT the one
+    /// the cursor rests on: for a parent the node cannot give, the cursor is
+    /// still at the window's start, wherever this block is. `serve` reads the
+    /// cursor from its row.
+    pub at: i64,
+    /// `(executing, vendored)` where the halt is a runtime this build must not
+    /// decode; `None` where it is a block or a parent the node cannot give.
+    pub specs: Option<(u32, u32)>,
+    /// The halt's own sentence — `HALTED: …`, the block, the spec where it
+    /// knows one, and the fix.
+    pub line: String,
+}
+
+impl std::fmt::Display for WatchHalted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.line)
+    }
+}
+
+impl std::error::Error for WatchHalted {}
+
+/// A runtime this build must not decode, as a halt: the block, both specs,
+/// and `halt_line`'s words.
+fn runtime_halt(block: i64, executing: u32, vendored: u32) -> WatchHalted {
+    WatchHalted {
+        at: block,
+        specs: Some((executing, vendored)),
+        line: halt_line(block, executing, vendored),
+    }
+}
+
 /// A window's plan, decided before any block is read: every boundary the
 /// window holds that both sides decode (each printed by the driver, first and
 /// once), and the block to halt at — the first executed under a spec this
@@ -1137,11 +1183,16 @@ async fn executing_spec(source: &impl BlockSource, b: i64, report: &mut ScanRepo
     let parent = u32::try_from(b - 1).context("a block's parent number does not fit a u32")?;
     report.node_reads += 1;
     let Some(hash) = source.hash_at(parent).await? else {
-        anyhow::bail!(
-            "HALTED: block {parent} (the parent of {b}) is not available from this node, so the \
-             runtime that executed {b} cannot be read. Point the watcher at an archive node; do \
-             NOT let it skip."
-        );
+        return Err(WatchHalted {
+            at: b,
+            specs: None,
+            line: format!(
+                "HALTED: block {parent} (the parent of {b}) is not available from this node, so \
+                 the runtime that executed {b} cannot be read. Point the watcher at an archive \
+                 node; do NOT let it skip."
+            ),
+        }
+        .into());
     };
     report.node_reads += 1;
     report.runtime_reads += 1;
@@ -1175,7 +1226,7 @@ pub async fn plan_window(
     let mut lo = from;
     let mut current = executing_spec(source, from, report).await?;
     if spec_verdict(current, vendored, proven) == SpecVerdict::Unknown {
-        anyhow::bail!(halt_line(from, current, vendored));
+        return Err(runtime_halt(from, current, vendored).into());
     }
     while lo < to {
         let last = executing_spec(source, to, report).await?;
@@ -1438,7 +1489,7 @@ pub async fn scan_window(
     for block in from..=to {
         if let Some((halt, executing)) = plan.halt_at {
             if block == halt {
-                anyhow::bail!(halt_line(halt, executing, vendored));
+                return Err(runtime_halt(halt, executing, vendored).into());
             }
         }
         let number = u32::try_from(block).context("block number does not fit a u32")?;
@@ -1448,13 +1499,19 @@ pub async fn scan_window(
             // beneath a pruning horizon or a node fault, and both mean the
             // harvest would acquire a GAP — which is exactly the thing ruling 23's
             // halt later blames on the watcher. Skipping would hide it.
-            anyhow::bail!(
-                "HALTED: block {block} is not available from this node (finalized head is \
-                 {head}). The cursor is beneath the node's retention horizon, or the node is \
-                 faulty. Point the watcher at an archive node, or — if that block predates \
-                 our first recorded activity — move the cursor forward deliberately. Do NOT \
-                 let it skip: a gap in the harvest is a gap in the replay history."
-            );
+            return Err(WatchHalted {
+                at: block,
+                specs: None,
+                line: format!(
+                    "HALTED: block {block} is not available from this node (finalized head is \
+                     {head}). The cursor is beneath the node's retention horizon, or the node \
+                     is faulty. Point the watcher at an archive node, or — if that block \
+                     predates our first recorded activity — move the cursor forward \
+                     deliberately. Do NOT let it skip: a gap in the harvest is a gap in the \
+                     replay history."
+                ),
+            }
+            .into());
         };
 
         report.node_reads += 1;
@@ -3877,10 +3934,85 @@ mod tests {
             .await
             .expect_err("an unknown executing spec halts");
         assert_eq!(format!("{err}"), halt_line(from, 7_999_999, vendored));
+        // CHAIN CHORE 3 (addendum 1, B): the halt is a TYPE, not a word in
+        // the text — the block it would not read and both specs, as data.
+        assert_eq!(
+            err.downcast_ref::<WatchHalted>(),
+            Some(&WatchHalted {
+                at: from,
+                specs: Some((7_999_999, vendored)),
+                line: halt_line(from, 7_999_999, vendored),
+            }),
+            "the halt at a window's first block is a WatchHalted: {err:#}"
+        );
         assert_eq!(
             chain.time_calls.load(std::sync::atomic::Ordering::SeqCst),
             0
         );
+    }
+
+    /// CHAIN CHORE 3 (addendum 1, B) — THE FIRST SITE: a parent this node
+    /// cannot give halts the plan, and the halt is a `WatchHalted` with no
+    /// specs (the runtime is exactly what could not be read). Its block is the
+    /// block whose parent is missing; the words are unchanged. And it is found
+    /// through a `.context` layer, as `serve` meets it.
+    #[tokio::test]
+    async fn a_parent_the_node_cannot_give_halts_as_a_watch_halted_without_specs() {
+        let vendored = vendored_spec();
+        let (from, to) = (4_000, 4_249);
+        // The chain begins AT `from`: its parent is not there.
+        let chain = boundary_chain(from, to, None);
+        let mut report = ScanReport::default();
+        let err = plan_window(&chain, from, to, vendored, PROVEN, &mut report)
+            .await
+            .expect_err("a missing parent halts");
+        assert!(
+            format!("{err}").starts_with(&format!(
+                "HALTED: block {} (the parent of {from}) is not available from this node",
+                from - 1
+            )),
+            "the words are unchanged: {err}"
+        );
+        let halted = err
+            .downcast_ref::<WatchHalted>()
+            .unwrap_or_else(|| panic!("a missing parent is a WatchHalted: {err:#}"));
+        assert_eq!((halted.at, halted.specs), (from, None));
+        let wrapped = err.context("the watch cycle");
+        assert!(
+            wrapped.downcast_ref::<WatchHalted>().is_some(),
+            "and it is found through a context layer, as serve meets it: {wrapped:#}"
+        );
+    }
+
+    /// CHAIN CHORE 3 (addendum 1, B) — THE FOURTH SITE: a block the node
+    /// cannot give, its parent given, halts the window before the block is
+    /// read — a `WatchHalted` with no specs, at that block. A one-block window
+    /// whose one block is missing, so nothing is committed and the cursor is
+    /// not touched (no lane is contended; the numbers are lane 5's).
+    #[tokio::test]
+    async fn a_block_the_node_cannot_give_halts_as_a_watch_halted_without_specs() {
+        let (Some(db), Some(_owner)) = (db().await, owner().await) else {
+            return;
+        };
+        let from = fresh_base(&db, 5).await;
+        // The chain ends at the block's parent: the block itself is not there.
+        let chain = boundary_chain(from - 1, from - 1, None);
+        let seat = EnvMasterSeed::new(MASTER.into())
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let err = scan_window(&db, &chain, &seat.inner().enc, from, from, from - 1)
+            .await
+            .expect_err("a missing block halts");
+        assert!(
+            format!("{err}").starts_with(&format!(
+                "HALTED: block {from} is not available from this node"
+            )),
+            "the words are unchanged: {err}"
+        );
+        let halted = err
+            .downcast_ref::<WatchHalted>()
+            .unwrap_or_else(|| panic!("a missing block is a WatchHalted: {err:#}"));
+        assert_eq!((halted.at, halted.specs), (from, None));
     }
 
     /// §2 condition 2 — a window that runs INTO an unknown spec consumes up to
@@ -3923,6 +4055,18 @@ mod tests {
             .await
             .expect_err("the far side is unknown");
         assert_eq!(format!("{err}"), halt_line(u + 1, 8_009_999, vendored));
+        // CHAIN CHORE 3 (addendum 1, B): the halting block is u + 1, and the
+        // cursor rests on u — `serve` reads the cursor from its row, never
+        // from `at`.
+        assert_eq!(
+            err.downcast_ref::<WatchHalted>(),
+            Some(&WatchHalted {
+                at: u + 1,
+                specs: Some((8_009_999, vendored)),
+                line: halt_line(u + 1, 8_009_999, vendored),
+            }),
+            "the halt at a boundary mid-window is a WatchHalted: {err:#}"
+        );
         assert_eq!(
             cursor(&db).await.expect("read"),
             Some(u),

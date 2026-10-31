@@ -42,10 +42,15 @@ import type { ChainPanelView, ServiceHealth, ServiceObservation } from "@/module
 import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVerdict, InboxRow, InboxStranger, IngestedForRefusal, JudgedExternal, MediationRow, OfferingRequirement, OperatorOrder, StripInvitation, StripRevoked, StripSeat } from "@/modules/platform";
 // DESK CHORE 8b: the audit's facts, as the tree's read carries them.
 import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, AuditHolderParty, AuditRefusalRow, AuditView, ExceptionRow, ExceptionStatus } from "@/modules/platform";
-import { DECIDE_REFUSALS, HOLD_HOURS } from "@/modules/platform";
+import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS } from "@/modules/platform";
 import {
   ACT_MESSAGES,
   ACTS_BY_STATUS,
+  DESK_WORDS,
+  completionMessage,
+  gatewayFindings,
+  gatewayLine,
+  watcherLine,
   AUDIT_FORM_ANSWERS,
   AUDIT_MESSAGES,
   type AuditCardView,
@@ -735,6 +740,9 @@ function observation(overrides: Partial<ServiceObservation> = {}): ServiceObserv
     vendoredSpecVersion: 8001020,
     versionPairAt: new Date("2026-10-13T16:23:58.000Z"),
     versionPairBy: "serve",
+    watchHaltedAt: null,
+    watchHaltBlock: null,
+    watchHaltText: null,
     ...overrides,
   };
 }
@@ -1068,6 +1076,7 @@ describe("desk chore 7 — the evidence page (§3.2, §3.9; addendum 1, §B, §C
       { key: "seat 0", text: "mediator + auditor · 0x1415a951…dab003", tone: "plain" },
       { key: "free seats", text: "1 of 2 free (bring-your-own auditor or regulator)", tone: "plain" },
       { key: "worker heartbeat", text: "alive — last seen 30s ago", tone: "plain" },
+      { key: "watcher", text: "running", tone: "muted" },
       { key: "replica root", text: "matches the chain's published root · last synced block 26,419,755", tone: "plain" },
       { key: "account root age", text: "142s of 172800s (112s at the last heartbeat, 30s ago)", tone: "plain" },
       { key: "asset root age", text: "562s of 86400s (532s at the last heartbeat, 30s ago)", tone: "plain" },
@@ -1082,6 +1091,7 @@ describe("desk chore 7 — the evidence page (§3.2, §3.9; addendum 1, §B, §C
       { key: "issuer account", text: "not recorded — provisioning has not run for this asset yet", tone: "muted" },
       { key: "seats", text: "not recorded — not yet read back from the chain", tone: "muted" },
       { key: "worker heartbeat", text: "not recorded — no worker has ever reported — is `chain-gateway serve` running?", tone: "muted" },
+      { key: "watcher", text: "not known — the worker is not beating", tone: "muted" },
       { key: "replica root", text: "not recorded — the service has not reported on its replica yet", tone: "muted" },
       { key: "jobs", text: "0 queued · 0 failing · nothing queued", tone: "plain" },
     ]);
@@ -2011,6 +2021,7 @@ const auditView = (over: Partial<Tokenised> = {}): Tokenised => ({
   decimals: 0,
   issuer: "Walkthrough Holdings Ltd",
   cursor: { block: 26_419_848n, at: DC8B_NOW },
+  observed: null,
   tokenisedAt: utc(2026, 10, 2, 9, 0),
   capTable: { kind: "read", block: 26_419_848n, basis: "cursor", holders: [TOM], inPositions: 590n, unissued: 4410n, since: null },
   supply: { declared: 5000n, chainReported: 5000n, settled: 590n, inPositions: 590n, agree: true, disagreements: [] },
@@ -2044,9 +2055,12 @@ const rowOf = (card: AuditCardView, key: string) => card.rows.find((row) => row.
 /** A settlement's case page, as the asset page hands the Audit tab its maker (desk chore 8c, §4). */
 const CASE_HREF = (settlementId: string) => `/o/h/assets/a/cases/${settlementId}`;
 
+/** The Cap table card at the drawing's clock — the clock its head's halt clause reads (chain chore 3). */
+const capTable = (view: Tokenised) => capTableCard(view, DC8B_NOW);
+
 describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5)", () => {
   it("capTableCard — at the cursor: the block as the aside, muted; one holder, the unissued, no attestation yet; no *the checks* row; the holders behind their disclosure", () => {
-    const card = capTableCard(auditView());
+    const card = capTable(auditView());
     expect(card.title).toBe("Cap table");
     expect(card.aside).toEqual({ text: "at block 26,419,848 — the cursor", tone: "muted" });
     expect(card.rows.map((row) => row.key)).toEqual(["holders", "unissued", "since attested"]);
@@ -2057,7 +2071,7 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
   });
 
   it("capTableCard — three holders counted, an unnamed one by its key in the table; none yet, and no disclosure where there is nothing to open", () => {
-    const three = capTableCard(
+    const three = capTable(
       auditView({
         capTable: {
           kind: "read", block: 26_419_848n, basis: "cursor", inPositions: 700n, unissued: 4300n, since: null,
@@ -2071,14 +2085,14 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
       ["Riverside Developments Ltd", "100"],
       ["a holder known only by key 0x77aa77aa…0f0f0f", "10"],
     ]);
-    const none = capTableCard(auditView({ capTable: { kind: "read", block: 26_419_848n, basis: "cursor", holders: [], inPositions: 0n, unissued: 5000n, since: null } }));
+    const none = capTable(auditView({ capTable: { kind: "read", block: 26_419_848n, basis: "cursor", holders: [], inPositions: 0n, unissued: 5000n, since: null } }));
     expect(lines(rowOf(none, "holders"))).toEqual(["plain:none yet"]);
     expect(lines(rowOf(none, "unissued"))).toEqual(["plain:5,000 of 5,000 — with Walkthrough Holdings Ltd"]);
     expect(none.disclosures).toEqual([]);
   });
 
   it("capTableCard — since attested drops the block (A1): the diff's words alone; and at a chosen block, the diff not shown and *the checks* in the tree's spelling", () => {
-    const since = capTableCard(
+    const since = capTable(
       auditView({
         capTable: {
           kind: "read", block: 26_419_848n, basis: "cursor", holders: [TOM], inPositions: 590n, unissued: 4410n,
@@ -2087,7 +2101,7 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
       }),
     );
     expect(lines(rowOf(since, "since attested"))).toEqual(["plain:Tom R. +100 (490 → 590) · unissued −100 · no holder gone, none new"]);
-    const chosen = capTableCard(
+    const chosen = capTable(
       auditView({ capTable: { kind: "read", block: 26_400_000n, basis: "chosen", holders: [TOM], inPositions: 590n, unissued: 4410n, since: null } }),
     );
     expect(chosen.aside).toEqual({ text: "at block 26,400,000 — chosen", tone: "muted" });
@@ -2097,14 +2111,14 @@ describe("desk chore 8b — the Audit tab's cards (§3.4; addendum 1, A1, A2, A5
   });
 
   it("capTableCard — refused: above the cursor muted, the reader's own ask; no cursor amber, nothing can be attested (A1)", () => {
-    const above = capTableCard(auditView({ capTable: { kind: "refused", reason: "above-cursor", requested: 30_000_000n } }));
+    const above = capTable(auditView({ capTable: { kind: "refused", reason: "above-cursor", requested: 30_000_000n } }));
     expect(above.aside).toEqual({
       text: "block 30,000,000 is above the projection's cursor, block 26,419,848 — the projection cannot answer past what it has read",
       tone: "muted",
     });
     expect(above.rows.map((row) => row.key)).toEqual(["the checks"]);
     expect(above.disclosures).toEqual([]);
-    const none = capTableCard(auditView({ cursor: null, capTable: { kind: "refused", reason: "no-cursor" } }));
+    const none = capTable(auditView({ cursor: null, capTable: { kind: "refused", reason: "no-cursor" } }));
     expect(none.aside).toEqual({ text: "the projection's cursor is not recorded yet — there is no block to read the register at", tone: "amber" });
     expect(lines(rowOf(none, "the checks"))).toEqual(["plain:the checks below read the register whole — no cursor is recorded"]);
   });
@@ -2497,5 +2511,120 @@ describe("desk chore 8c — the words the one tab, the Desk and the Audit pass w
     // THE MEDIATOR'S ROW UNCHANGED: the asset, then the queue's own line.
     const mine: InboxRow = { ...queueRow(), assetId: "a5537000-0001-4000-8000-000000000001", assetName: "Walkthrough Ordinaries" };
     expect(inboxRowLine(mine, DC8_NOW)).toMatch(/^Walkthrough Ordinaries · issuance · pending · /);
+  });
+});
+
+// ─── CHAIN CHORE 3 — the watcher's halt on the desk (the order §0.5–§0.9; addendum 1, D–H) ───
+
+/** 30 October's halt, as the watcher raised it — the text the row carries. */
+const HALT_TEXT =
+  "HALTED: block 26495436 executed under runtime 8001030 — neither vendored 8001020 nor a proven-compatible prior spec; fix: vendor-metadata against 8001030, prove the roster's layouts, commit both";
+/** A halt two hours old at the drawing's clock, the cursor resting on the last block it decoded. */
+const halted = (at: Date): Partial<ServiceObservation> => ({ watchHaltedAt: at, watchHaltBlock: 26_495_435n, watchHaltText: HALT_TEXT });
+const HALT_FINDING = "the watcher halted 2 h ago at block 26,495,435 — chain-derived state is stale; the fix is the gateway's README (vendor-metadata)";
+
+describe("chain chore 3 — the watcher's halt, read where the pulse is read (§0.5; addendum 1, D)", () => {
+  it("onChainFindings — the halt, after the pulse and before the roots; the failing jobs first; nothing where no worker ever reported", () => {
+    expect(onChainFindings(health({ observed: observation(halted(ago(7_200))) }), DC7_NOW)).toEqual([HALT_FINDING]);
+    expect(
+      onChainFindings(
+        health({ failed: 1, observed: observation({ ...halted(ago(7_200)), heartbeatAt: ago(180), accountRootAgeSeconds: ACCOUNT_WINDOW + 7_200 - 30 }) }),
+        DC7_NOW,
+      ),
+    ).toEqual([
+      "1 job failing in the operator's queue",
+      "no pulse for 3 min — is chain-gateway serve running?",
+      HALT_FINDING,
+      "the account root is 2 h past its window",
+    ]);
+    // THE THREE TOGETHER OR NOT AT ALL: a row without its clock is no halt.
+    expect(onChainFindings(health({ observed: observation({ ...halted(ago(7_200)), watchHaltedAt: null }) }), DC7_NOW)).toEqual([]);
+  });
+
+  it("gatewayFindings — the card's own head first where no worker ever reported, then the findings; nothing in the normal state", () => {
+    expect(gatewayFindings(health(), DC7_NOW)).toEqual([]);
+    expect(gatewayFindings(health({ observed: null }), DC7_NOW)).toEqual(["no worker has reported yet"]);
+    expect(gatewayFindings(health({ observed: null, failed: 2 }), DC7_NOW)).toEqual(["no worker has reported yet", "2 jobs failing in the operator's queue"]);
+    // THE EPOCH IS "NEVER" (PR 10, item 10), as the card's head reads it.
+    expect(gatewayFindings(health({ observed: observation({ heartbeatAt: new Date(0) }) }), DC7_NOW)).toEqual(["no worker has reported yet"]);
+    expect(gatewayFindings(health({ observed: observation({ heartbeatAt: ago(120) }) }), DC7_NOW)).toEqual([]);
+    expect(gatewayFindings(health({ observed: observation(halted(ago(7_200))) }), DC7_NOW)).toEqual([HALT_FINDING]);
+  });
+
+  it("gatewayLine — the Desk's one line, its head and the findings joined; nothing at all for no finding (§2a rule 7)", () => {
+    expect(DESK_WORDS.gateway).toBe("The chain gateway needs a person");
+    expect(gatewayLine([])).toBeNull();
+    expect(gatewayLine(["no pulse for 2 min — is chain-gateway serve running?"])).toBe(
+      "The chain gateway needs a person — no pulse for 2 min — is chain-gateway serve running?",
+    );
+    expect(gatewayLine(["1 job failing in the operator's queue", HALT_FINDING])).toBe(
+      `The chain gateway needs a person — 1 job failing in the operator's queue · ${HALT_FINDING}`,
+    );
+  });
+
+  it("watcherLine — halted, amber, at its block since its ISO clock with its text; running only with a fresh pulse and no halt; otherwise not known (addendum 1, E)", () => {
+    expect(watcherLine(observation(halted(ago(7_200))), DC7_NOW)).toEqual({
+      text: `halted at block 26,495,435 since 2026-10-02T18:30:00Z — ${HALT_TEXT}`,
+      tone: "amber",
+    });
+    // A HALTED serve THAT STOPPED: the halt is the last thing it knew, and still said.
+    expect(watcherLine(observation({ ...halted(ago(7_200)), heartbeatAt: ago(600) }), DC7_NOW).tone).toBe("amber");
+    expect(watcherLine(observation(), DC7_NOW)).toEqual({ text: "running", tone: "muted" });
+    expect(watcherLine(observation({ heartbeatAt: ago(120) }), DC7_NOW)).toEqual({ text: "running", tone: "muted" });
+    expect(watcherLine(observation({ heartbeatAt: ago(121) }), DC7_NOW)).toEqual({ text: "not known — the worker is not beating", tone: "muted" });
+    expect(watcherLine(observation({ heartbeatAt: new Date(0) }), DC7_NOW)).toEqual({ text: "not known — the worker is not beating", tone: "muted" });
+    expect(watcherLine(null, DC7_NOW)).toEqual({ text: "not known — the worker is not beating", tone: "muted" });
+  });
+
+  it("the evidence page's keys carry the watcher after the heartbeat — running, not known, halted (the order §0.7)", () => {
+    const row = (observed: ServiceObservation | null) =>
+      evidenceView(panel({ health: health({ observed }) }), DC7_NOW).keys.find((r) => r.key === EVIDENCE_WORDS.keyRows.watcher);
+    expect(EVIDENCE_WORDS.keyRows.watcher).toBe("watcher");
+    expect(row(observation())).toEqual({ key: "watcher", text: "running", tone: "muted" });
+    expect(row(null)).toEqual({ key: "watcher", text: "not known — the worker is not beating", tone: "muted" });
+    expect(row(observation(halted(ago(7_200))))?.tone).toBe("amber");
+    const keys = evidenceView(panel(), DC7_NOW).keys.map((r) => r.key);
+    expect(keys.indexOf("watcher"), "right after the heartbeat").toBe(keys.indexOf("worker heartbeat") + 1);
+  });
+
+  it("the Cap table head — at the cursor the halt's age in amber after the block; at a chosen block the reader's own, muted; no halt, as it was (the order §0.7)", () => {
+    const halt = observation(halted(new Date(DC8B_NOW.getTime() - 7_200_000)));
+    expect(capTableCard({ ...auditView(), observed: halt }, DC8B_NOW).aside).toEqual({
+      text: "at block 26,419,848 — the cursor · the watcher halted 2 h ago",
+      tone: "amber",
+    });
+    const chosen = { ...auditView({ observed: halt }), capTable: { kind: "read" as const, block: 26_419_800n, basis: "chosen" as const, holders: [TOM], inPositions: 590n, unissued: 4410n, since: null } };
+    expect(capTableCard(chosen, DC8B_NOW).aside).toEqual({ text: "at block 26,419,800 — chosen", tone: "muted" });
+    expect(capTableCard(auditView({ observed: observation() }), DC8B_NOW).aside).toEqual({ text: "at block 26,419,848 — the cursor", tone: "muted" });
+  });
+});
+
+describe("chain chore 3 — the two refusals' words (R-45, R-42; addendum 1, F, G)", () => {
+  it("R-45 — an act the status does not admit, refused by the platform in its own sentence", () => {
+    expect(AUDIT_REFUSALS["not-admitted"]).toBe("not an act this exception's status admits — nothing was recorded");
+  });
+
+  it("R-42 — a completion that wrote a lost event says which, in the reader's words", () => {
+    expect(ACT_MESSAGES["completed-decided"]).toBe("completed: the decision's record written — nothing else was owed");
+    expect(ACT_MESSAGES["completed-returned"]).toBe("completed: the order's return recorded — nothing else was owed");
+    expect(ACT_MESSAGES["completed-decided-returned"]).toBe("completed: the decision's record written · the order's return recorded — nothing else was owed");
+  });
+
+  type Done = Parameters<typeof completionMessage>[0];
+  const none = { raise: false, money: false };
+  const done = (over: Partial<Done> = {}): Done => ({ act: "refuse", completed: none, owed: none, wrote: [], ...over });
+  it.each<[string, Partial<Done>, string]>([
+    ["owed", { owed: { raise: false, money: true } }, "still-owed"],
+    ["owed, though an event was written", { owed: { raise: true, money: false }, wrote: ["SettlementDecided"] }, "still-owed"],
+    ["the raise and the money", { completed: { raise: true, money: true } }, "completed-refusal-money"],
+    ["an affirm's raise", { act: "affirm", completed: { raise: true, money: false } }, "completed-affirmation"],
+    ["a refusal's raise, its event too", { completed: { raise: true, money: false }, wrote: ["SettlementDecided"] }, "completed-refusal"],
+    ["the money", { completed: { raise: false, money: true } }, "completed-money"],
+    ["the decision's event alone", { wrote: ["SettlementDecided"] }, "completed-decided"],
+    ["the order's return alone", { wrote: ["OrderReturned"] }, "completed-returned"],
+    ["both events", { wrote: ["SettlementDecided", "OrderReturned"] }, "completed-decided-returned"],
+    ["nothing", {}, "nothing-owed"],
+  ])("completionMessage — %s → %s, in precedence: owed, completed, written, nothing", (_name, over, key) => {
+    expect(completionMessage(done(over))).toBe(key);
   });
 });

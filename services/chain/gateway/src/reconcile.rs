@@ -338,6 +338,73 @@ pub async fn record_heartbeat(db: &ChainDb, instance: &str) -> Result<()> {
     Ok(())
 }
 
+/// THE WATCHER'S HALT, BESIDE THE HEARTBEAT — R-46's second half (chain
+/// chore 3; migration 0062).
+///
+/// The halt was the one thing `serve` knew about itself and never wrote to the
+/// row the desk reads: on 30 October the testnet's runtime moved under a
+/// running `serve`, the watcher halted as built, and the desk said nothing.
+/// Written where the banner is first said, with the database's clock, the
+/// block the cursor rests on (read from the cursor row by the caller — never
+/// parsed from the text) and the halt's own sentence.
+///
+/// THE INVARIANT: the three `watch_halt*` columns are non-null exactly while a
+/// running `serve` knows its watcher to be halted. This writes them; only
+/// `clear_watch_halt` nulls them; `record_status` and `record_heartbeat` never
+/// touch them.
+pub async fn record_watch_halt(
+    db: &ChainDb,
+    instance: &str,
+    cursor_block: i64,
+    text: &str,
+) -> Result<()> {
+    // THE PULSE IS NOT THIS WRITE'S: the epoch on the INSERT branch alone (a
+    // cold table renders no worker, which is true), and the conflict branch
+    // touches the three columns and `updated_at`, nothing else.
+    sqlx::query(
+        "insert into chain_service_status
+             (instance, heartbeat_at, updated_at,
+              watch_halted_at, watch_halt_block, watch_halt_text)
+         values ($1, to_timestamp(0), now(), now(), $2, $3)
+         on conflict (instance) do update set
+              watch_halted_at  = now(),
+              watch_halt_block = excluded.watch_halt_block,
+              watch_halt_text  = excluded.watch_halt_text,
+              updated_at       = now()",
+    )
+    .bind(instance)
+    .bind(cursor_block)
+    .bind(text)
+    .execute(db.untenanted_pool())
+    .await
+    .context("write the watcher's halt to chain_service_status")?;
+    Ok(())
+}
+
+/// THE HALT CLEARED — at `serve`'s start, before its first lap (a restarted
+/// `serve` that passed the prologue has no halt yet, and a gap that recurs sets
+/// them again within its first cycle), and when the watch resumes. Nulls the
+/// three and touches nothing else. See `record_watch_halt` for the invariant.
+pub async fn clear_watch_halt(db: &ChainDb, instance: &str) -> Result<()> {
+    // An upsert, because `serve`'s first act on a cold table is this: the
+    // epoch for the pulse on the INSERT branch alone, as `record_version_pair`
+    // leaves it — a clear is not a heartbeat.
+    sqlx::query(
+        "insert into chain_service_status (instance, heartbeat_at, updated_at)
+         values ($1, to_timestamp(0), now())
+         on conflict (instance) do update set
+              watch_halted_at  = null,
+              watch_halt_block = null,
+              watch_halt_text  = null,
+              updated_at       = now()",
+    )
+    .bind(instance)
+    .execute(db.untenanted_pool())
+    .await
+    .context("clear the watcher's halt on chain_service_status")?;
+    Ok(())
+}
+
 /// THE PULSE ON ITS OWN CLOCK — R-9 (chain chore 1): `record_heartbeat` every
 /// `every`, for the life of the task, independent of the drain's lap.
 ///

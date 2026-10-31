@@ -2558,6 +2558,20 @@ export const chainServiceStatus = pgTable("chain_service_status", {
   versionPairAt: timestamp("version_pair_at", { withTimezone: true }),
   /** Which command wrote the pair — a hand command's name, or `serve`. */
   versionPairBy: text("version_pair_by"),
+  /**
+   * When the watcher halted — `serve`'s own knowledge of itself, the one thing
+   * it used to keep in its terminal (chain chore 3, R-46's second half). The
+   * three `watch_halt*` columns are NON-NULL EXACTLY WHILE A RUNNING `serve`
+   * KNOWS ITS WATCHER TO BE HALTED: written at the halt, nulled at `serve`'s
+   * start and when the watch resumes, and touched by nothing else — not the
+   * full report, not the pulse. A `serve` that is not running leaves them as
+   * they were, and then the pulse is the first finding and says so.
+   */
+  watchHaltedAt: timestamp("watch_halted_at", { withTimezone: true }),
+  /** The block the watcher's cursor rests on at the halt — read from the cursor row, never parsed from the text. */
+  watchHaltBlock: bigint("watch_halt_block", { mode: "bigint" }),
+  /** The halt's own sentence, as the watcher raised it: the block, the spec where it knows one, and the fix. */
+  watchHaltText: text("watch_halt_text"),
   /** The block the replica last synced to. */
   lastSyncedBlock: bigint("last_synced_block", { mode: "bigint" }),
   /** C44: does the recomputed root equal the published one? */

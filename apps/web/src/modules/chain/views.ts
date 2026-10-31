@@ -175,6 +175,18 @@ export interface ServiceObservation {
   readonly versionPairAt: Date | null;
   /** Which command wrote the pair — a hand command's name, or `serve`. */
   readonly versionPairBy: string | null;
+  /**
+   * WHEN THE WATCHER HALTED (chain chore 3, R-46's second half) — the three
+   * are set exactly while a running `serve` knows its watcher to be halted:
+   * written at the halt, nulled at `serve`'s start and when the watch resumes.
+   * A `serve` that is not running leaves them as they were, and the pulse is
+   * then the first finding.
+   */
+  readonly watchHaltedAt: Date | null;
+  /** The block the watcher's cursor rests on at the halt. */
+  readonly watchHaltBlock: bigint | null;
+  /** The halt's own sentence, as the watcher raised it. */
+  readonly watchHaltText: string | null;
 }
 
 /**

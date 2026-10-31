@@ -308,6 +308,30 @@ describe("SPEC-0004: the seam's reads", () => {
       await owner.query(`delete from chain_service_status`);
     });
 
+    it("carries the watcher's halt, all three of it, and nulls where none is set (chain chore 3, the order §0.5)", async () => {
+      // THE HALT BESIDE THE HEARTBEAT (migration 0062), planted as `serve`
+      // writes it at the halt: the clock, the block the cursor rests on, the
+      // sentence. The block is a bigint, as the cursor's is.
+      await owner.query(`delete from chain_service_status`);
+      await owner.query(
+        `insert into chain_service_status
+           (instance, heartbeat_at, updated_at, watch_halted_at, watch_halt_block, watch_halt_text)
+         values ('gateway', now(), now(), '2026-10-30T08:57:48Z', 26495435, 'HALTED: block 26495436 executed under runtime 8001030')`,
+      );
+      const halted = await seam.serviceHealth(TENANT_A);
+      expect(halted.observed?.watchHaltedAt?.toISOString()).toBe("2026-10-30T08:57:48.000Z");
+      expect(halted.observed?.watchHaltBlock).toBe(26_495_435n);
+      expect(halted.observed?.watchHaltText).toBe("HALTED: block 26495436 executed under runtime 8001030");
+      // THE AUDIT'S ONE READ (addendum 1, H): the same observation, one query.
+      expect(await seam.serviceObservation()).toEqual(halted.observed);
+
+      await owner.query(`update chain_service_status set watch_halted_at = null, watch_halt_block = null, watch_halt_text = null`);
+      const clear = await seam.serviceHealth(TENANT_A);
+      expect([clear.observed?.watchHaltedAt, clear.observed?.watchHaltBlock, clear.observed?.watchHaltText]).toEqual([null, null, null]);
+
+      await owner.query(`delete from chain_service_status`);
+    });
+
     it("reports an empty queue as empty, not as missing", async () => {
       // The distinction an operator needs: no queued jobs is a fact, and it is
       // different from not knowing. `oldestQueuedAgeSeconds` is null here

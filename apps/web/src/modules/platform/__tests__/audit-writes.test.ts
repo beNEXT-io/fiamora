@@ -263,6 +263,20 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       expect(await refusalOf(setExceptionStatus(tom, W.assets.e.id, { ...actor, key: `finding:${randomUUID()}`, status: "closed", note: "x" }))).toBe("no-such-exception");
       expect(await footprint()).toEqual(before);
     });
+
+    it("R-45 (chain chore 3; addendum 1, F) — the platform refuses an act the status does not admit: a forged *explain* on a closed key is not-admitted, nothing written; the reopen it does admit is", async () => {
+      const tom = await deskOf("tom");
+      const actor = { actorUserId: W.people.tom.id };
+      // THE KEY THE NEWEST-ROW TEST LEFT OPEN — closed here, as a person would close it.
+      const key = `evidence:${S.sE3.id}:mediator_affirmation`;
+      await expect(setExceptionStatus(tom, W.assets.e.id, { ...actor, key, status: "closed", note: "closed again" })).resolves.toMatchObject({ key, status: "closed" });
+      // THE FORGED POST: the page's gate would 404 *explain* on a closed key; the platform must refuse it on its own.
+      const before = await footprint();
+      expect(await refusalOf(setExceptionStatus(tom, W.assets.e.id, { ...actor, key, status: "explained", note: "forged" }))).toBe("not-admitted");
+      expect(await footprint(), "nothing written").toEqual(before);
+      // THE DECOY: the act a closed key does admit is admitted — the refusal is the status's, not a blanket one.
+      await expect(setExceptionStatus(tom, W.assets.e.id, { ...actor, key, status: "open", note: "reopened after the forgery" })).resolves.toMatchObject({ key, status: "open" });
+    });
   });
 
   describe("(c) findings, recorded by hand", () => {
@@ -549,6 +563,26 @@ describe.runIf(UNDER_GATE)("the auditor's two writes (SPEC-0005 W2) — under th
       await listMediationQueue(await deskOf("priya"), W.assets.b.id, W.people.priya.id);
       expect(await footprint()).toEqual(before);
       expect(await verdicts(), "no verdict row written by any read — the provisional reading included").toBe(verdictsBefore);
+    });
+  });
+
+  describe("chain chore 3 — the Audit reads what the gateway last said of itself (addendum 1, H)", () => {
+    /** This file's own row (rule 27), the newest heartbeat, so the read takes it whatever else the table holds. */
+    const INSTANCE = "audit-writes-chain-chore-3";
+    it("readAudit carries the observation — a halt at block 26,495,435 — on the tokenised view", async () => {
+      await owner.query(
+        `insert into chain_service_status (instance, heartbeat_at, updated_at, watch_halted_at, watch_halt_block, watch_halt_text)
+         values ($1, now() + interval '1 minute', now(), now() - interval '2 hours', 26495435, 'HALTED: block 26495436 executed under runtime 8001030')`,
+        [INSTANCE],
+      );
+      try {
+        const e = await readAudit(await deskOf("tom"), W.assets.e.id);
+        if (!e.tokenised) throw new Error("E is tokenised");
+        expect(e.observed?.watchHaltBlock).toBe(26_495_435n);
+        expect(e.observed?.watchHaltText).toBe("HALTED: block 26495436 executed under runtime 8001030");
+      } finally {
+        await owner.query(`delete from chain_service_status where instance = $1`, [INSTANCE]);
+      }
     });
   });
 });
