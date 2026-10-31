@@ -73,10 +73,12 @@ const id = (group: string, n: string) => `a55e7c1c-${group}-4000-8000-0000000000
  * The five tabs in their order, each with the reason it is a ghost where it is one (desk chore 4) — Mediate folded
  * into Settlements, whose readers are the owner or an admin, the mediator seat and the auditor seat (desk chore 8c, §0.3).
  */
-const FIVE = (live: Record<"overview" | "offerings" | "orders" | "settlements" | "audit", boolean>) => [
+/** The six tabs' row (desk chore 9: Holders between Orders and Settlements). */
+const SIX = (live: Record<"overview" | "offerings" | "orders" | "holders" | "settlements" | "audit", boolean>) => [
   { id: "overview", live: live.overview, reason: null },
   { id: "offerings", live: live.offerings, reason: "issuer-or-admin" },
   { id: "orders", live: live.orders, reason: "issuer-or-admin" },
+  { id: "holders", live: live.holders, reason: "issuer-auditor-or-admin" },
   { id: "settlements", live: live.settlements, reason: "owner-mediator-or-auditor" },
   { id: "audit", live: live.audit, reason: "no-seat" },
 ];
@@ -353,12 +355,12 @@ describe("who may open an asset's page (SPEC-0005 C1c)", () => {
       denominationCurrency: "EUR",
     });
     expect(tabsFor({ roles: [], holdsOperator: true })).toEqual({
-      tabs: FIVE({ overview: true, offerings: true, orders: true, settlements: true, audit: false }),
+      tabs: SIX({ overview: true, offerings: true, orders: true, holders: true, settlements: true, audit: false }),
       open: "overview",
     });
     // A PLAIN MEMBER — standing, no seat, not the operator's owner or an admin: Overview alone, and it is open.
     expect(tabsFor({ roles: [], holdsOperator: false })).toEqual({
-      tabs: FIVE({ overview: true, offerings: false, orders: false, settlements: false, audit: false }),
+      tabs: SIX({ overview: true, offerings: false, orders: false, holders: false, settlements: false, audit: false }),
       open: "overview",
     });
   });
@@ -383,7 +385,7 @@ describe("who may open an asset's page (SPEC-0005 C1c)", () => {
     // A MEDIATOR AND AUDITOR ON B, no membership: Overview, Settlements and Audit; the issuer's tabs ghosts (desk chore 8c).
     const priyaOnB = { roles: b.roles, holdsOperator: false };
     expect(tabsFor(priyaOnB)).toEqual({
-      tabs: FIVE({ overview: true, offerings: false, orders: false, settlements: true, audit: true }),
+      tabs: SIX({ overview: true, offerings: false, orders: false, holders: true, settlements: true, audit: true }),
       open: "overview",
     });
     // Asked for by name: a live tab opens; a ghost, a retired tab or nonsense falls back to Overview.
@@ -410,24 +412,26 @@ describe("who may open an asset's page (SPEC-0005 C1c)", () => {
       legalEntityId: ENTITY.walkthrough,
     });
     expect(tabsFor({ roles: a.roles, holdsOperator: true })).toEqual({
-      tabs: FIVE({ overview: true, offerings: true, orders: true, settlements: true, audit: false }),
+      tabs: SIX({ overview: true, offerings: true, orders: true, holders: true, settlements: true, audit: false }),
       open: "overview",
     });
     expect(tabsFor({ roles: a.roles, holdsOperator: true }, "offerings").open).toBe("offerings");
     // THE ISSUER SEAT ALONE — not the operator's, no reader of the settlements (ruling 6.2): Offerings and Orders, never Settlements.
     expect(tabsFor({ roles: ["issuer"], holdsOperator: false })).toEqual({
-      tabs: FIVE({ overview: true, offerings: true, orders: true, settlements: false, audit: false }),
+      tabs: SIX({ overview: true, offerings: true, orders: true, holders: true, settlements: false, audit: false }),
       open: "overview",
     });
     // EACH OF THE THREE READERS ALONE OPENS SETTLEMENTS (desk chore 8c, §0.3; ruling 6.1): the mediator seat, the auditor seat, the operator.
     expect(tabsFor({ roles: ["mediator"], holdsOperator: false }).tabs.filter((tab) => tab.live).map((tab) => tab.id)).toEqual(["overview", "settlements"]);
+    // THE AUDITOR SEAT ALSO READS THE HOLDERS (desk chore 9, ruling 9.1).
     expect(tabsFor({ roles: ["auditor"], holdsOperator: false }).tabs.filter((tab) => tab.live).map((tab) => tab.id)).toEqual([
       "overview",
+      "holders",
       "settlements",
       "audit",
     ]);
     expect(tabsFor({ roles: [], holdsOperator: true }).tabs.find((tab) => tab.id === "settlements")?.live).toBe(true);
-    // Every seat and the operator: all five.
+    // Every seat and the operator: all six.
     expect(tabsFor({ roles: ["issuer", "mediator", "auditor"], holdsOperator: true }).tabs.every((tab) => tab.live)).toBe(true);
   });
 });

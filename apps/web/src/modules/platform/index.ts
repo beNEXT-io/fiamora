@@ -1267,12 +1267,15 @@ export async function listAssetOfferings(desk: Desk, assetId: string): Promise<A
   }));
 }
 
-/** The tabs, in the order the page shows them (desk chore 4, §3) — five since desk chore 8c folded Mediate into Settlements. */
-export const ASSET_TABS = ["overview", "offerings", "orders", "settlements", "audit"] as const;
+/**
+ * The tabs, in the order the page shows them (desk chore 4, §3) — five since desk chore 8c folded Mediate into
+ * Settlements; SIX since desk chore 9, Holders between Orders and Settlements, as drawn.
+ */
+export const ASSET_TABS = ["overview", "offerings", "orders", "holders", "settlements", "audit"] as const;
 export type AssetTabId = (typeof ASSET_TABS)[number];
 
-/** Why a tab is a ghost where it is one: the issuer's tabs, the settlements' three readers (desk chore 8c), a seat's. */
-export type GhostReason = "issuer-or-admin" | "owner-mediator-or-auditor" | "no-seat";
+/** Why a tab is a ghost where it is one: the issuer's tabs, the holders' three readers (desk chore 9), the settlements' three (desk chore 8c), a seat's. */
+export type GhostReason = "issuer-or-admin" | "issuer-auditor-or-admin" | "owner-mediator-or-auditor" | "no-seat";
 
 export interface AssetTab {
   id: AssetTabId;
@@ -1297,14 +1300,17 @@ export interface AssetStanding {
  * EACH TAB'S RULE AND ITS REASON (desk chore 4, §3), in the tabs' order:
  * Overview for anyone the page admits; Offerings and Orders for the owner, an
  * admin or the issuer seat — `admitIssuerOrAdmin`'s rule as a predicate on
- * the standing; Settlements, the asset's every settlement, for its three
- * readers — `readsSettlements`, the read's own gate (desk chore 8c, §0.3);
- * Audit by its seat. `?tab=mediate` is a retired name, as `?tab=issue` is.
+ * the standing; Holders, the register, for its three readers — the owner or
+ * an admin, the issuer seat, the auditor seat — `readsHolders`, the read's own
+ * gate (desk chore 9, ruling 9.1); Settlements, the asset's every settlement,
+ * for its three readers — `readsSettlements`, the read's own gate (desk chore
+ * 8c, §0.3); Audit by its seat. `?tab=mediate` is a retired name, as `?tab=issue` is.
  */
 const TAB_RULES: Record<AssetTabId, { live: (standing: AssetStanding) => boolean; reason: GhostReason | null }> = {
   overview: { live: () => true, reason: null },
   offerings: { live: (standing) => standing.holdsOperator || standing.roles.includes("issuer"), reason: "issuer-or-admin" },
   orders: { live: (standing) => standing.holdsOperator || standing.roles.includes("issuer"), reason: "issuer-or-admin" },
+  holders: { live: readsHolders, reason: "issuer-auditor-or-admin" },
   settlements: { live: readsSettlements, reason: "owner-mediator-or-auditor" },
   audit: { live: (standing) => standing.roles.includes("auditor"), reason: "no-seat" },
 };

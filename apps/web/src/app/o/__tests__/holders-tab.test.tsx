@@ -216,7 +216,7 @@ describe.runIf(UNDER_GATE)("desk chore 9 — the Holders tab, rendered (under th
   it("the refused block — the Audit's sentence as the aside, muted; the controls kept; no table and no CSV link", async () => {
     const card = cardOf(await open("martin", D.id, { tab: "holders", block: "8000401" }), SAID.title);
     expect(headOf(card)).toEqual([SAID.title, SAID.refused]);
-    expect(card).toContain(`<span class="text-neutral-600">${SAID.refused}</span>`);
+    expect(card).toContain(`<span class="text-neutral-600">${SAID.refused.replaceAll("'", "&#x27;")}</span>`);
     expect(formsOf(card)).toHaveLength(2);
     expect(tableOf(card)).toBeNull();
     expect(words(card)).not.toContain(SAID.download);

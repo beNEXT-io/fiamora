@@ -43,6 +43,7 @@ import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVe
 // DESK CHORE 8b: the audit's facts, as the tree's read carries them.
 import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, AuditHolderParty, AuditRefusalRow, AuditView, ExceptionRow, ExceptionStatus } from "@/modules/platform";
 import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, tabsFor } from "@/modules/platform";
+import { truncate } from "../_components/shared";
 import {
   ACT_MESSAGES,
   ACTS_BY_STATUS,
@@ -121,6 +122,12 @@ import {
   exceptionsAside,
   heldRecordRows,
   ghostLabel,
+  holdersAside,
+  holdersCut,
+  holdersTabView,
+  holdersTotals,
+  noHolderAtBlock,
+  noHolderMatches,
   grantedCell,
   hhmm,
   inFlightAside,
@@ -309,7 +316,9 @@ describe("the tabs (§3.7)", () => {
 
   it("a ghost carries no count — ghostLabel unchanged", () => {
     const ghost = (id: AssetTab["id"], reason: AssetTab["reason"]): AssetTab => ({ id, live: false, reason });
-    expect(ghostLabel(ghost("offerings", "issuer-or-admin"))).toBe("Offerings · issuer seat or admin");
+    // DESK CHORE 9 (ruling 9.3): *issuer seat or admin* shortened, so six tabs fit the content width.
+    expect(ghostLabel(ghost("offerings", "issuer-or-admin"))).toBe("Offerings · issuer or admin");
+    expect(ghostLabel(ghost("holders", "issuer-auditor-or-admin"))).toBe("Holders · issuer, auditor or admin");
     // DESK CHORE 8c (§3.1, §3.9): the one tab's three readers — the owner or an admin, the mediator seat, the auditor seat.
     expect(ghostLabel(ghost("settlements", "owner-mediator-or-auditor"))).toBe("Settlements · owner, mediator or auditor");
     expect(ghostLabel(ghost("audit", "no-seat"))).toBe("Audit · no seat");
@@ -328,7 +337,72 @@ describe("the tabs (§3.7)", () => {
       "Audit · no seat",
     ]);
     // THE LIVE LABEL CARRIES ITS COUNT, as every list tab's (desk chore 5) — Holders · n, the holders at the cursor.
-    expect(tabsFor({ roles: ["auditor"], holdsOperator: false }).tabs.filter((tab) => tab.id === ("holders" as string)).map((tab) => tabLabel(tab.id, 1))).toEqual(["Holders · 1"]);
+    expect(tabsFor({ roles: ["auditor"], holdsOperator: false }).tabs.filter((tab) => tab.id === "holders").map((tab) => tabLabel(tab.id, 1))).toEqual(["Holders · 1"]);
+  });
+});
+
+/**
+ * DESK CHORE 9 (the order §0.5; addendum 1, H) — THE HOLDERS TAB'S SENTENCES, each a row; and its view over a
+ * synthetic register of 237, the one place the cut's line and its two links are read with a register past a page.
+ */
+describe("the Holders tab's words (desk chore 9)", () => {
+  it.each([
+    [holdersAside(26_513_339n, "cursor", { block: 26_513_339n }), "at block 26,513,339 — the cursor"],
+    [holdersAside(26_112_612n, "chosen", { block: 26_513_339n }), "at block 26,112,612 — chosen · the cursor is at 26,513,339"],
+    [holdersTotals(590n, 5000n, 4410n, "Walkthrough Holdings Ltd", 0), "issued 590 of 5,000 · unissued 4,410 — with Walkthrough Holdings Ltd"],
+    [holdersCut(1, 100, 237), "holders 1–100 of 237"],
+    [noHolderMatches("zzz"), 'no holder matches "zzz"'],
+    [noHolderAtBlock(5000n, 0), "no holder at this block — issued 0 of 5,000"],
+  ])("%s", (made, said) => {
+    expect(made).toBe(said);
+  });
+
+  const key = (n: number) => `0x${n.toString(16).padStart(64, "0")}`;
+  const register = Array.from({ length: 237 }, (_, i) => ({
+    accountKey: key(i + 1),
+    party: { kind: "investor" as const, name: `Holder ${i + 1}` },
+    held: BigInt(1000 - i),
+    since: utc(2026, 9, 29, 10, 15),
+    lastSettled: null,
+    settlements: 1,
+  }));
+  const issued = register.reduce((total, h) => total + h.held, 0n);
+  const view = {
+    tokenised: true as const, assetId: "a", assetName: "Walkthrough Ordinaries", decimals: 0, declared: 500_000n, issuer: "Walkthrough Holdings Ltd",
+    cursor: { block: 26_513_339n },
+    register: { kind: "read" as const, block: 26_513_339n, basis: "cursor" as const, holders: register, issued, unissued: 500_000n - issued },
+  };
+  const state = { q: "", block: null, sort: "held" as const, dir: "desc" as const, page: 2 };
+
+  it("holdersTabView over 237 — the second hundred, the cut said with both its links, every other part of the address kept; a clock not known a dash", () => {
+    const tab = holdersTabView(view, state, "/o/h/assets/a");
+    if (tab.kind !== "register" || tab.table === null || !("rows" in tab.table)) throw new Error("a table");
+    expect(tab.table.rows.map((row) => row.name).slice(0, 2)).toEqual(["Holder 101", "Holder 102"]);
+    expect(tab.table.rows).toHaveLength(100);
+    expect(tab.table.rows[0]).toMatchObject({ held: "900", since: "29 Sep 2026", lastSettled: "—", settlements: "1", shortKey: truncate(key(101)), fullKey: key(101) });
+    expect(tab.cut).toEqual({
+      line: "holders 101–200 of 237",
+      earlier: "/o/h/assets/a?tab=holders&sort=held&dir=desc",
+      later: "/o/h/assets/a?tab=holders&sort=held&dir=desc&page=3",
+    });
+    expect(tab.totals).toBe(`issued ${num(issued)} of 500,000 · unissued ${num(500_000n - issued)} — with Walkthrough Holdings Ltd`);
+  });
+
+  it("holdersTabView — refused above the cursor: the Audit's sentence muted, the controls kept, no table and no file; no cursor amber; not tokenised the one sentence", () => {
+    const above = holdersTabView({ ...view, register: { kind: "refused", reason: "above-cursor", requested: 30_000_000n, cursor: 26_513_339n } }, { ...state, block: 30_000_000n }, "/o/h/assets/a");
+    expect(above).toMatchObject({
+      kind: "register",
+      aside: { text: "block 30,000,000 is above the projection's cursor, block 26,513,339 — the projection cannot answer past what it has read", tone: "muted" },
+      controls: { csvHref: null, block: { value: "30000000" } },
+      table: null,
+      totals: null,
+      cut: null,
+    });
+    expect(holdersTabView({ ...view, cursor: null, register: { kind: "refused", reason: "no-cursor" } }, state, "/o/h/assets/a")).toMatchObject({
+      aside: { text: "the projection's cursor is not recorded yet — there is no block to read the register at", tone: "amber" },
+    });
+    // NOT TOKENISED: the Audit's own sentence (addendum 1, H).
+    expect(holdersTabView({ tokenised: false, assetId: "a" }, state, "/o/h/assets/a")).toEqual({ kind: "sentence", text: "Not tokenised — nothing on chain to audit." });
   });
 });
 

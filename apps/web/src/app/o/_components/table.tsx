@@ -8,10 +8,38 @@ import type { StackedCell } from "./words";
  */
 export type Cell = string | { text: string; href: string } | { pill: PillWord } | { muted: string } | ReactNode;
 
-/** A column: its label (empty for an unlabelled one) and its content's width, a CSS length — the `<col>` adds the cell's own padding. */
+/**
+ * A HEADER THAT SORTS (desk chore 9, the order §0.5): its words, the link that
+ * sorts by it — the same header again reverses, the page's to say — and, on
+ * the sorted one, which way, carried as the `<th>`'s `aria-sort` and drawn as
+ * its arrow.
+ */
+export interface SortingHeader {
+  text: string;
+  href: string;
+  sort?: "ascending" | "descending";
+}
+
+/** A column: its label (empty for an unlabelled one), or a header that sorts; and its content's width, a CSS length — the `<col>` adds the cell's own padding. */
 export interface TableColumn {
-  label: string;
+  label: string | SortingHeader;
   width?: string;
+}
+
+/** A column's words, whatever its header. */
+const labelText = (label: TableColumn["label"]): string => (typeof label === "string" ? label : label.text);
+
+/** A header as the reader sees it: its words, or its link — and the sorted one's arrow beside the link, not in it. */
+function head(label: TableColumn["label"]): ReactNode {
+  if (typeof label === "string") return label;
+  return (
+    <>
+      <a href={label.href} className="underline underline-offset-4">
+        {label.text}
+      </a>
+      {label.sort ? <span aria-hidden="true">{label.sort === "ascending" ? " ↑" : " ↓"}</span> : null}
+    </>
+  );
 }
 
 /** A row: a key, and its cells in the columns' order. */
@@ -83,7 +111,9 @@ export function stackedCell(cell: StackedCell): ReactNode {
  * the page itself never scrolls sideways.
  *
  * AN EMPTY LIST DRAWS NO TABLE: the page keeps its one sentence (*No orders
- * yet.*, *None yet.*). No sorting, no paging, no script.
+ * yet.*, *None yet.*). No sorting of its own, no paging, no script — a header
+ * may be a LINK that sorts (desk chore 9), the page's read doing the sorting
+ * and the `<th>` carrying `aria-sort`; nothing else moves.
  *
  * A TABLE NO COLUMN LABELS IS A LIST OF NAMES, NOT A REGISTER (desk chore 6,
  * the order §0.1; addendum 1, A1): one condition, here — no `<thead>`, and
@@ -92,7 +122,7 @@ export function stackedCell(cell: StackedCell): ReactNode {
  */
 export function Table({ cols, rows }: { cols: readonly TableColumn[]; rows: readonly TableRow[] }): ReactNode {
   if (rows.length === 0) return null;
-  const labelled = cols.some((col) => col.label !== "");
+  const labelled = cols.some((col) => labelText(col.label) !== "");
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
@@ -105,8 +135,13 @@ export function Table({ cols, rows }: { cols: readonly TableColumn[]; rows: read
           <thead>
             <tr>
               {cols.map((col, index) => (
-                <th key={index} scope="col" className="border-b border-neutral-300 py-1.5 pr-4 text-left text-xs font-semibold tracking-wide text-neutral-600">
-                  {col.label}
+                <th
+                  key={index}
+                  scope="col"
+                  aria-sort={typeof col.label === "string" ? undefined : col.label.sort}
+                  className="border-b border-neutral-300 py-1.5 pr-4 text-left text-xs font-semibold tracking-wide text-neutral-600"
+                >
+                  {head(col.label)}
                 </th>
               ))}
             </tr>

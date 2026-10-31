@@ -9,6 +9,7 @@ import {
   AUDIT_REFUSALS,
   type AssetTabId,
   ORDER_PAGE_SIZE,
+  countHolders,
   countOrdersForAsset,
   listAssetOfferings,
   listAssetSeats,
@@ -20,11 +21,14 @@ import {
   ownsOrAdministers,
   readAudit,
   readDeskOperator,
+  readHolders,
   resolveAsset,
   tabsFor,
 } from "@/modules/platform";
 import { AuditTab, type AuditTabView } from "../../../_components/audit-tab";
 import { ClearFlash } from "../../../_components/clear-flash";
+import { type HoldersState, directionOf, pageNumberOf, queryOf, sortOf } from "../../../_components/holders";
+import { HoldersTab } from "../../../_components/holders-tab";
 import { deskAt, entitiesAt, refusalToNull } from "../../../_components/offering-desk";
 import { OfferingsTab } from "../../../_components/offerings-tab";
 import { OverviewTab } from "../../../_components/overview-tab";
@@ -67,6 +71,7 @@ import {
   exceptionHistoryLines,
   exceptionsAside,
   ghostLabel,
+  holdersTabView,
   offeringCells,
   orderCells,
   ordersCutLine,
@@ -91,8 +96,9 @@ const ORDER_COLUMNS = TABLE_WORDS.orders.map((label, index) => ({ label, width: 
  * An asset's page (SPEC-0005 C1c; charter I-1; desk chore 4, §3): its name
  * and card line as its heading — beneath *Legal entities › the entity* for
  * the owner or an admin, with no crumb for a seat holder, whose way in is
- * the menu's YOUR ASSETS — and FIVE TABS BY STANDING (desk chore 8c): Overview for anyone the page admits; Offerings and Orders
- * for the owner, an admin or the issuer seat; Settlements for its three
+ * the menu's YOUR ASSETS — and SIX TABS BY STANDING (desk chore 9): Overview for anyone the page admits; Offerings and Orders
+ * for the owner, an admin or the issuer seat; Holders — the register at a block, sorted, searched, cut a hundred a page,
+ * its CSV one link away — for the owner, an admin, the issuer seat or the auditor seat; Settlements for its three
  * readers — the owner or an admin, the mediator seat, the auditor seat; Audit
  * by its seat — each a ghost saying why where
  * it is not live, and every ghost always in the row: the drawing has no
@@ -187,6 +193,12 @@ const assetSearchParams = z.object({
   msg: z.string().optional(),
   // THE ATTESTATION AN `attested` NAMES (W2): a string, found among this asset's or nothing.
   attestation: z.string().optional(),
+  // THE HOLDERS TAB'S VIEW (desk chore 9, the order §0.5): a search, a sort and its direction, a page — strings, each
+  // parsed by its own function (`holders.ts`): a sort that is no column's name is the default, a page that is not a number 1.
+  q: z.string().optional(),
+  sort: z.string().optional(),
+  dir: z.string().optional(),
+  page: z.string().optional(),
 });
 
 /** `?block=` as a block, or null for anything that is not one. */
@@ -241,6 +253,18 @@ export default async function AssetPage({
   const audit = open === "audit" ? await readAudit(desk, asset.assetId, requestedBlock).catch(refusalToNull) : undefined;
   if (audit === null) notFound();
   const attestations = audit ? await listAttestations(desk, asset.assetId) : [];
+  // THE HOLDERS, read only when the Holders tab is open (desk chore 9) — its three readers are what open it, and
+  // `readHolders` asks the same predicate again from the resolver's seats; a refusal there is the page's one 404.
+  const holders = open === "holders" ? await readHolders(desk, asset.assetId, { block: requestedBlock }).catch(refusalToNull) : undefined;
+  if (holders === null) notFound();
+  const sort = sortOf(query.success ? query.data.sort : undefined);
+  const holdersState: HoldersState = {
+    q: queryOf(query.success ? query.data.q : undefined),
+    block: requestedBlock,
+    sort,
+    dir: directionOf(query.success ? query.data.dir : undefined, sort),
+    page: pageNumberOf(query.success ? query.data.page : undefined),
+  };
 
   // WHAT THE ACT CAME BACK TO, by its key and nothing else: "still owed" quotes
   // no attempt — the decision's lines say what and why, under the attempt's
@@ -346,7 +370,17 @@ export default async function AssetPage({
   // own — every order, never the list's page — read only where the Orders tab is live, never for a ghost.
   const ordersLive = tabs.some((tab) => tab.id === "orders" && tab.live);
   const ordersCount = ordersLive ? await countOrdersForAsset(desk.tenantId, asset.assetId) : null;
-  const countOf = (id: AssetTabId): number | null => (id === "offerings" ? offerings.length : id === "orders" ? ordersCount : null);
+  // THE HOLDERS AT THE CURSOR (desk chore 9, the order §0.4; addendum 1, A): the open tab's own read where it is at the
+  // cursor; one counting read where the tab is live and not open there; none for a ghost, or with no register to count.
+  const holdersLive = tabs.some((tab) => tab.id === "holders" && tab.live);
+  const holdersCount =
+    holders?.tokenised && holders.register.kind === "read" && holders.register.basis === "cursor"
+      ? holders.register.holders.length
+      : holdersLive
+        ? await countHolders(desk, asset.assetId).catch(refusalToNull)
+        : null;
+  const countOf = (id: AssetTabId): number | null =>
+    id === "offerings" ? offerings.length : id === "orders" ? ordersCount : id === "holders" ? holdersCount : null;
 
   // WHO READS THE SETTLEMENTS (desk chore 8c, §0.4): whether the reader holds the operator, and the mediator seat on
   // this asset — the resolver's roles, never a second read of the seats. The Verdict cell is by its reader.
@@ -479,6 +513,10 @@ export default async function AssetPage({
           {/* A LIST CUT SHORT SAYS SO: one that quietly stops reads as "these are the orders", and it is not true. */}
           {ordersCut ? <p className="text-xs text-neutral-500">{ordersCutLine(ORDER_PAGE_SIZE)}</p> : null}
         </Card>
+      ) : open === "holders" && holders ? (
+        // THE HOLDERS TAB (desk chore 9, §0.5): one card, its reading controls, the register as a table — finished on the
+        // server (rule 19); the view's order and cut made here from the read, as the file's are (addendum 1, A).
+        <HoldersTab view={holdersTabView(holders, holdersState, here)} />
       ) : open === "settlements" ? (
         // THE SETTLEMENTS TAB (desk chore 8a, §3.1; desk chore 8c, §3.1): one card, a table — each case one step away, on a
         // page of its own; the refusal's answers that land here (not refusable, a form naming none, the page-wide two) its banner.

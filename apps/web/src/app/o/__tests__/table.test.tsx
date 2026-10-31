@@ -63,6 +63,32 @@ describe("the table", () => {
     expect(html).not.toContain("font-mono");
   });
 
+  // DESK CHORE 9 (the order §0.5): A HEADER THAT SORTS — a link; the sorted one carrying `aria-sort` and its arrow
+  // beside the link; a plain label as it was. Nothing else about the table moves.
+  it("draws a header that sorts as a link — the sorted one aria-sort with its arrow beside the link; a plain label as before (desk chore 9)", () => {
+    const html = renderToStaticMarkup(
+      <Table
+        cols={[
+          { label: { text: "Holder", href: "/x?sort=holder&dir=asc" }, width: "120px" },
+          { label: { text: "Held", href: "/x?sort=held&dir=asc", sort: "descending" } },
+          { label: { text: "Since", href: "/x?sort=since&dir=desc", sort: "ascending" } },
+          { label: "Note" },
+        ]}
+        rows={[{ key: "a", cells: ["Tom R.", "590", "29 Sep 2026", ""] }]}
+      />,
+    );
+    const heads = [...html.matchAll(/<th\b([^>]*)>([\s\S]*?)<\/th>/g)].map(([, attrs, inner]) => [attrs, inner]);
+    expect(heads.map(([attrs]) => attrs?.match(/aria-sort="([^"]+)"/)?.[1] ?? null)).toEqual([null, "descending", "ascending", null]);
+    expect(heads.map(([, inner]) => inner)).toEqual([
+      '<a href="/x?sort=holder&amp;dir=asc" class="underline underline-offset-4">Holder</a>',
+      '<a href="/x?sort=held&amp;dir=asc" class="underline underline-offset-4">Held</a><span aria-hidden="true"> ↓</span>',
+      '<a href="/x?sort=since&amp;dir=desc" class="underline underline-offset-4">Since</a><span aria-hidden="true"> ↑</span>',
+      "Note",
+    ]);
+    // A HEADER THAT SORTS IS A LABEL: the table is a register, its head drawn.
+    expect(html).toContain("<thead>");
+  });
+
   it("draws nothing for no rows — the page keeps its one sentence", () => {
     expect(draw([])).toBe("");
   });
