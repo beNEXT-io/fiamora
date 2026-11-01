@@ -1844,10 +1844,11 @@ function gateOf(facts: {
   // I-6 BEFORE "decided": a party is refused as a party, and never runs another person's heal.
   if (facts.investorUserId === facts.actorUserId) return "party";
   if (facts.decided) return "decided";
-  // BEFORE W1: no referral and no verdict to sign — the operator's recovery (chain chore 4 keeps it; R-16).
-  if (facts.referral === null) return "before-w1";
-  // NOT PENDING BEFORE THE VERDICT CLAUSES (chain chore 4): a settled case says the true thing first.
+  // NOT PENDING FIRST (chain chore 4; addendum 2, B): a settled case says the true thing — before W1 or after it —
+  // and only a PENDING case from before W1 reaches its sentence.
   if (facts.settlement.domainState !== "pending") return "not-pending";
+  // BEFORE W1: no referral — not a person's; the engine's or the operator's recovery (R-16, R-50).
+  if (facts.referral === null) return "before-w1";
   // A REFERRED case's verdict is a person's answer already; a CLEARED case carries its birth verdict by construction.
   if (facts.referral === "referred" && facts.settlement.verdictId !== null) return "carries-verdict";
   // A CLEARED CASE IS A PERSON'S TO TAKE (ruling 9.4) — unless the engine's own affirmation is in flight.
@@ -7993,9 +7994,10 @@ export const DECIDE_REFUSALS = {
   external: "raised by others — the operator's to refuse",
   party: "you are a party to this settlement",
   decided: "decided already",
-  // A CASE FROM BEFORE W1 IS THE OPERATOR'S RECOVERY (chain chore 4; addendum 1, E): it has no referral and the
-  // engine never affirms a settlement without a verdict — `platform-affirm.mts` is its path, so the sentence says so.
-  "before-w1": "before W1 — no verdict was ever recorded; the operator's recovery is its path",
+  // A CASE FROM BEFORE W1 IS NOT A PERSON'S (chain chore 4; addendum 2, B — R-50): it has no referral. One born
+  // with its order's verdict (between chain chore 1 and W1) the engine affirms; one born with none is the
+  // operator's recovery, `platform-affirm.mts`. One key, one sentence true of both.
+  "before-w1": "before W1 — not a person's: the engine's where it carries a verdict, the operator's recovery where it carries none",
   "not-pending": "no longer pending — nothing is left to decide",
   "carries-verdict": "it carries a verdict already — the key has its answer",
   // A CLEARED CASE IS A PERSON'S TO TAKE (chain chore 4, ruling 9.4) — `cleared` retired — unless the engine's own

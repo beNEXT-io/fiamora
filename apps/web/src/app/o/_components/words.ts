@@ -2391,10 +2391,14 @@ export interface ChainAnswerView {
   tail: string | null;
 }
 
-/** One row of a record card (`RecordList`): its key, its lines — and, for the chain's answer, the answer with its link. */
+/**
+ * One row of a record card (`RecordList`): its key, its lines — a line in its tone where it needs this reader (the
+ * decision line on a cleared case a person holds, chain chore 4's addendum 2, D) — and, for the chain's answer, the
+ * answer with its link.
+ */
 export interface CaseRow {
   key: string;
-  lines: readonly string[];
+  lines: readonly (string | ToneLine)[];
   answer?: ChainAnswerView;
 }
 
@@ -2635,8 +2639,20 @@ export function legCells(leg: CaseLeg): LegView {
   };
 }
 
+/**
+ * WHO HOLDS A CASE NOBODY HAS DECIDED, from its newest hold (chain chore 4; addendum 2, D) — the queue's own
+ * `holder` shape, so the decision line and the Verdict cell say a hold in the same words. A hold the decision
+ * ended, or one renewed by a later, is no holder here: the decision, or the newer hold, is.
+ */
+function holdHolderOf(file: CaseFile): CaseHolder {
+  const [newest] = file.holds;
+  if (newest?.status === "in force") return { kind: "held", by: newest.by, until: newest.until, reasonCode: newest.reasonCode };
+  if (newest?.status === "expired") return { kind: "hold-expired", by: newest.by, expiredAt: newest.until };
+  return { kind: "not-held" };
+}
+
 /** The decision's lines, as the case file said them, the first without its label: a person's, a referred case's none yet, the engine's or the operator's. */
-function decisionValueLines(file: CaseFile): string[] {
+function decisionValueLines(file: CaseFile): (string | ToneLine)[] {
   if (file.personDecision) {
     const [first = "", ...rest] = decisionLines(file.personDecision, file.completion);
     return [first === PARTY_WORDS.decision ? afterLabel(first, "decision: ") : afterLabel(first, "decision recorded: "), ...rest];
@@ -2647,6 +2663,16 @@ function decisionValueLines(file: CaseFile): string[] {
   // UNDER THE ORDER-TIME VERDICT IT WAITS FOR THE MEDIATOR (R-11): "affirmed" only once the mediator's leg reads so.
   const mediatorAffirmed = file.legs.length > 0 && file.legs.every((leg) => leg.mediatorStatus === "affirmed");
   if (file.kind === "issuance" && decided.action === "INVEST" && decided.allowed && !mediatorAffirmed) {
+    // A CLEARED CASE A PERSON HOLDS (chain chore 4; addendum 2, D — R-52): the line follows the hand. The engine
+    // yields to it, so "level 1 affirms" would be false; A1's tone — amber for the reader whose act it is, plain for
+    // anyone else, a party among them. No hand: as before. A person's decision: the branch above, as it stands.
+    const holder = file.referral.kind === "cleared" && file.state === "pending" ? holdHolderOf(file) : null;
+    if (holder?.kind === "held" || holder?.kind === "hold-expired") {
+      const yours = file.act?.kind === "open";
+      const hand = holder.kind === "held" ? `held by ${holder.by} until ${hhmm(holder.until)} UTC` : `hold expired ${hhmm(holder.expiredAt)} UTC — ${holder.by}`;
+      const whose = yours ? VERDICT_WORDS.awaitingYours : VERDICT_WORDS.awaitingMediator;
+      return [{ text: `pending — ${hand} — the engine stands down · ${whose}`, tone: yours ? "amber" : "plain" }];
+    }
     return ["pending — level 1 affirms against the order-time verdict once both parties have affirmed"];
   }
   const whose = file.kind === "issuance" && decided.allowed ? "the platform affirmed against it (level 1)" : `the operator's ${decided.allowed ? "verdict" : "refusal"}`;

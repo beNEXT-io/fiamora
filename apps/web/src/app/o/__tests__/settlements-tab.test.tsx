@@ -411,7 +411,7 @@ describe("/o/[slug]/assets/[assetId] — the Settlements tab: one card, a table 
     // THE CONTROL: the mediator who is no party reads ruling 8's line — so its absence for the party is an absence of something that renders.
     const seen: CaseVerdict = { id: run.id, action: run.action, allowed: run.allowed, reasons: ["SUBJECT_NOT_VERIFIED"], rulesetVersion: run.rulesetVersion, recordedAt: run.recordedAt };
     const mediator = caseCardRows({ ...dead, party: false, settlementVerdict: seen }).find((row) => row.key === "settlement-time verdict")?.lines ?? [];
-    expect(mediator.some((line) => line.endsWith("by an attempt that did not complete — this run binds any decision (R-21)"))).toBe(true);
+    expect(mediator.some((line) => typeof line === "string" && line.endsWith("by an attempt that did not complete — this run binds any decision (R-21)"))).toBe(true);
   });
 });
 

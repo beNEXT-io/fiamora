@@ -315,7 +315,7 @@ describe.runIf(UNDER_GATE)("desk chore 8a — the case, a page of its own: the g
 
     // THE OPERATOR'S CASES: no act, and the gate's own sentence as the card's last row.
     for (const [key, sentence] of [
-      ["sBeforeW1", "before W1 — no verdict was ever recorded; the operator's recovery is its path"],
+      ["sBeforeW1", "before W1 — not a person's: the engine's where it carries a verdict, the operator's recovery where it carries none"],
       ["sExternal", "raised by others — the operator's to refuse"],
     ] as const) {
       const html = await open("priya", H, B, DS[key].id);

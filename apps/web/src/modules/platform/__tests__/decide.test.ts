@@ -189,8 +189,8 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
     it("the operator's cases: before W1, raised by others — each its own sentence (a cleared case is a person's to take since chain chore 4: below)", async () => {
       await ready();
       for (const [key, sentence] of [
-        // CHAIN CHORE 4 (addendum 1, E): the gate stays, and its sentence names the right owner.
-        ["sBeforeW1", "before W1 — no verdict was ever recorded; the operator's recovery is its path"],
+        // CHAIN CHORE 4 (addendum 2, B — R-50): the gate stays, and its one sentence is true of both kinds.
+        ["sBeforeW1", "before W1 — not a person's: the engine's where it carries a verdict, the operator's recovery where it carries none"],
         ["sExternal", "raised by others — the operator's to refuse"],
       ] as const) {
         const before = await footprint(S[key].id);
@@ -202,6 +202,29 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
         }
         expect(await footprint(S[key].id), key).toEqual(before);
       }
+    });
+
+    it("the gate's two rows from before W1 (addendum 2, B — R-50): a SETTLED case says not-pending, ahead of before-w1; a PENDING one, before-w1", async () => {
+      // THE PAIR THAT DIVERGES (rule 20): the same settlement, pending and then settled, each answered by its own key —
+      // with before-w1 ahead of not-pending, the settled one would print the before-W1 sentence, false twice over.
+      await ready();
+      const s = S.sBeforeW1;
+      const before = await footprint(s.id);
+      const REASON = { hold: "HOLD_ESCALATED", affirm: "DECISION_REVIEWED_NO_CONCERN", refuse: "DECISION_SANCTIONS_CONCERN" } as const;
+      await expect(act("priya", s.id, { act: "hold", reasonCode: REASON.hold }), "pending").rejects.toMatchObject({ name: "DecideRefusal", key: "before-w1" });
+      try {
+        await owner.query(`update chain_settlements set domain_state = 'settled', settled_at = now() where id = $1`, [s.id]);
+        for (const which of ["hold", "affirm", "refuse"] as const) {
+          await expect(act("priya", s.id, { act: which, reasonCode: REASON[which] }), `settled · ${which}`).rejects.toMatchObject({
+            name: "DecideRefusal",
+            key: "not-pending",
+            message: "no longer pending — nothing is left to decide",
+          });
+        }
+      } finally {
+        await owner.query(`update chain_settlements set domain_state = 'pending', settled_at = null where id = $1`, [s.id]);
+      }
+      expect(await footprint(s.id), "nothing written").toEqual(before);
     });
 
     it("a decided case: decided already — and another asset's settlement is no case of this asset's", async () => {
@@ -843,8 +866,8 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
   /**
    * SPEC-0005 CHAIN CHORE 4 — A MEDIATOR MAY TAKE A CLEARED CASE (ruling 9.4),
    * AND EVERY ACT LAYS ITS HAND (9.2) WITH ITS ROW, under the settlement's lock
-   * (9.5). The gate's table after `decided`: `before-w1` (above), `not-pending`,
-   * `carries-verdict` for a REFERRED case only, `engine-mediating` for a cleared
+   * (9.5). The gate's table after `decided`: `not-pending`, then `before-w1`
+   * (above; addendum 2, B), `carries-verdict` for a REFERRED case only, `engine-mediating` for a cleared
    * one whose engine job is live — `queued`, or `done`; a `failed` one admits
    * (addendum 1, I) — then admitted. Each staged state is put back however the
    * act answers.

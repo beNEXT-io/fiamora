@@ -69,7 +69,7 @@ import { UNDER_GATE } from "@/test/gate";
 import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { code, SRC } from "@/test/source-scan";
 import { cardOf, recordOf, tableOf } from "@/test/markup";
-import { mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
+import { liveSeat, mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
 import { REASON_WORDS, TABLE_WORDS, clock, hhmm } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
@@ -121,8 +121,8 @@ const REFUSALS = {
   "no-seat": "no mediator seat on this asset",
   party: "you are a party to this settlement",
   decided: "decided already",
-  // CHAIN CHORE 4 (addendum 1, E): the gate stays, its sentence names the operator; `cleared` retired, `engine-mediating` new.
-  "before-w1": "before W1 — no verdict was ever recorded; the operator's recovery is its path",
+  // CHAIN CHORE 4 (addendum 2, B — R-50): the gate stays, its one sentence true of both kinds; `cleared` retired, `engine-mediating` new.
+  "before-w1": "before W1 — not a person's: the engine's where it carries a verdict, the operator's recovery where it carries none",
   "engine-mediating": "the engine's affirmation is in flight — too late to take it",
   external: "raised by others — the operator's to refuse",
   unknown: "no such settlement on this asset",
@@ -362,6 +362,55 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     for (const html of [referred, affirmed, refused]) {
       for (const word of theirs) expect(words(html), word).not.toContain(word);
     }
+  });
+
+  it("chain chore 4 (addendum 2, D — R-52): the decision line on a cleared case follows the hand — held, then lapsed, in amber for the mediator whose act it is and plain for the party; no hand, as before", async () => {
+    await ready();
+    const s = S.sCleared;
+    const LEVEL_1 = "pending — level 1 affirms against the order-time verdict once both parties have affirmed";
+    const decisionCard = async (person: Person) => cardOf(await casePage(person, s.id), "The decision");
+    const decisionLine = (card: string) => recordOf(card).find(([key]) => key === "decision")?.[1];
+    // THE CONTROL — no hand: the engine's line, and nothing amber on the card.
+    expect(decisionLine(await decisionCard("priya")), "no hand").toEqual([LEVEL_1]);
+
+    const seat = await liveSeat(owner, W, "b", "priya", "mediator");
+    const minute = 60_000;
+    const now = Math.floor(Date.now() / minute) * minute;
+    const plant = async (from: number, until: number) =>
+      (
+        await owner.query<{ id: string }>(
+          `insert into holds (tenant_id, settlement_id, seat_id, user_id, reason_code, note, expires_at, created_at)
+           values ($1, $2, $3, $4, 'HOLD_ESCALATED', null, $5, $6) returning id`,
+          [W.tenants.halford.id, s.id, seat, W.people.priya.id, new Date(until), new Date(from)],
+        )
+      ).rows[0]!.id;
+    const by = nameOf("priya");
+    const planted: string[] = [];
+    try {
+      // HELD: in force two hours from now.
+      const until = new Date(now + 120 * minute);
+      planted.push(await plant(now - 10 * minute, until.getTime()));
+      const held = `pending — held by ${by} until ${hhmm(until)} UTC — the engine stands down`;
+      const mediator = await decisionCard("priya");
+      expect(decisionLine(mediator), "held · the mediator").toEqual([`${held} · awaiting your decision`]);
+      expect(mediator, "amber for the mediator whose act it is").toContain(`<span class="text-amber-800">${held} · awaiting your decision</span>`);
+      const party = await decisionCard("tom");
+      // THE PARTY'S WORDS, PLAIN (A1(b)): a mediator's decision it awaits — never theirs, never amber.
+      expect(decisionLine(party), "held · the party").toEqual([`${held} · awaiting a mediator's decision`]);
+      expect(party, "plain for the party").not.toContain("text-amber-800");
+      expect(words(party).join("\n"), "the engine's line is gone").not.toContain(LEVEL_1);
+
+      // LAPSED: the newest hold expired an hour ago — still a hand, and still the engine stands down.
+      await owner.query(`delete from holds where id = $1`, [planted.pop()!]);
+      const expired = new Date(now - 60 * minute);
+      planted.push(await plant(now - 180 * minute, expired.getTime()));
+      expect(decisionLine(await decisionCard("priya")), "lapsed · the mediator").toEqual([
+        `pending — hold expired ${hhmm(expired)} UTC — ${by} — the engine stands down · awaiting your decision`,
+      ]);
+    } finally {
+      for (const id of planted) await owner.query(`delete from holds where id = $1`, [id]);
+    }
+    expect(decisionLine(await decisionCard("priya")), "the hold removed: the engine's line again").toEqual([LEVEL_1]);
   });
 
   it("what a decision still owes, in words: its mediate job found by its reference — the live row the job, a failed one its history — and a refusal's money, posted or owed (addendum 2)", async () => {
