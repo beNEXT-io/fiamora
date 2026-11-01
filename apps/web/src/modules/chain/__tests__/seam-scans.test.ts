@@ -188,7 +188,14 @@ describe("SPEC-0004 C28: the seam holds no policy", () => {
         //
         // `outcome` is deliberately NOT here: the taxonomy's own discriminant is
         // `outcome`, so banning it would ban the seam's own vocabulary.
-        ["decision", /\bdecision\b/i],
+        //
+        // AND THE QUOTED WORD IS NOT A READ (chain chore 4): a person's hand is
+        // of kind `"decision"` — the vocabulary of `chain_mediation_hands`'
+        // CHECK, a table this module owns, which the seam writes and never
+        // judges. Only the BARE word is a decision's content reached in code
+        // (`verdict.decision`, `{ decision }`), so a word between quotes passes
+        // and every unquoted one is still caught.
+        ["decision", /(?<!["'`])\bdecision\b(?!["'`])/i],
         ["grounds", /\bgrounds\b/i],
         ["allowed/denied", /\b(allowed|denied|permitted)\b/i],
       ] as const) {

@@ -69,7 +69,7 @@ import { UNDER_GATE } from "@/test/gate";
 import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { code, SRC } from "@/test/source-scan";
 import { cardOf, recordOf, tableOf } from "@/test/markup";
-import { mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
+import { liveSeat, mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
 import { REASON_WORDS, TABLE_WORDS, clock, hhmm } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
@@ -121,8 +121,9 @@ const REFUSALS = {
   "no-seat": "no mediator seat on this asset",
   party: "you are a party to this settlement",
   decided: "decided already",
-  cleared: "cleared — the engine's to affirm",
-  "before-w1": "before W1 — the engine's",
+  // CHAIN CHORE 4 (addendum 2, B — R-50): the gate stays, its one sentence true of both kinds; `cleared` retired, `engine-mediating` new.
+  "before-w1": "before W1 — not a person's: the engine's where it carries a verdict, the operator's recovery where it carries none",
+  "engine-mediating": "the engine's affirmation is in flight — too late to take it",
   external: "raised by others — the operator's to refuse",
   unknown: "no such settlement on this asset",
   ratchet: "the settlement-time verdict refused — affirm is closed; refuse or hold",
@@ -309,14 +310,27 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
       `the money's return: posted — order.refused:${D.orders.oRefused.id}`,
     ]);
 
-    // THE ENGINE'S CASES AND THE OPERATOR'S: no act, and the gate's own sentence as the decision card's last row.
-    for (const [key, referral, sentence] of [
+    // CHAIN CHORE 4 (ruling 9.4; the order §0.8): A CLEARED CASE IS A PERSON'S TO TAKE — the three acts, and in the
+    // decision card's last row, where the retired refusal stood, the sentence that says whose it is and until when.
+    for (const [key, referral] of [
       [
         "sCleared",
         `cleared: ${D.offerings.notRequired.name} does not require a mediator — "${NO_REVIEW}" — pinned at publication by ${martin} (issuer), ${clock(D.offerings.notRequired.publishedAt)}`,
-        REFUSALS.cleared,
       ],
-      ["sClearedPreW1", `cleared: ${W.offerings.b.name} does not require a mediator (before W1)`, REFUSALS.cleared],
+      ["sClearedPreW1", `cleared: ${W.offerings.b.name} does not require a mediator (before W1)`],
+    ] as const) {
+      const html = await casePage("priya", S[key].id);
+      expect(lineOf(html, "The case", "referral"), key).toEqual([referral]);
+      expect(rowsOf(html, "The decision").at(-1), key).toEqual([
+        "act",
+        ["cleared by the engine — yours to take; the engine affirms it when both parties have affirmed, unless you act first"],
+      ]);
+      expect(actLinks(html), `${key}: the three acts`).toEqual(["Affirm", "Refuse", "Hold"]);
+      // THE RETIRED REFUSAL IS GONE — a negative sweep (rule 19): only absence proves absence.
+      expect(words(html).join("\n"), key).not.toContain("the engine's to affirm");
+    }
+    // THE OPERATOR'S CASES: no act, and the gate's own sentence as the decision card's last row.
+    for (const [key, referral, sentence] of [
       ["sBeforeW1", "none — the order was accepted before W1", REFUSALS["before-w1"]],
       ["sExternal", "none — raised by others", REFUSALS.external],
     ] as const) {
@@ -348,6 +362,55 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     for (const html of [referred, affirmed, refused]) {
       for (const word of theirs) expect(words(html), word).not.toContain(word);
     }
+  });
+
+  it("chain chore 4 (addendum 2, D — R-52): the decision line on a cleared case follows the hand — held, then lapsed, in amber for the mediator whose act it is and plain for the party; no hand, as before", async () => {
+    await ready();
+    const s = S.sCleared;
+    const LEVEL_1 = "pending — level 1 affirms against the order-time verdict once both parties have affirmed";
+    const decisionCard = async (person: Person) => cardOf(await casePage(person, s.id), "The decision");
+    const decisionLine = (card: string) => recordOf(card).find(([key]) => key === "decision")?.[1];
+    // THE CONTROL — no hand: the engine's line, and nothing amber on the card.
+    expect(decisionLine(await decisionCard("priya")), "no hand").toEqual([LEVEL_1]);
+
+    const seat = await liveSeat(owner, W, "b", "priya", "mediator");
+    const minute = 60_000;
+    const now = Math.floor(Date.now() / minute) * minute;
+    const plant = async (from: number, until: number) =>
+      (
+        await owner.query<{ id: string }>(
+          `insert into holds (tenant_id, settlement_id, seat_id, user_id, reason_code, note, expires_at, created_at)
+           values ($1, $2, $3, $4, 'HOLD_ESCALATED', null, $5, $6) returning id`,
+          [W.tenants.halford.id, s.id, seat, W.people.priya.id, new Date(until), new Date(from)],
+        )
+      ).rows[0]!.id;
+    const by = nameOf("priya");
+    const planted: string[] = [];
+    try {
+      // HELD: in force two hours from now.
+      const until = new Date(now + 120 * minute);
+      planted.push(await plant(now - 10 * minute, until.getTime()));
+      const held = `pending — held by ${by} until ${hhmm(until)} UTC — the engine stands down`;
+      const mediator = await decisionCard("priya");
+      expect(decisionLine(mediator), "held · the mediator").toEqual([`${held} · awaiting your decision`]);
+      expect(mediator, "amber for the mediator whose act it is").toContain(`<span class="text-amber-800">${held} · awaiting your decision</span>`);
+      const party = await decisionCard("tom");
+      // THE PARTY'S WORDS, PLAIN (A1(b)): a mediator's decision it awaits — never theirs, never amber.
+      expect(decisionLine(party), "held · the party").toEqual([`${held} · awaiting a mediator's decision`]);
+      expect(party, "plain for the party").not.toContain("text-amber-800");
+      expect(words(party).join("\n"), "the engine's line is gone").not.toContain(LEVEL_1);
+
+      // LAPSED: the newest hold expired an hour ago — still a hand, and still the engine stands down.
+      await owner.query(`delete from holds where id = $1`, [planted.pop()!]);
+      const expired = new Date(now - 60 * minute);
+      planted.push(await plant(now - 180 * minute, expired.getTime()));
+      expect(decisionLine(await decisionCard("priya")), "lapsed · the mediator").toEqual([
+        `pending — hold expired ${hhmm(expired)} UTC — ${by} — the engine stands down · awaiting your decision`,
+      ]);
+    } finally {
+      for (const id of planted) await owner.query(`delete from holds where id = $1`, [id]);
+    }
+    expect(decisionLine(await decisionCard("priya")), "the hold removed: the engine's line again").toEqual([LEVEL_1]);
   });
 
   it("what a decision still owes, in words: its mediate job found by its reference — the live row the job, a failed one its history — and a refusal's money, posted or owed (addendum 2)", async () => {
@@ -398,7 +461,7 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
 
   it("every refusal is the sentence of the page it lands on — `?msg=` parsed, never indexed: the case page's gates there; the two whose case page is gone for their reader on the Settlements tab (desk chores 8a, 8c)", async () => {
     await ready();
-    for (const key of ["party", "decided", "cleared", "before-w1", "external", "ratchet"] as const) {
+    for (const key of ["party", "decided", "engine-mediating", "before-w1", "external", "ratchet"] as const) {
       expect(status(await casePage("priya", S.sReferred.id, { msg: key })), key).toEqual([REFUSALS[key]]);
     }
     // THE ISSUER, WHO HOLDS NO MEDIATOR SEAT, READS HIS REFUSAL ON THE PAGE HIS SEATS OPEN (W1) — the case page is a 404 to him.

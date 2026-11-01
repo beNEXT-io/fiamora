@@ -271,6 +271,13 @@ if (CC3_RUN && !CHAIN_RUN) throw new Error("SHOTS_SET=chain-chore-3 is the chain
  */
 const DC9_RUN = process.env.SHOTS_SET === "desk-chore-9";
 if (DC9_RUN && !CHAIN_RUN) throw new Error("SHOTS_SET=desk-chore-9 is the chain run's: set SHOTS_CHAIN=1, on a database with the fixture's chain layer");
+/**
+ * CHAIN CHORE 4 — A SET OF ITS OWN (the order §0.11; addendum 1, C): `SHOTS_SET=chain-chore-4` on the chain run takes
+ * the cleared case's five pictures — the fixture's `cleared` and `cleared-engine` on B — into `docs/gates/chain-chore-4/`,
+ * with the hold laid through the real act, its hand asked of the database, and both removed by id in the run's `finally`.
+ */
+const CC4_RUN = process.env.SHOTS_SET === "chain-chore-4";
+if (CC4_RUN && !CHAIN_RUN) throw new Error("SHOTS_SET=chain-chore-4 is the chain run's: set SHOTS_CHAIN=1, on a database with the fixture's chain layer");
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
   : path.resolve(
@@ -280,7 +287,7 @@ const OUT = process.env.SHOTS_OUT
       "..",
       "docs",
       "gates",
-      ...(CC3_RUN ? ["chain-chore-3"] : DC9_RUN ? ["desk-chore-9"] : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
+      ...(CC3_RUN ? ["chain-chore-3"] : DC9_RUN ? ["desk-chore-9"] : CC4_RUN ? ["chain-chore-4"] : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
     );
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
@@ -3321,6 +3328,200 @@ const DC9_PEOPLE = [
   },
 ];
 
+/**
+ * CHAIN CHORE 4 — THE CLEARED CASE'S FIVE (the order §0.11; addendum 1, C): Priya's case page of the fixture's
+ * `cleared` — its three acts and the sentence that says whose it is, B's tab row measured (cc4-01); the same case
+ * held by her through the hold page's own form, the page saying so (cc4-02) — its one hand asked of the database,
+ * its kind and its `until`, the hold's own instant; her Desk's *Awaiting you* with the held cleared case in it
+ * (cc4-03); `cleared-engine`'s case page, the engine's affirmation in flight — no act, the refusal's sentence
+ * (cc4-04); and Martin's refuse page of the settlement raised by others planted on B, read and never posted, as
+ * desk chore 9 left it — and B's tab row measured beside it, *Offerings · 3*, *Orders · 8* (cc4-05). The hold and
+ * its hand are removed by their ids in the run's `finally`, the counts on the case as before. The fixture's ids are
+ * read from `deskFixture()`, never typed (rule 15).
+ */
+const FIXTURE_CC4 = deskFixture();
+const CC4_CASE = Object.fromEntries(FIXTURE_CC4.chain.w1.cases.filter((c) => c.cleared).map((c) => [c.key, c.id]));
+const CC4_B = `/o/halford-demo/assets/${FIXTURE_CC4.assets.B.id}`;
+const cc4Case = (key) => () => `${CC4_B}/cases/${CC4_CASE[key]}`;
+const CLEARED_YOURS = "cleared by the engine — yours to take; the engine affirms it when both parties have affirmed, unless you act first";
+const ENGINE_MEDIATING = "the engine's affirmation is in flight — too late to take it";
+/** The hold cc4-02 lays and its hand — their ids once laid — and the counts on the case before the act. */
+const CC4_LAID = { holds: [], hands: [], before: null };
+
+/** The holds and the hands on the cleared case. */
+async function countsOnCleared(client) {
+  const { rows } = await client.query(
+    `select (select count(*) from holds where settlement_id = $1)::int as holds,
+            (select count(*) from chain_mediation_hands where settlement_id = $1)::int as hands`,
+    [CC4_CASE.cleared],
+  );
+  return rows[0];
+}
+
+/** A hold an interrupted run laid on the cleared case, and its hand: deleted at the start — the fixture lays none there. */
+async function leftoverOnCleared() {
+  return withDatabase(async (client) => {
+    const hands = (await client.query(`delete from chain_mediation_hands where settlement_id = $1`, [CC4_CASE.cleared])).rowCount ?? 0;
+    const holds = (await client.query(`delete from holds where settlement_id = $1`, [CC4_CASE.cleared])).rowCount ?? 0;
+    return hands + holds;
+  });
+}
+
+/** Before the act: the counts on the case, said — none of either. */
+async function beforeTheHold() {
+  CC4_LAID.before = await withDatabase(countsOnCleared);
+  assert(CC4_LAID.before.holds === 0 && CC4_LAID.before.hands === 0, `the cleared case carries ${JSON.stringify(CC4_LAID.before)} before the hold — the fixture lays none`);
+  log(`the cleared case before the hold: ${JSON.stringify(CC4_LAID.before)}`);
+}
+
+/** After the act (cc4-02): ONE hand, a hold, by Priya, its `until` the hold's own expiry — asked of the database. */
+async function theHandLaid(_page, where) {
+  await withDatabase(async (client) => {
+    const { rows: hands } = await client.query(
+      `select h.id, h.kind, h.until, h.verdict_id, u.email from chain_mediation_hands h join users u on u.id = h.user_id where h.settlement_id = $1`,
+      [CC4_CASE.cleared],
+    );
+    const { rows: holds } = await client.query(`select id, expires_at from holds where settlement_id = $1`, [CC4_CASE.cleared]);
+    CC4_LAID.hands.push(...hands.map((row) => row.id));
+    CC4_LAID.holds.push(...holds.map((row) => row.id));
+    assert(hands.length === 1 && holds.length === 1, `${where}: the act left ${hands.length} hand(s) and ${holds.length} hold(s) on the cleared case, expected one of each`);
+    const [hand] = hands;
+    const [hold] = holds;
+    assert(hand.kind === "hold" && hand.verdict_id === null, `${where}: the hand is ${hand.kind} naming verdict ${hand.verdict_id}, expected a hold naming none`);
+    assert(hand.email === "priya@halford.demo", `${where}: the hand is ${hand.email}'s, expected Priya's`);
+    assert(hand.until.getTime() === hold.expires_at.getTime(), `${where}: the hand's until ${hand.until.toISOString()} is not the hold's expiry ${hold.expires_at.toISOString()}`);
+    log(`✓ the act laid one hand on the cleared case — a hold until ${hand.until.toISOString()}, the hold's own instant, Priya's`);
+  });
+}
+
+/** In the run's `finally`: the hold and its hand, by their ids; the counts on the case as before the act. */
+async function unlayClearedHold() {
+  if (CC4_LAID.before === null) return;
+  const before = CC4_LAID.before;
+  CC4_LAID.before = null;
+  await withDatabase(async (client) => {
+    const hands = CC4_LAID.hands.length ? (await client.query(`delete from chain_mediation_hands where id = any($1::uuid[])`, [CC4_LAID.hands])).rowCount : 0;
+    const holds = CC4_LAID.holds.length ? (await client.query(`delete from holds where id = any($1::uuid[])`, [CC4_LAID.holds])).rowCount : 0;
+    const after = await countsOnCleared(client);
+    assert(after.holds === before.holds && after.hands === before.hands, `the cleared case after the removal holds ${JSON.stringify(after)}, before the act ${JSON.stringify(before)}`);
+    log(`✓ the hold (${holds}) and its hand (${hands}) removed by their ids — the cleared case ${JSON.stringify(after)}, as before the act`);
+  });
+}
+
+/** B's tab row as Martin reads it, in a page of its own beside the picture: *Offerings · 3*, *Orders · 8*, measured. */
+async function martinsTabsOnB(page, where) {
+  const own = await page.context().newPage();
+  try {
+    await own.goto(`${ORIGIN}${CC4_B}`, { waitUntil: "networkidle" });
+    const said = words(await own.locator('nav[aria-label="Tabs"]').innerText());
+    for (const label of ["Offerings · 3", "Orders · 8"]) assert(said.includes(label), `${where}: B's tab row reads ${JSON.stringify(said)}, without ${label}`);
+    await tabRow("Martin")(own, `${where} (B's overview)`);
+  } finally {
+    await own.close();
+  }
+}
+
+const CC4_PEOPLE = [
+  {
+    who: "priya",
+    email: "priya@halford.demo",
+    // SHE SITS AT TWO OPERATORS, so she lands on the chooser; her profile block names ABC Fintech, so its words are not swept.
+    landing: { path: "/o", never: ASSET_NAMES },
+    shots: [
+      {
+        name: "cc4-01-priya-asset-b-case-cleared-yours-to-take",
+        path: cc4Case("cleared"),
+        status: 200,
+        contains: [
+          "Case · issuance → Tom R.",
+          // SERIES 3 WITH ITS REASON, as publication requires one — never "(before W1)".
+          `cleared: ${FIXTURE_CC4.chain.w1.clearedOffering.name} does not require a mediator — "${FIXTURE_CC4.chain.w1.clearedOffering.reason}"`,
+          CLEARED_YOURS,
+        ],
+        get anchorsInclude() {
+          return [
+            [`${cc4Case("cleared")()}/affirm`, "Affirm"],
+            [`${cc4Case("cleared")()}/refuse`, "Refuse"],
+            [`${cc4Case("cleared")()}/hold`, "Hold"],
+          ];
+        },
+        // THE RETIRED REFUSAL, NOWHERE IN THE SOURCE (rule 19): only absence proves absence.
+        never: [...ABC_ASSETS, "the engine's to affirm"],
+        inspect: async (page, where) => {
+          const own = await page.context().newPage();
+          try {
+            await own.goto(`${ORIGIN}${CC4_B}`, { waitUntil: "networkidle" });
+            await tabRow("Priya")(own, `${where} (B's overview)`);
+          } finally {
+            await own.close();
+          }
+        },
+      },
+      {
+        name: "cc4-02-priya-asset-b-case-cleared-held-through-the-act",
+        path: () => `${cc4Case("cleared")()}/hold`,
+        status: 200,
+        before: beforeTheHold,
+        act: { button: "Hold", reason: "HOLD_AWAITING_DOCUMENTS", note: "taken from the engine for its picture", hours: "1", lands: "held" },
+        contains: [
+          "held — a note for people: nothing moves on chain, and a second mediator sees who has it",
+          'hold by Priya S. (mediator) · awaiting documents · "taken from the engine for its picture" · ',
+          " UTC · in force",
+          CLEARED_YOURS,
+        ],
+        never: ABC_ASSETS,
+        inspect: theHandLaid,
+      },
+      {
+        name: "cc4-03-priya-desk-awaiting-you-the-held-cleared-case",
+        path: () => "/o/halford-demo/desk",
+        status: 200,
+        contains: ["held by Priya S. until"],
+        never: ABC_ASSETS,
+        inspect: async (page, where) => {
+          // THE ROW ITSELF: B's, Tom's 40, held by her — the cleared case, and no other row held by her.
+          const said = words(await page.locator("body").innerText());
+          const held = said.filter((line) => line.includes("held by Priya S. until"));
+          assert(held.length === 1, `${where}: ${held.length} rows held by Priya under Awaiting you, expected the cleared case's one — ${JSON.stringify(held)}`);
+          assert(held[0].startsWith(`${B} · `) && held[0].includes("40 tokens"), `${where}: the held row is ${held[0]}, expected B's, Tom's 40`);
+          log(`✓ Awaiting you holds the cleared case: ${held[0]}`);
+        },
+      },
+      {
+        name: "cc4-04-priya-asset-b-case-cleared-engine-in-flight",
+        path: cc4Case("cleared-engine"),
+        status: 200,
+        contains: ["Case · issuance → Tom R.", ENGINE_MEDIATING],
+        get never() {
+          return [...ABC_ASSETS, CLEARED_YOURS, ...["affirm", "refuse", "hold"].map((act) => `${cc4Case("cleared-engine")()}/${act}`)];
+        },
+      },
+    ],
+  },
+  {
+    who: "martin",
+    email: "martin@halford.demo",
+    landing: { path: "/o/halford-demo/desk", never: ABC_ONLY },
+    shots: [
+      {
+        name: "cc4-05-martin-asset-b-refuse-page-its-record",
+        path: () => `${CC4_B}/settlements/${PLANTED.id}/refuse`,
+        status: 200,
+        before: plantAwaiting,
+        contains: ["Refuse a settlement raised by others", "leg 0 · 40 tokens · from Tom R. to someone not on your books", "Refuse this settlement"],
+        htmlIncludes: ['name="refuseSettlementId"'],
+        never: ABC_ONLY,
+        inspect: martinsTabsOnB,
+        after: async () => {
+          const removed = await unplantAwaiting();
+          assert(removed === 2, `the settlement planted for cc4-05 went as ${removed} rows, expected its row and its leg`);
+          log(`✓ the settlement planted for cc4-05 deleted after it, by its id`);
+        },
+      },
+    ],
+  },
+];
+
 const log = (message) => console.log(`  ${message}`);
 
 let output = "";
@@ -3528,6 +3729,11 @@ try {
     // …AND TOM'S AUDITOR'S SEAT STAGED ON B FOR dc8-13 AND dc8-14 (desk chore 8c, A4): likewise.
     const seat = await unstageTomOnB();
     if (seat.removed > 0) log(`deleted Tom's seat staged on ${B}, left by an interrupted run`);
+    // …AND A HOLD LAID ON THE CLEARED CASE BY AN INTERRUPTED cc4 RUN (chain chore 4): the fixture lays none there.
+    if (CC4_RUN) {
+      const leftover = await leftoverOnCleared();
+      if (leftover > 0) log(`deleted ${leftover} row(s) of a hold laid on the cleared case, left by an interrupted run`);
+    }
     // THE CURSOR THE AUDIT'S DEFAULT BLOCK READS, planted through the harness — with its refusal of a live gateway.
     heldCursor = await holdCursor({ interpreter: { block: BigInt(CURSOR), at: new Date() } });
     log(`holding the interpreter's cursor at block ${CURSOR} for the run, through the harness`);
@@ -3543,7 +3749,7 @@ try {
   /** The pictures showing a record list at its default key column (desk chore 8a, A3). */
   let recorded = 0;
 
-  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
+  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
 
     // THE LANDING — checked, not photographed: C1b's pictures stand; this is
@@ -3634,6 +3840,12 @@ try {
       const [widest, at] = Object.entries(TAB_WIDTHS).sort(([, a], [, b]) => b.width - a.width)[0];
       log(`✓ the widest tab row is ${widest}'s, ${px(at.width)} px of ${px(at.room)} — every row on one line`);
     }
+    // …AND CHAIN CHORE 4's (addendum 1, F): B's rows with Offerings · 3 and Orders · 8, Martin's and Priya's, the widest said.
+    if (CC4_RUN) {
+      assert(Object.keys(TAB_WIDTHS).length === 2, `the tab rows measured: ${Object.keys(TAB_WIDTHS).join(", ")}, expected Martin's and Priya's`);
+      const [widest, at] = Object.entries(TAB_WIDTHS).sort(([, a], [, b]) => b.width - a.width)[0];
+      log(`✓ the widest tab row on ${B} is ${widest}'s, ${px(at.width)} px of ${px(at.room)} — every row on one line`);
+    }
     console.log(
       `\n✓ shots taken: ${taken}, under ${SHOWN}/ — the chain run photographs no refusal; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`,
     );
@@ -3702,6 +3914,13 @@ try {
       console.error(`✗ Tom's seat staged on ${B} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
       process.exitCode = 1;
     });
+    // CHAIN CHORE 4: the hold cc4-02 laid through the act, and its hand — removed by their ids, the counts as before.
+    if (CC4_RUN) {
+      await unlayClearedHold().catch((cause) => {
+        console.error(`✗ the hold laid on the cleared case may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+        process.exitCode = 1;
+      });
+    }
   }
   // The stranger — and the tenant sign-in gave them — leave with the run.
   await sweepFixtures({

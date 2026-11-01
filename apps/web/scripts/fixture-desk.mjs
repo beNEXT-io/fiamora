@@ -185,6 +185,24 @@
  * referred and pending — each order Tom's, each with its referral row, so the
  * gate's pictures show every state without the founder's rows.
  *
+ * # Chain chore 4 — B's third offering, at not required, and two cleared cases
+ *
+ * A CLEARED CASE NEEDS AN OFFERING THAT DOES NOT REFER: every subscription
+ * under Series 2 is referred, because its issuer requires a mediator, so a
+ * cleared case under it would be a row the platform could not write. So B
+ * gains *Riverside Loan Notes — Series 3*, live, requiring no mediator — with
+ * its reason, as publication requires one either way (an offering with none
+ * reads as published before W1) — pinned to the same ruleset, and two of Tom's
+ * orders under it, each referral
+ * `cleared` and each settlement born with its order's INVEST verdict — the
+ * verdict `raiseChainWork` passes for a cleared order, the mediator pending.
+ * `cleared` stands between the two affirmations — the sender's in, the
+ * receiver's not yet, no mediate job — a case a person may still take (a hold,
+ * a refusal, an affirmation) before the engine affirms it; `cleared-engine`,
+ * both affirmed and the engine's mediate job queued under `S:V0`, is one a
+ * person may not — the engine's affirmation is in flight. The layer plants no hand on either; a
+ * person's act lays one. B reads *Offerings · 3*, *Orders · 8*.
+ *
  * What prints at the end is READ BACK from the database, not recited from the
  * list below.
  */
@@ -517,7 +535,8 @@ export function deskFixture({
       },
     ],
   };
-  // W1 — B'S SECOND OFFERING, AT REQUIRED, AND ITS FOUR CASES (decoy (i)).
+  // W1 — B'S SECOND OFFERING, AT REQUIRED, AND ITS FOUR CASES (decoy (i)); AND
+  // CHAIN CHORE 4's TWO CLEARED CASES, under B's third offering (below).
   // Each order Tom's, each decision and hold Priya's under her mediator seat
   // on B; every clock from the platform layer's, like the rest of the layer.
   const affirmedSteps = (n, base, observedAt) => [
@@ -533,6 +552,7 @@ export function deskFixture({
       tokensOffered: "400",
       pricePerTokenMinor: "100",
       currency: "GBP",
+      required: true,
       reason: "this offering's regime requires a review of every subscription",
       createdAt: at(99),
     },
@@ -626,7 +646,66 @@ export function deskFixture({
         jobs: [{ id: id("001d", "08"), kind: "settle", state: "done", attempts: 1, createdAt: at(160), lastAttemptAt: at(161) }],
         evidence: affirmedSteps(4, 1022, at(162)),
       },
+      // CHAIN CHORE 4 (the order §0.10; addendum 1, F) — TWO CLEARED CASES, under
+      // B's third offering, which requires no mediator: the referral `cleared`,
+      // the settlement born with the order's INVEST verdict as `raiseChainWork`
+      // passes it (`verdict_id` the invest verdict, `verdict_allowed` true), the
+      // mediator pending. `cleared` stands between the two affirmations — the
+      // sender's in, the receiver's not yet — the moment a person may take it
+      // before the engine affirms (both affirmed with no hand, the interpreter
+      // would already have raised its job: a state the system no longer reaches,
+      // the review's catch); `cleared-engine` has both and the engine's job,
+      // queued and keyed `S:V0` — the engine's affirmation in flight.
+      {
+        key: "cleared",
+        cleared: true,
+        id: id("001b", "05"),
+        ref: namespaced("c1d0", 9),
+        state: "pending",
+        order: { id: orderId("a5", "001a", "05"), tokens: "40", clientRef: `${tokenLabel}-b-w1-5`, createdAt: at(170) },
+        investVerdict: { id: id("001c", "09"), createdAt: at(170) },
+        referral: { id: id("001f", "05") },
+        // THE SENDER'S AFFIRMATION IN, THE RECEIVER'S NOT YET — and its two steps evidenced.
+        leg: { sender: "affirmed", receiver: "pending", mediator: "pending" },
+        createdAt: at(171),
+        jobs: [{ id: id("001d", "09"), kind: "settle", state: "done", attempts: 1, createdAt: at(170), lastAttemptAt: at(171) }],
+        evidence: affirmedSteps(5, 1025, at(172)).slice(0, 2),
+      },
+      {
+        key: "cleared-engine",
+        cleared: true,
+        id: id("001b", "06"),
+        ref: namespaced("c1d0", 10),
+        state: "pending",
+        order: { id: orderId("a6", "001a", "06"), tokens: "25", clientRef: `${tokenLabel}-b-w1-6`, createdAt: at(180) },
+        investVerdict: { id: id("001c", "0a"), createdAt: at(180) },
+        referral: { id: id("001f", "06") },
+        leg: { sender: "affirmed", receiver: "affirmed", mediator: "pending" },
+        createdAt: at(181),
+        jobs: [
+          { id: id("001d", "0a"), kind: "settle", state: "done", attempts: 1, createdAt: at(180), lastAttemptAt: at(181) },
+          // THE ENGINE'S, RAISED AT THE SECOND AFFIRMATION and not yet drained.
+          { id: id("001d", "0b"), kind: "mediate", state: "queued", attempts: 0, outcome: "approved", createdAt: at(183), lastAttemptAt: null },
+        ],
+        evidence: affirmedSteps(6, 1028, at(182)),
+      },
     ],
+  };
+  // CHAIN CHORE 4 — B'S THIRD OFFERING, LIVE, AT NOT REQUIRED (addendum 1, F). A
+  // cleared case needs an offering that does not refer: every subscription
+  // under Series 2 is referred, because its issuer requires a mediator. Pinned
+  // to the same ruleset; the two cleared cases' orders are Tom's under it.
+  // ITS REASON, as publication requires one either way: an offering with none reads as published before W1.
+  chain.w1.clearedOffering = {
+    id: id("0019", "02"),
+    asset: "B",
+    name: "Riverside Loan Notes — Series 3",
+    tokensOffered: "100",
+    pricePerTokenMinor: "100",
+    currency: "GBP",
+    required: false,
+    reason: "this offering's regime asks for no review of a subscription",
+    createdAt: at(165),
   };
   // DESK CHORE 9 — B'S REGISTER (the order §0.8; addendum 1, D, K): a claim's two deltas for each settlement of
   // the layer that delivered — C1d's settled·platform settlement and W1's affirmed case — at the layer's own fixed
@@ -1714,9 +1793,12 @@ export async function plantChainLayer(client, fixture) {
       const queued = await one(`select id from chain_jobs where kind = $1 and domain_ref = $2`, [job.kind, domainRef]);
       if (settle(job, queued, `job ${job.kind} on the ${name} settlement — ${job.state}${job.lastError ? ` after ${job.attempts} attempts: "${job.lastError}"` : ""}`)) {
         await client.query(
+          // A FAILED JOB AS THE GATEWAY LEAVES ONE (chain chore 4's review): its retry scheduled, as `jobs::failed`
+          // always schedules it — a failed row with none is one that ended, and the count of failing jobs leaves it out.
           `insert into chain_jobs
-             (id, tenant_id, kind, domain_ref, params, settlement_id, state, attempts, last_attempt_at, last_error, created_at)
-           values ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11)`,
+             (id, tenant_id, kind, domain_ref, params, settlement_id, state, attempts, last_attempt_at, last_error, created_at, next_attempt_at)
+           values ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11,
+                   case when $7 = 'failed' then $9::timestamptz + interval '8 minutes' end)`,
           [job.id, halford.id, job.kind, domainRef, params === null ? null : JSON.stringify(params), s.id, job.state, job.attempts, job.lastAttemptAt, job.lastError ?? null, job.createdAt],
         );
       }
@@ -1818,22 +1900,27 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
   const tom = people[venueParticipation.person];
   const priya = people.priya;
   const entity = entities[asset.entity];
-  const offering = w1.offering;
 
-  // THE OFFERING, live, its requirement pinned beside its ruleset.
-  const published = ours(
-    await one(`select id from offerings where tenant_id = $1 and asset_id = $2 and lower(name) = lower($3)`, [halford.id, asset.id, offering.name]),
-    offering,
-    `an offering named ${offering.name} on ${asset.name}`,
-  );
-  if (settle(offering, published, `offering ${offering.name} — live, ${offering.tokensOffered} at ${offering.pricePerTokenMinor} ${offering.currency} minor units, ruleset ${ruleset.version}, a mediator required: "${offering.reason}"`)) {
-    await client.query(
-      `insert into offerings
-         (id, tenant_id, asset_id, marketplace_id, name, status, price_per_token_minor, currency, tokens_offered, ruleset_version,
-          mediator_required, mediator_requirement_reason, created_at)
-       values ($1, $2, $3, $4, $5, 'live', $6, $7, $8, $9, true, $10, $11)`,
-      [offering.id, halford.id, asset.id, venue.id, offering.name, offering.pricePerTokenMinor, offering.currency, offering.tokensOffered, ruleset.version, offering.reason, offering.createdAt],
+  // THE OFFERINGS, live, each requirement pinned beside its ruleset: Series 2's
+  // a mediator for every subscription, with its reason; Series 3's none (chain
+  // chore 4), so its orders clear.
+  for (const offering of [w1.offering, w1.clearedOffering]) {
+    const required = offering.required;
+    const published = ours(
+      await one(`select id from offerings where tenant_id = $1 and asset_id = $2 and lower(name) = lower($3)`, [halford.id, asset.id, offering.name]),
+      offering,
+      `an offering named ${offering.name} on ${asset.name}`,
     );
+    const requirement = `${required ? "a mediator required" : "no mediator required"}: "${offering.reason}"`;
+    if (settle(offering, published, `offering ${offering.name} — live, ${offering.tokensOffered} at ${offering.pricePerTokenMinor} ${offering.currency} minor units, ruleset ${ruleset.version}, ${requirement}`)) {
+      await client.query(
+        `insert into offerings
+           (id, tenant_id, asset_id, marketplace_id, name, status, price_per_token_minor, currency, tokens_offered, ruleset_version,
+            mediator_required, mediator_requirement_reason, created_at)
+         values ($1, $2, $3, $4, $5, 'live', $6, $7, $8, $9, $10, $11, $12)`,
+        [offering.id, halford.id, asset.id, venue.id, offering.name, offering.pricePerTokenMinor, offering.currency, offering.tokensOffered, ruleset.version, required, offering.reason, offering.createdAt],
+      );
+    }
   }
 
   // PRIYA'S MEDIATOR SEAT ON B, AS THE TABLE HOLDS IT — what a decision and a hold name.
@@ -1843,8 +1930,11 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
   );
   if (!seat) throw new Error(`${priya.email} holds no live mediator seat on ${asset.name} — the platform layer plants it first`);
 
-  /** One posting, found by its reference or planted — the ledger's two legs, its accounts by their identity. */
-  const posting = async (reference, kind, legs, createdAt, label) => {
+  /**
+   * One posting, found by its reference or planted — the ledger's two legs, its accounts by their identity, in
+   * the CURRENCY OF THE OFFERING it posts for (chain chore 4: two offerings now, so the caller names it).
+   */
+  const posting = async (reference, kind, legs, currency, createdAt, label) => {
     const seen = await one(`select 1 as found from ledger_entries where tenant_id = $1 and reference = $2`, [halford.id, `${reference}#debit`]);
     if (seen) {
       report.found.push(label);
@@ -1859,18 +1949,19 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
         `insert into ledger_accounts (tenant_id, kind, external_ref, currency, created_at) values ($1, $2, $3, $4, $5)
          on conflict (tenant_id, kind, external_ref, currency) do update set kind = excluded.kind
          returning id`,
-        [halford.id, leg.kind, leg.externalRef, offering.currency, createdAt],
+        [halford.id, leg.kind, leg.externalRef, currency, createdAt],
       );
       await client.query(
         `insert into ledger_entries (tenant_id, group_id, account_id, direction, amount_minor, currency, reference, kind, created_at)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-        [halford.id, groupId, account.id, leg.direction, leg.amount, offering.currency, `${reference}#${leg.direction}`, kind, createdAt],
+        [halford.id, groupId, account.id, leg.direction, leg.amount, currency, `${reference}#${leg.direction}`, kind, createdAt],
       );
     }
   };
 
   for (const c of w1.cases) {
     const name = `${c.key} · W1`;
+    const offering = c.cleared ? w1.clearedOffering : w1.offering;
     const consideration = (BigInt(c.order.tokens) * BigInt(offering.pricePerTokenMinor)).toString();
     const invest = await verdictRow(
       c.investVerdict,
@@ -1900,11 +1991,18 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
       );
     }
     // THE REFERRAL: the requirement spoke at acceptance, and the order is its key.
+    // Its outcome the case's (chain chore 4): `cleared` under Series 3, as
+    // `referralFor` writes it — the switch, a null reason, the order's verdict.
+    const outcome = c.cleared ? "cleared" : "referred";
     const referred = await one(`select id from referrals where tenant_id = $1 and order_id = $2`, [halford.id, c.order.id]);
-    if (settle(c.referral, referred, `referral of ${tom.email}'s order on ${offering.name} — referred (${name})`)) {
+    if (settle(c.referral, referred, `referral of ${tom.email}'s order on ${offering.name} — ${outcome} (${name})`)) {
       await client.query(
-        `insert into referrals (id, tenant_id, order_id, offering_id, outcome, detail, created_at) values ($1, $2, $3, $4, 'referred', $5::jsonb, $6)`,
-        [c.referral.id, halford.id, c.order.id, offering.id, JSON.stringify({ mediatorRequired: true, mediatorRequirementReason: offering.reason, verdictId: invest }), c.order.createdAt],
+        `insert into referrals (id, tenant_id, order_id, offering_id, outcome, detail, created_at) values ($1, $2, $3, $4, $5, $6::jsonb, $7)`,
+        [
+          c.referral.id, halford.id, c.order.id, offering.id, outcome,
+          JSON.stringify({ mediatorRequired: offering.required, mediatorRequirementReason: offering.reason, verdictId: invest }),
+          c.order.createdAt,
+        ],
       );
     }
     // ITS CONSIDERATION, POSTED AT ACCEPTANCE as `postConsideration` posts it.
@@ -1915,13 +2013,16 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
         { kind: "participant_commitment", externalRef: venueParticipation.id, direction: "debit", amount: consideration },
         { kind: "offering_subscription", externalRef: offering.id, direction: "credit", amount: consideration },
       ],
+      offering.currency,
       c.order.createdAt,
       `posting order.accepted for ${tom.email}'s order on ${offering.name} — ${consideration} ${offering.currency} minor units (${name})`,
     );
 
-    // THE DECIDED ONES: the rules' second run, then Priya's verdict.
-    let verdictId = null;
-    let verdictAllowed = null;
+    // THE DECIDED ONES: the rules' second run, then Priya's verdict. A CLEARED
+    // one is born with its order's: the INVEST verdict rides the settle intent
+    // and the gateway writes it on the row (chain chore 1, R-10).
+    let verdictId = c.cleared ? invest : null;
+    let verdictAllowed = c.cleared ? true : null;
     if (c.settleVerdict) {
       await verdictRow(
         c.settleVerdict,
@@ -1955,7 +2056,7 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
     }
 
     const existing = await one(`select id from chain_settlements where settlement_ref = $1`, [c.ref]);
-    if (settle(c, existing, `settlement ${shortRef(c.ref)} — ${c.state} · platform, referred (${name})`)) {
+    if (settle(c, existing, `settlement ${shortRef(c.ref)} — ${c.state} · platform, ${outcome} (${name})`)) {
       await client.query(
         `insert into chain_settlements
            (id, tenant_id, origin, order_id, chain_asset_id, settlement_ref, domain_state, verdict_id, verdict_allowed,
@@ -1975,7 +2076,11 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
       const domainRef = job.kind === "settle" ? c.order.id : job.kind === "mediate" ? `${c.id}:${verdictId}` : `${c.id}:${job.side}`;
       const params =
         job.kind === "settle"
-          ? { assetId: asset.id, legalEntityId: entity.id, participationId: venueParticipation.id, tokens: c.order.tokens }
+          ? {
+              assetId: asset.id, legalEntityId: entity.id, participationId: venueParticipation.id, tokens: c.order.tokens,
+              // A CLEARED ORDER'S INTENT CARRIES ITS VERDICT, both keys, as `ChainSeam.settle` writes them.
+              ...(c.cleared ? { verdictId: invest, outcome: "approved" } : {}),
+            }
           : job.kind === "mediate"
             ? { verdictId, outcome: job.outcome }
             : null;
@@ -2034,6 +2139,7 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
           { kind: "participant_commitment", externalRef: venueParticipation.id, direction: "credit", amount: consideration },
           { kind: "offering_subscription", externalRef: offering.id, direction: "debit", amount: consideration },
         ],
+        offering.currency,
         c.revertedAt,
         `posting order.refused for ${tom.email}'s order on ${offering.name} — the consideration returned (${name})`,
       );
@@ -2258,10 +2364,11 @@ function attestationRecord(fixture) {
       },
     ],
     // W3's FLOOR (R-24): the settled 200 — its legs still affirmed — expects its claim and its counter: 29 → 31.
+    // CHAIN CHORE 4's TWO CLEARED CASES carry every step they imply — `cleared` two, `cleared-engine` three: 31 → 36, 24 → 29.
     evidence: {
-      settlements: 8,
-      expected: 31,
-      present: 24,
+      settlements: 10,
+      expected: 36,
+      present: 29,
       missing: [
         { settlementRef: hex(s.pending.ref), steps: ["sender_affirmation"] },
         { settlementRef: hex(s.settled.ref), steps: ["sender_affirmation", "receiver_affirmation", "receiver_claim", "sender_update_counter"] },
@@ -2328,7 +2435,7 @@ function attestationRecord(fixture) {
     "",
     "## Evidence completeness",
     "",
-    "8 settlements · 31 steps expected · 24 present with block hashes",
+    "10 settlements · 36 steps expected · 29 present with block hashes",
     "the six steps: create · sender · receiver · mediator · claim · counter",
     `${short(s.pending.ref)} · missing sender_affirmation`,
     `${short(s.settled.ref)} · missing sender_affirmation`,
@@ -2429,14 +2536,20 @@ export async function sweepChainLayer(client, fixture) {
   await remove("exceptions", `delete from exceptions where asset_id = $1 or settlement_id = any($2::uuid[])`, [asset.id, settlementIds]);
   await remove("attestations", `delete from attestations where asset_id = $1`, [asset.id]);
   // W1's DESK ROWS NEXT: a decision names a verdict and a seat, a hold a seat,
-  // a referral an order and the offering.
+  // a referral an order and the offering. A PERSON'S HAND (chain chore 4,
+  // 0063) beside them: it names a settlement, a seat and a verdict, and the
+  // layer plants none — a person's act on the layer's cases lays one.
   await remove("decisions", `delete from decisions where settlement_id = any($1::uuid[])`, [settlementIds]);
   await remove("holds", `delete from holds where settlement_id = any($1::uuid[])`, [settlementIds]);
+  await remove("chain_mediation_hands", `delete from chain_mediation_hands where settlement_id = any($1::uuid[])`, [settlementIds]);
   await remove("referrals", `delete from referrals where order_id = any($1::uuid[])`, [orderIds]);
   await remove("ledger_entries", `delete from ledger_entries where tenant_id = $1 and reference = any($2::text[])`, [halford.id, postingReferences]);
-  // The offering's own account goes with the offering; Tom's commitment is his
+  // The offerings' own accounts go with the offerings; Tom's commitment is his
   // place's identity, which the platform layer's own order may share.
-  await remove("ledger_accounts", `delete from ledger_accounts where tenant_id = $1 and external_ref = $2`, [halford.id, w1.offering.id]);
+  await remove("ledger_accounts", `delete from ledger_accounts where tenant_id = $1 and external_ref = any($2::text[])`, [
+    halford.id,
+    [w1.offering.id, w1.clearedOffering.id],
+  ]);
   // B'S REGISTER (desk chore 9): its rows name B's chain row and the layer's settlements, so they go before both.
   await remove(
     "chain_holdings_events",
@@ -2483,7 +2596,7 @@ export async function sweepChainLayer(client, fixture) {
     layerStreams,
     layerReferences,
   ]);
-  await remove("offerings", `delete from offerings where id = any($1::uuid[])`, [[chain.tranche.id, w1.offering.id]]);
+  await remove("offerings", `delete from offerings where id = any($1::uuid[])`, [[chain.tranche.id, w1.offering.id, w1.clearedOffering.id]]);
   await remove("chain_investor_accounts", `delete from chain_investor_accounts where id = $1`, [chain.investorAccount.id]);
   await remove("chain_issuer_accounts", `delete from chain_issuer_accounts where id = $1`, [chain.issuerAccount.id]);
   await remove("chain_asset_seats", `delete from chain_asset_seats where chain_asset_id = $1`, [chain.asset.id]);
@@ -2514,6 +2627,8 @@ export async function sweepChainLayer(client, fixture) {
          (select count(*) from referrals where tenant_id = $12 and order_id::text = any($17::text[]))::int as referrals,
          (select count(*) from decisions where tenant_id = $12 and settlement_id::text = any($15::text[]))::int as decisions,
          (select count(*) from holds where tenant_id = $12 and settlement_id::text = any($15::text[]))::int as holds,
+         (select count(*) from chain_mediation_hands where tenant_id = $12 and settlement_id::text = any($15::text[]))::int as chain_mediation_hands,
+         (select count(*) from offerings where asset_id = $10 and lower(name) = lower($21))::int as cleared_offerings,
          (select count(*) from ledger_entries where tenant_id = $12 and reference like any($18::text[]))::int as ledger_entries,
          (select count(*) from exceptions where asset_id = $10 or settlement_id::text = any($15::text[]))::int as exceptions,
          (select count(*) from attestations where asset_id = $10)::int as attestations,
@@ -2540,6 +2655,7 @@ export async function sweepChainLayer(client, fixture) {
         layerStreams,
         // ANY REFERENCE NAMING ONE OF THE LAYER'S IDS, wherever it streams — broader than the delete's exact references.
         [...layerSettlements, ...orderIds, w1.offering.id, w2.explained.id, w2.attestation.id].map((id) => `%${id}%`),
+        w1.clearedOffering.name,
       ],
     )
   ).rows[0];

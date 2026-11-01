@@ -244,7 +244,9 @@ describe.runIf(UNDER_GATE)("desk chore 8a — each act a page of its own: the cl
     expect(await pages("priya", DS.sReferred.id)).toEqual({ affirm: R, refuse: R, hold: R, complete: N });
     expect(await pages("priya", DS.sAffirmedUnraised.id)).toEqual({ affirm: N, refuse: N, hold: N, complete: R });
     expect(await pages("priya", DS.sAffirmed.id), "decided, nothing owed: no complete page").toEqual({ affirm: N, refuse: N, hold: N, complete: N });
-    for (const key of ["sCleared", "sBeforeW1", "sExternal"] as const) {
+    // CHAIN CHORE 4 (ruling 9.4): A CLEARED CASE IS A PERSON'S TO TAKE — its three act pages, as a referred case's.
+    expect(await pages("priya", DS.sCleared.id), "cleared: the three acts").toEqual({ affirm: R, refuse: R, hold: R, complete: N });
+    for (const key of ["sBeforeW1", "sExternal"] as const) {
       expect(await pages("priya", DS[key].id), key).toEqual({ affirm: N, refuse: N, hold: N, complete: N });
     }
     expect(await pages("tom", DS.sReferred.id), "a party (I-6)").toEqual({ affirm: N, refuse: N, hold: N, complete: N });

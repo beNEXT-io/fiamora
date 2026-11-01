@@ -49,6 +49,7 @@ import {
   completeDecided,
   decide,
   decidedEventReference,
+  judgeSettlement,
   readCaseFile,
   resolveDesk,
   returnedEventReference,
@@ -88,6 +89,7 @@ const act = async (person: Person, settlementId: string, input: { act: "affirm" 
 async function footprint(settlementId: string) {
   const { rows } = await owner.query(
     `select (select count(*) from holds where settlement_id = $1::uuid)::int as holds,
+            (select count(*) from chain_mediation_hands where settlement_id = $1::uuid)::int as hands,
             (select count(*) from decisions where settlement_id = $1::uuid)::int as decisions,
             (select count(*) from verdicts where reference = 'settlement.judged:' || $1::text or reference like 'settlement.decided:' || $1::text || '%')::int as verdicts,
             (select count(*) from chain_jobs where settlement_id = $1::uuid)::int as jobs,
@@ -184,13 +186,11 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       expect(await footprint(S.sReferred.id)).toEqual(before);
     });
 
-    it("the engine's cases and the operator's: cleared, before W1, raised by others — each its own sentence", async () => {
+    it("the operator's cases: before W1, raised by others — each its own sentence (a cleared case is a person's to take since chain chore 4: below)", async () => {
       await ready();
       for (const [key, sentence] of [
-        ["sCleared", "cleared — the engine's to affirm"],
-        // CLEARED UNDER AN OFFERING OF THE PAST: the referral row is what says so, not the offering's age.
-        ["sClearedPreW1", "cleared — the engine's to affirm"],
-        ["sBeforeW1", "before W1 — the engine's"],
+        // CHAIN CHORE 4 (addendum 2, B — R-50): the gate stays, and its one sentence is true of both kinds.
+        ["sBeforeW1", "before W1 — not a person's: the engine's where it carries a verdict, the operator's recovery where it carries none"],
         ["sExternal", "raised by others — the operator's to refuse"],
       ] as const) {
         const before = await footprint(S[key].id);
@@ -202,6 +202,29 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
         }
         expect(await footprint(S[key].id), key).toEqual(before);
       }
+    });
+
+    it("the gate's two rows from before W1 (addendum 2, B — R-50): a SETTLED case says not-pending, ahead of before-w1; a PENDING one, before-w1", async () => {
+      // THE PAIR THAT DIVERGES (rule 20): the same settlement, pending and then settled, each answered by its own key —
+      // with before-w1 ahead of not-pending, the settled one would print the before-W1 sentence, false twice over.
+      await ready();
+      const s = S.sBeforeW1;
+      const before = await footprint(s.id);
+      const REASON = { hold: "HOLD_ESCALATED", affirm: "DECISION_REVIEWED_NO_CONCERN", refuse: "DECISION_SANCTIONS_CONCERN" } as const;
+      await expect(act("priya", s.id, { act: "hold", reasonCode: REASON.hold }), "pending").rejects.toMatchObject({ name: "DecideRefusal", key: "before-w1" });
+      try {
+        await owner.query(`update chain_settlements set domain_state = 'settled', settled_at = now() where id = $1`, [s.id]);
+        for (const which of ["hold", "affirm", "refuse"] as const) {
+          await expect(act("priya", s.id, { act: which, reasonCode: REASON[which] }), `settled · ${which}`).rejects.toMatchObject({
+            name: "DecideRefusal",
+            key: "not-pending",
+            message: "no longer pending — nothing is left to decide",
+          });
+        }
+      } finally {
+        await owner.query(`update chain_settlements set domain_state = 'pending', settled_at = null where id = $1`, [s.id]);
+      }
+      expect(await footprint(s.id), "nothing written").toEqual(before);
     });
 
     it("a decided case: decided already — and another asset's settlement is no case of this asset's", async () => {
@@ -837,6 +860,190 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       expect(await decided(), "written, once").toBe(1);
       expect(await complete("priya", s.id), "the next press: already there").toMatchObject({ wrote: [] });
       expect(await decided(), "still once").toBe(1);
+    });
+  });
+
+  /**
+   * SPEC-0005 CHAIN CHORE 4 — A MEDIATOR MAY TAKE A CLEARED CASE (ruling 9.4),
+   * AND EVERY ACT LAYS ITS HAND (9.2) WITH ITS ROW, under the settlement's lock
+   * (9.5). The gate's table after `decided`: `not-pending`, then `before-w1`
+   * (above; addendum 2, B), `carries-verdict` for a REFERRED case only, `engine-mediating` for a cleared
+   * one whose engine job is live — `queued`, or `done`; a `failed` one admits
+   * (addendum 1, I) — then admitted. Each staged state is put back however the
+   * act answers.
+   *
+   * LAST IN THE FILE, ON PURPOSE: it decides `sCleared` and `sClearedPreW1`,
+   * which the describes above read undecided.
+   */
+  describe("chain chore 4 — a cleared case is a person's to take; every act lays its hand with its row", () => {
+    const H = W.tenants.halford.id;
+    const REASON = { hold: "HOLD_ESCALATED", affirm: "DECISION_REVIEWED_NO_CONCERN", refuse: "DECISION_SANCTIONS_CONCERN" } as const;
+    const ENGINE = "the engine's affirmation is in flight — too late to take it";
+    const handsOn = async (settlementId: string) =>
+      (
+        await owner.query<{ kind: string; verdict_id: string | null; until: Date | null; seat_id: string; user_id: string }>(
+          `select kind, verdict_id, until, seat_id, user_id from chain_mediation_hands where settlement_id = $1 order by laid_at, id`,
+          [settlementId],
+        )
+      ).rows;
+
+    it("not-pending FIRST on a cleared case the chain has settled — the true thing said before any verdict clause; nothing written", async () => {
+      await ready();
+      const s = S.sCleared;
+      const before = await footprint(s.id);
+      try {
+        await owner.query(`update chain_settlements set domain_state = 'settled', settled_at = now() where id = $1`, [s.id]);
+        for (const which of ["hold", "affirm", "refuse"] as const) {
+          await expect(act("priya", s.id, { act: which, reasonCode: REASON[which] }), which).rejects.toMatchObject({
+            name: "DecideRefusal",
+            message: "no longer pending — nothing is left to decide",
+          });
+        }
+      } finally {
+        await owner.query(`update chain_settlements set domain_state = 'pending', settled_at = null where id = $1`, [s.id]);
+      }
+      expect(await footprint(s.id)).toEqual(before);
+    });
+
+    it("carries-verdict still refuses a REFERRED case that carries one — its key has its answer; nothing written", async () => {
+      await ready();
+      const s = S.sLapseAfterHold;
+      const order = D.orders.oLapseAfterHold;
+      const before = await footprint(s.id);
+      try {
+        await owner.query(`update chain_settlements set verdict_id = $2, verdict_allowed = true where id = $1`, [s.id, order.verdict]);
+        await expect(act("priya", s.id, { act: "hold", reasonCode: REASON.hold })).rejects.toMatchObject({
+          name: "DecideRefusal",
+          message: "it carries a verdict already — the key has its answer",
+        });
+      } finally {
+        await owner.query(`update chain_settlements set verdict_id = null, verdict_allowed = null where id = $1`, [s.id]);
+      }
+      expect(await footprint(s.id)).toEqual(before);
+    });
+
+    it("a HOLD on a cleared case is admitted: its row and its hand, laid together — the hand's until the hold's own instant", async () => {
+      await ready();
+      const s = S.sCleared;
+      const seat = await liveSeat(owner, W, "b", "priya", "mediator");
+      const result = await act("priya", s.id, { act: "hold", reasonCode: REASON.hold, holdHours: 2 });
+      expect(result.act).toBe("hold");
+      const { rows: held } = await owner.query<{ expires_at: Date }>(`select expires_at from holds where id = $1`, [result.holdId]);
+      expect(await handsOn(s.id)).toEqual([{ kind: "hold", verdict_id: null, until: held[0]!.expires_at, seat_id: seat, user_id: W.people.priya.id }]);
+      expect(await footprint(s.id)).toMatchObject({ holds: 1, hands: 1, decisions: 0, jobs: 0 });
+    });
+
+    it("…and an AFFIRM after it is admitted: DECIDE_SETTLEMENT, the decision, one mediate under the PERSON's verdict — and a second hand, naming it", async () => {
+      await ready();
+      const s = S.sCleared;
+      const seat = await liveSeat(owner, W, "b", "priya", "mediator");
+      const result = await act("priya", s.id, { act: "affirm", reasonCode: REASON.affirm, note: "checked against the register" });
+      expect(result.act).toBe("affirm");
+      const hands = await handsOn(s.id);
+      expect(hands.map((h) => h.kind)).toEqual(["hold", "decision"]);
+      expect(hands[1]).toEqual({ kind: "decision", verdict_id: result.verdictId, until: null, seat_id: seat, user_id: W.people.priya.id });
+      const { rows: jobs } = await owner.query(`select kind, domain_ref, params, state from chain_jobs where settlement_id = $1`, [s.id]);
+      expect(jobs).toEqual([{ kind: "mediate", domain_ref: `${s.id}:${result.verdictId}`, params: { verdictId: result.verdictId, outcome: "approved" }, state: "queued" }]);
+    });
+
+    it("engine-mediating while the engine's own mediate is LIVE — queued, then done — for all three acts; a FAILED one admits, and the refusal lays its hand", async () => {
+      await ready();
+      const s = S.sClearedPreW1;
+      const birth = D.orders.oClearedPreW1.verdict;
+      const { rows: job } = await owner.query<{ id: string }>(
+        `insert into chain_jobs (tenant_id, kind, domain_ref, params, state, settlement_id, attempts, created_at)
+         values ($1, 'mediate', $2, $3::jsonb, 'queued', $4, 0, now()) returning id`,
+        [H, `${s.id}:${birth}`, JSON.stringify({ verdictId: birth, outcome: "approved" }), s.id],
+      );
+      const before = await footprint(s.id);
+      for (const which of ["hold", "affirm", "refuse"] as const) {
+        await expect(act("priya", s.id, { act: which, reasonCode: REASON[which] }), `queued · ${which}`).rejects.toMatchObject({
+          name: "DecideRefusal",
+          key: "engine-mediating",
+          message: ENGINE,
+        });
+      }
+      // THE CASE PAGE READS THE SAME GATE, on its own — the seam's refusal stands behind the act, never behind the page:
+      // the forms appear exactly where the act is admitted.
+      const actOf = async () => (await readCaseFile(await deskOf("priya"), B, s.id, W.people.priya.id))?.act;
+      expect(await actOf(), "queued: the page closes the act").toEqual({ kind: "closed", refusal: "engine-mediating" });
+      // DONE: its affirmation has landed, and the settlement's state follows the watcher (addendum 1, I).
+      await owner.query(`update chain_jobs set state = 'done', attempts = 1 where id = $1`, [job[0]!.id]);
+      await expect(act("priya", s.id, { act: "hold", reasonCode: REASON.hold }), "done").rejects.toMatchObject({ key: "engine-mediating", message: ENGINE });
+      expect(await actOf(), "done: the page closes the act").toEqual({ kind: "closed", refusal: "engine-mediating" });
+      expect(await footprint(s.id), "nothing written while the engine had it").toEqual(before);
+
+      // FAILED: the engine's answer was no answer, and a person's hand is right there.
+      await owner.query(`update chain_jobs set state = 'failed', attempts = 3, last_error = 'the node answered 1010' where id = $1`, [job[0]!.id]);
+      expect(await actOf(), "failed: the page opens the act").toEqual({ kind: "open", acts: ["affirm", "refuse", "hold"] });
+      const result = await act("priya", s.id, { act: "refuse", reasonCode: REASON.refuse });
+      expect(result.act).toBe("refuse");
+      expect(await handsOn(s.id)).toEqual([
+        { kind: "decision", verdict_id: result.verdictId, until: null, seat_id: await liveSeat(owner, W, "b", "priya", "mediator"), user_id: W.people.priya.id },
+      ]);
+    });
+
+    it("the second run is made OVER A BIRTH VERDICT alone — a settlement carrying any other verdict still refuses it, with the option or without; nothing recorded", async () => {
+      // THE GUARD THE CLEARED PATH NARROWED (chain chore 4): `evaluateSettlement` refused every settlement carrying
+      // a verdict, and a cleared case carries its order's own. Staged on `sBeforeW1`, born under its order's INVEST:
+      // the birth verdict without the option, and a person's verdict with it, are each a judgment made.
+      await ready();
+      const s = S.sBeforeW1;
+      const order = D.orders.oBeforeW1;
+      const judgedBefore = await footprint(s.id);
+      await expect(judgeSettlement(H, order.id), "the birth verdict, without the option").rejects.toThrow(/already carries verdict/);
+      try {
+        await owner.query(`update chain_settlements set verdict_id = $2, verdict_allowed = true where id = $1`, [s.id, D.verdicts.vDecideAffirmed.id]);
+        await expect(judgeSettlement(H, order.id, { overBirthVerdict: true }), "another verdict, with the option").rejects.toThrow(
+          `settlement ${s.id} already carries verdict ${D.verdicts.vDecideAffirmed.id} — a second judgment is not this act's to make`,
+        );
+      } finally {
+        await owner.query(`update chain_settlements set verdict_id = $2, verdict_allowed = true where id = $1`, [s.id, order.verdict]);
+      }
+      expect(await footprint(s.id), "nothing recorded").toEqual(judgedBefore);
+    });
+
+    it("the REFERRED path lays its hands too — one path: sReferred's hold and its decision, each with its datum", async () => {
+      await ready();
+      const s = S.sReferred;
+      const { rows: hold } = await owner.query<{ expires_at: Date }>(`select expires_at from holds where settlement_id = $1`, [s.id]);
+      const { rows: decision } = await owner.query<{ verdict_id: string }>(`select verdict_id from decisions where settlement_id = $1`, [s.id]);
+      expect((await handsOn(s.id)).map(({ kind, verdict_id, until }) => ({ kind, verdict_id, until }))).toEqual([
+        { kind: "hold", verdict_id: null, until: hold[0]!.expires_at },
+        { kind: "decision", verdict_id: decision[0]!.verdict_id, until: null },
+      ]);
+    });
+
+    it("NO HAND when the decision conflicts: a decision landing while the act waits on the lock wins — the act is refused as decided, and its hand goes back with its transaction", async () => {
+      await ready();
+      const s = S.sLapseAfterHold;
+      const order = D.orders.oLapseAfterHold;
+      const seat = await liveSeat(owner, W, "b", "priya", "mediator");
+      const handsBefore = await handsOn(s.id);
+      const holder = await owner.connect();
+      try {
+        await holder.query("begin");
+        await holder.query("select pg_advisory_xact_lock(hashtextextended($1::text, 0))", [s.id]);
+        let finished = false;
+        const acting = act("priya", s.id, { act: "refuse", reasonCode: REASON.refuse }).finally(() => {
+          finished = true;
+        });
+        acting.catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(finished, "the act waits on the settlement's lock").toBe(false);
+        // THE OTHER DECISION, landing first — the order's own allowing verdict, so its letter binds.
+        await holder.query(
+          `insert into decisions (tenant_id, settlement_id, verdict_id, verdict_allowed, author_kind, seat_id, user_id, act, reason_code)
+           values ($1, $2, $3, true, 'person', $4, $5, 'affirm', 'DECISION_REVIEWED_NO_CONCERN')`,
+          [H, s.id, order.verdict, seat, W.people.priya.id],
+        );
+        await holder.query("commit");
+        await expect(acting).rejects.toMatchObject({ name: "DecideRefusal", message: "decided already" });
+      } finally {
+        await holder.query("rollback").catch(() => {});
+        holder.release();
+      }
+      expect(await handsOn(s.id), "the losing act's hand rolled back with it").toEqual(handsBefore);
     });
   });
 });

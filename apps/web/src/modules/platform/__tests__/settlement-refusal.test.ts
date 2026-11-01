@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
 import {
   ASSET_A,
+  ENTITY_A,
   TENANT_A,
   TENANT_B,
   cleanup,
@@ -170,7 +171,10 @@ describe("SPEC-0004 R2: refusing an ingested settlement", () => {
     expect(v.ruleset_version, "no rulebook").toBeNull();
     // The parties stay recoverable from the row without being accused by it.
     expect(v.context.settlementId).toBe(settlementId);
-    expect(v.context.legs).toHaveLength(1);
+    // R-48 (chain chore 4): EACH LEG AS THE PAGE PRINTS ITS PARTIES — two strangers, said so — beside the ids.
+    expect(v.context.legs).toEqual([
+      { legId: 0, amount: "100", senderParticipationId: null, receiverParticipationId: null, sender: { kind: "unknown" }, receiver: { kind: "unknown" } },
+    ]);
 
     // AND THE SIGNATURE IS INSTRUCTED — the verdict alone refuses nothing on
     // chain. `rejected` by name; the runner derives `accept` from it.
@@ -237,6 +241,46 @@ describe("SPEC-0004 R2: refusing an ingested settlement", () => {
     expect(v.allowed, "the posture holds even among our own").toBe(false);
     expect(v.subject_id, "and it still accuses nobody").toBeNull();
     expect(v.context.allPartiesKnown).toBe(true);
+  });
+
+  /**
+   * R-48 (chain chore 4, ruling 9.6) — OUR ISSUER ON A LEG IS NO STRANGER. A
+   * settlement from our issuer's account to our investor's is refused under
+   * the posture's own code alone, never `UNKNOWN_COUNTERPARTY`: the fold counts
+   * an issuer's account of ours as known. And the record says who was on the
+   * leg as the page prints it — the issuer by its entity, the investor by
+   * participation — beside the participation ids, which name no issuer.
+   */
+  it("R-48 — refuses our issuer to our investor under the posture's code alone, and records each leg's parties as the page prints them", async () => {
+    const chainAssetId = await aTokenizedAsset();
+    const [participationId] = await twoOwnInvestors();
+    await owner.query(
+      `insert into chain_investor_accounts (tenant_id, participation_id, account_public_key, encryption_public_key, derivation_label)
+       values ($1, $2, decode($3, 'hex'), decode($3, 'hex'), $4)`,
+      [TENANT_A, participationId, "c4".repeat(32), `investor:${participationId}`],
+    );
+    await owner.query(
+      `insert into chain_issuer_accounts (tenant_id, legal_entity_id, account_public_key, encryption_public_key, derivation_label)
+       values ($1, $2, decode($3, 'hex'), decode($3, 'hex'), 'issuer:cc4-refusal')`,
+      [TENANT_A, ENTITY_A, "d4".repeat(32)],
+    );
+    const settlementId = await anIngested(chainAssetId, "b6".repeat(32), [{ sender: "d4", receiver: "c4" }]);
+
+    const result = await refuseIngestedSettlement({ tenantId: TENANT_A, assetId: ASSET_A, settlementId });
+
+    expect(result.reasons, "our issuer is no stranger").toEqual(["NO_APPROVAL_PATH_FOR_EXTERNAL_SETTLEMENTS"]);
+    const v = await verdictRow(result.verdictId);
+    expect(v.context.allPartiesKnown).toBe(true);
+    expect(v.context.legs).toEqual([
+      {
+        legId: 0,
+        amount: "100",
+        senderParticipationId: null,
+        receiverParticipationId: participationId,
+        sender: { kind: "issuer", legalEntityId: ENTITY_A },
+        receiver: { kind: "investor", participationId },
+      },
+    ]);
   });
 
   it("refuses to act twice on one settlement — the verdict is what closes it", async () => {

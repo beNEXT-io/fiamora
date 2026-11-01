@@ -1827,11 +1827,61 @@ describe("desk chore 8a — the case page (§3.2, §3.9; addendum 1, A3; the rea
       "pending — level 1 affirms against the order-time verdict once both parties have affirmed",
     ]);
     expect(decision({ ...beforeW1, state: "settled", decision: verdict8() })).toEqual(["SETTLE · allowed — the platform affirmed against it (level 1)"]);
-    expect(decisionCardRows(caseFile(beforeW1)).at(-1)).toEqual({ key: "act", lines: ["before W1 — the engine's"] });
+    // CHAIN CHORE 4 (addendum 2, B — R-50): before W1 is not a person's, and the one sentence is true of both kinds.
+    expect(decisionCardRows(caseFile(beforeW1)).at(-1)).toEqual({
+      key: "act",
+      lines: ["before W1 — not a person's: the engine's where it carries a verdict, the operator's recovery where it carries none"],
+    });
     const cleared = { kind: "cleared", offering: "Walkthrough Series 1", requirement: { kind: "not-required", reason: "no review", pin: null } } as const;
-    expect(decisionCardRows(caseFile({ referral: cleared, act: { kind: "closed", refusal: "cleared" } })).at(-1)).toEqual({ key: "act", lines: ["cleared — the engine's to affirm"] });
+    // CHAIN CHORE 4 (ruling 9.4; the order §0.8): A CLEARED CASE WITH ITS ACT OPEN says whose it is, last, where the
+    // retired refusal stood — and one the engine has in flight says that, in the gate's sentence.
+    expect(decisionCardRows(caseFile({ referral: cleared })).at(-1)).toEqual({
+      key: "act",
+      lines: ["cleared by the engine — yours to take; the engine affirms it when both parties have affirmed, unless you act first"],
+    });
+    expect(decisionCardRows(caseFile({ referral: cleared, act: { kind: "closed", refusal: "engine-mediating" } })).at(-1)).toEqual({
+      key: "act",
+      lines: ["the engine's affirmation is in flight — too late to take it"],
+    });
+    // A REFERRED CASE WITH ITS ACT OPEN carries no such row: its "yours to make" is the decision's own line.
+    expect(decisionCardRows(caseFile({})).map((row) => row.key)).not.toContain("act");
     // A REFERRED CASE NOBODY MAY DECIDE NOW: none yet, and no "yours to make".
     expect(decision({ act: { kind: "closed", refusal: "not-pending" }, state: "rejected" })).toEqual(["none yet"]);
+  });
+
+  it("decisionCardRows — the decision line on a cleared case follows the hand (chain chore 4; addendum 2, D — R-52): held, lapsed, decided", () => {
+    const cleared = { kind: "cleared", offering: "Riverside Loan Notes — Series 3", requirement: { kind: "not-required", reason: "no review", pin: null } } as const;
+    const engine = { referral: cleared, decision: verdict8({ action: "INVEST" }) };
+    const decision = (over: Partial<CaseFile>) => decisionCardRows(caseFile({ ...engine, ...over })).find((row) => row.key === "decision")?.lines;
+    const hold = (status: CaseFile["holds"][number]["status"], until: Date): CaseFile["holds"][number] => ({
+      by: "Priya S.",
+      reasonCode: "HOLD_ESCALATED",
+      note: null,
+      from: utc(2026, 11, 1, 9, 0),
+      until,
+      status,
+      endedAt: null,
+    });
+    // NO HAND: the engine's line, as before.
+    expect(decision({})).toEqual(["pending — level 1 affirms against the order-time verdict once both parties have affirmed"]);
+    // 1 · A HOLD STANDING — amber for the reader whose act it is; the party's words, plain.
+    expect(decision({ holds: [hold("in force", utc(2026, 11, 1, 14, 20))] })).toEqual([
+      { text: "pending — held by Priya S. until 14:20 UTC — the engine stands down · awaiting your decision", tone: "amber" },
+    ]);
+    expect(decision({ holds: [hold("in force", utc(2026, 11, 1, 14, 20))], party: true, act: { kind: "closed", refusal: "party" } })).toEqual([
+      { text: "pending — held by Priya S. until 14:20 UTC — the engine stands down · awaiting a mediator's decision", tone: "plain" },
+    ]);
+    // 2 · A HOLD LAPSED — still a hand; the newest hold is the one read, an older renewed one beneath it is not.
+    expect(decision({ holds: [hold("expired", utc(2026, 11, 1, 12, 5)), hold("renewed", utc(2026, 11, 1, 11, 0))] })).toEqual([
+      { text: "pending — hold expired 12:05 UTC — Priya S. — the engine stands down · awaiting your decision", tone: "amber" },
+    ]);
+    // 3 · A PERSON'S DECISION — the referred branch's words as they stand: the decision says itself.
+    expect(decision({ personDecision: decided8(), act: { kind: "closed", refusal: "decided" }, holds: [hold("ended", utc(2026, 11, 1, 14, 20))] })).toEqual([
+      'affirmed by Priya S. (mediator) · reviewed — no concern · "checked against the register" · 7 Oct 2026, 10:45 UTC · verdict dc8a0000-0004-4000-8000-000000000001',
+      "the mediator's affirmation: signed at block 1010",
+    ]);
+    // A REFERRED CASE A PERSON HOLDS keeps its own line: the condition is the cleared case's alone.
+    expect(decision({ referral: caseFile().referral, decision: null, holds: [hold("in force", utc(2026, 11, 1, 14, 20))] })).toEqual(["none yet — yours to make"]);
   });
 
   it("decisionCardRows — a settlement raised by others: ours, and the chain's answer with its witness by block number; the gate's sentence last", () => {
@@ -2737,5 +2787,81 @@ describe("chain chore 3 — the two refusals' words (R-45, R-42; addendum 1, F, 
     ["nothing", {}, "nothing-owed"],
   ])("completionMessage — %s → %s, in precedence: owed, completed, written, nothing", (_name, over, key) => {
     expect(completionMessage(done(over))).toBe(key);
+  });
+});
+
+/**
+ * CHAIN CHORE 4 — THE WORDS (the order §0.8; addendum 1, D, E). The refusals:
+ * `cleared` retired — a cleared case is a person's to take — and
+ * `engine-mediating` in its place; `before-w1` true of both kinds of case from
+ * before W1 (addendum 2, B — R-50). The case's one new sentence, under
+ * `CASE_WORDS.clearedYours`. And the
+ * Verdict cell of a cleared case a person has taken: the referred branch's
+ * holder words under its own lead; one nobody has touched as today.
+ */
+describe("chain chore 4 — the refusals, the cleared case's sentence, the Verdict cell of a cleared case a person has taken (addendum 1, D, E)", () => {
+  it("the refusals: `cleared` retired, `engine-mediating` arrived, `before-w1` not a person's — the engine's or the operator's", () => {
+    expect(Object.keys(DECIDE_REFUSALS)).not.toContain("cleared");
+    expect(DECIDE_REFUSALS["engine-mediating"]).toBe("the engine's affirmation is in flight — too late to take it");
+    // ADDENDUM 2, B (R-50): one key, one sentence true of both kinds — born with its order's verdict, or with none.
+    expect(DECIDE_REFUSALS["before-w1"]).toBe("before W1 — not a person's: the engine's where it carries a verdict, the operator's recovery where it carries none");
+    // THE PAGE'S MAP TAKES THEM WHOLE, as it spreads the act's.
+    expect(ACT_MESSAGES["engine-mediating"]).toBe(DECIDE_REFUSALS["engine-mediating"]);
+    expect(Object.keys(ACT_MESSAGES)).not.toContain("cleared");
+  });
+
+  it("the case's sentence for a cleared case whose act is open — yours, until the engine affirms it", () => {
+    expect(CASE_WORDS.clearedYours).toBe(
+      "cleared by the engine — yours to take; the engine affirms it when both parties have affirmed, unless you act first",
+    );
+  });
+
+  const clearedRow = (over: Partial<MediationRow> = {}) => queueRow({ referral: "cleared", verdict: verdict8({ action: "INVEST" }), ...over });
+  it.each([
+    ["nobody has touched it — the engine's, as today", clearedRow(), MEDIATOR, "cleared — the offering does not require a mediator", "plain"],
+    [
+      "held by a person — the holder, until when, why",
+      clearedRow({ holder: { kind: "held", by: "Priya S.", until: AT_14, reasonCode: "HOLD_AWAITING_DOCUMENTS" } }),
+      MEDIATOR,
+      "cleared — held by Priya S. until 14:00 UTC — awaiting documents",
+      "plain",
+    ],
+    [
+      "affirmed by a person — the decider and the reason",
+      clearedRow({ holder: { kind: "decided", act: "affirm", by: "Priya S.", reasonCode: "DECISION_REVIEWED_NO_CONCERN" } }),
+      MEDIATOR,
+      "cleared — affirmed by Priya S. · reviewed — no concern",
+      "plain",
+    ],
+    [
+      "refused by a person",
+      clearedRow({ state: "reverted", holder: { kind: "decided", act: "refuse", by: "Priya S.", reasonCode: "DECISION_SOURCE_OF_FUNDS_UNCLEAR" } }),
+      MEDIATOR,
+      "cleared — refused by Priya S. · source of funds unclear",
+      "plain",
+    ],
+    [
+      "its hold lapsed — a mediator's still, amber: a laid hand is final and the engine never resumes",
+      clearedRow({ holder: { kind: "hold-expired", by: "Priya S.", expiredAt: AT_14 } }),
+      MEDIATOR,
+      "cleared — hold expired 14:00 UTC — Priya S. · awaiting your decision",
+      "amber",
+    ],
+    [
+      "its hold lapsed — an auditor, plain",
+      clearedRow({ holder: { kind: "hold-expired", by: "Priya S.", expiredAt: AT_14 } }),
+      AUDITOR,
+      "cleared — hold expired 14:00 UTC — Priya S. · awaiting a mediator's decision",
+      "plain",
+    ],
+    [
+      "a party's held case — the reason withheld",
+      clearedRow({ party: true, holder: { kind: "held", by: "Priya S.", until: AT_14, reasonCode: null } }),
+      MEDIATOR,
+      "cleared — held by Priya S. until 14:00 UTC — the reason is not shown to a party",
+      "plain",
+    ],
+  ] as const)("verdictCell — a cleared case: %s", (_, row, reader, text, tone) => {
+    expect(verdictCell(row, reader)).toEqual({ text, tone });
   });
 });

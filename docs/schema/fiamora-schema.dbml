@@ -1,14 +1,14 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0062 (63 files), branch chain/halt-on-the-desk at commit 0 (SPEC-0005 chain chore 3), snapshot 0062_snapshot.json sha256 7859de799888f1f77a8253950a90e20487dc30cc18f1ef3dc332a755a169874f
-// Snapshot id d2c17e19-2e79-456c-878f-ab4a2ef787c2 (prev 0361f907-5b79-47c7-b4a3-a8dc9d023b11); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0063 (64 files), branch chain/the-interpreters-refusals at commit 0 (SPEC-0005 chain chore 4), snapshot 0063_snapshot.json sha256 62554bed6fd6fe52c93d855ad32151c8a18666a20548514137d634e7b9808d20
+// Snapshot id b804a392-5d0a-4b56-9f77-1288e75cba30 (prev d2c17e19-2e79-456c-878f-ab4a2ef787c2); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0062 (63 files), branch chain/halt-on-the-desk at commit 0 (SPEC-0005 chain chore 3), snapshot 0062_snapshot.json sha256 7859de799888f1f77a8253950a90e20487dc30cc18f1ef3dc332a755a169874f.
-  36 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
+  Fiamora schema as built — migrations 0000–0063 (64 files), branch chain/the-interpreters-refusals at commit 0 (SPEC-0005 chain chore 4), snapshot 0063_snapshot.json sha256 62554bed6fd6fe52c93d855ad32151c8a18666a20548514137d634e7b9808d20.
+  37 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
   Append-only by grant (SELECT, INSERT only): events, verdicts, ledger_entries, chain_evidence, chain_holdings_events, chain_events.
@@ -914,6 +914,33 @@ Table chain_jobs {
   '''
 }
 
+Table chain_mediation_hands {
+  id uuid [pk, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  settlement_id uuid [not null]
+  kind text [not null]
+  verdict_id uuid
+  until "timestamp with time zone"
+  seat_id uuid [not null]
+  user_id uuid [not null]
+  laid_at "timestamp with time zone" [not null, default: `now()`]
+
+  Indexes {
+    tenant_id [name: 'chain_mediation_hands_tenant_idx']
+    (tenant_id, settlement_id) [name: 'chain_mediation_hands_settlement_idx']
+  }
+
+  Note: '''
+  Created: migration 0063.
+  CHECK constraints:
+    - chain_mediation_hands_kind_check: "chain_mediation_hands"."kind" in ('hold', 'decision')
+    - chain_mediation_hands_datum_matches_kind: ("chain_mediation_hands"."kind" = 'hold' and "chain_mediation_hands"."until" is not null and "chain_mediation_hands"."verdict_id" is null) or ("chain_mediation_hands"."kind" = 'decision' and "chain_mediation_hands"."verdict_id" is not null and "chain_mediation_hands"."until" is null)
+  RLS: E+F (0063).
+  Policies: chain_mediation_hands_tenant_isolation.
+  Grants — fiamora_app: S I (0063) — append-only by grant: a laid hand is never revised; 0027's sibling, the desk telling the engine a fact; fiamora_chain: S (0063) — the interpreter reads whether a hand stands, and yields (ruling 9.3).
+  '''
+}
+
 Table chain_service_status {
   instance text [pk]
   runtime_spec_version bigint
@@ -1119,6 +1146,11 @@ Ref chain_issuer_accounts_tenant_id_tenants_id_fk: chain_issuer_accounts.tenant_
 Ref chain_issuer_accounts_tenant_entity_fk: chain_issuer_accounts.(tenant_id, legal_entity_id) > legal_entities.(tenant_id, id)
 Ref chain_jobs_tenant_id_tenants_id_fk: chain_jobs.tenant_id > tenants.id
 Ref chain_jobs_tenant_settlement_fk: chain_jobs.(tenant_id, settlement_id) > chain_settlements.(tenant_id, id)
+Ref chain_mediation_hands_tenant_id_tenants_id_fk: chain_mediation_hands.tenant_id > tenants.id
+Ref chain_mediation_hands_user_id_users_id_fk: chain_mediation_hands.user_id > users.id
+Ref chain_mediation_hands_tenant_settlement_fk: chain_mediation_hands.(tenant_id, settlement_id) > chain_settlements.(tenant_id, id)
+Ref chain_mediation_hands_tenant_seat_fk: chain_mediation_hands.(tenant_id, seat_id, user_id) > seats.(tenant_id, id, user_id)
+Ref chain_mediation_hands_tenant_verdict_fk: chain_mediation_hands.(tenant_id, verdict_id) > verdicts.(tenant_id, id)
 Ref chain_settlement_legs_tenant_id_tenants_id_fk: chain_settlement_legs.tenant_id > tenants.id
 Ref chain_settlement_legs_tenant_settlement_fk: chain_settlement_legs.(tenant_id, settlement_id) > chain_settlements.(tenant_id, id)
 Ref chain_settlements_tenant_id_tenants_id_fk: chain_settlements.tenant_id > tenants.id

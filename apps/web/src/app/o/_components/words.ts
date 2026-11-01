@@ -794,6 +794,9 @@ export const CASE_WORDS = {
   // THE SECOND RUN IS THE DECISION'S (addendum 3, #4): a hold judges nothing.
   notJudgedReferred: "settlement-time verdict: not yet judged — runs when a decision is made",
   noneYetYours: "decision: none yet — yours to make",
+  // A CLEARED CASE, ITS ACT OPEN (chain chore 4, ruling 9.4): whose it is, and until when — the decision card's
+  // last row, where the retired refusal `cleared` stood.
+  clearedYours: "cleared by the engine — yours to take; the engine affirms it when both parties have affirmed, unless you act first",
   noneYet: "decision: none yet",
   noHolds: "holds: none",
   // WHAT COMPLETES IT, BY NAME (addendum 3, #3): the one control a decided case that owes offers.
@@ -2388,10 +2391,14 @@ export interface ChainAnswerView {
   tail: string | null;
 }
 
-/** One row of a record card (`RecordList`): its key, its lines — and, for the chain's answer, the answer with its link. */
+/**
+ * One row of a record card (`RecordList`): its key, its lines — a line in its tone where it needs this reader (the
+ * decision line on a cleared case a person holds, chain chore 4's addendum 2, D) — and, for the chain's answer, the
+ * answer with its link.
+ */
 export interface CaseRow {
   key: string;
-  lines: readonly string[];
+  lines: readonly (string | ToneLine)[];
   answer?: ChainAnswerView;
 }
 
@@ -2497,27 +2504,34 @@ export function verdictCell(row: MediationRow, reader: SettlementsReader): ToneL
     }
     return { text: `${verdict.allowed ? "allowed" : "refused"} · ${verdictCodes(verdict)}`, tone: "plain" };
   }
-  if (row.referral === "referred") {
+  // A CLEARED CASE A PERSON HAS TAKEN (chain chore 4; addendum 1, D) — held, its hold lapsed, or decided — reads as a
+  // referred one does, under its own lead: it is a person's now, and the engine yields to them. One nobody touched
+  // stays the engine's, as before.
+  const taken = row.referral === "cleared" && row.holder.kind !== "not-held";
+  if (row.referral === "referred" || taken) {
+    const lead = row.referral === "referred" ? "referred" : "cleared";
     const holder = row.holder;
     if (holder.kind === "decided") {
       // WITHHELD FROM A PARTY before it left `platform`: the reason is null, and the party's sentence stands in for the grounds.
       if (holder.reasonCode === null) return { text: PARTY_WORDS.decision, tone: "plain" };
-      return { text: `referred — ${holder.act === "affirm" ? "affirmed" : "refused"} by ${holder.by} · ${reasonWords(holder.reasonCode)}`, tone: "plain" };
+      return { text: `${lead} — ${holder.act === "affirm" ? "affirmed" : "refused"} by ${holder.by} · ${reasonWords(holder.reasonCode)}`, tone: "plain" };
     }
     if (holder.kind === "held") {
       const why = holder.reasonCode === null ? PARTY_WORDS.reason : reasonWords(holder.reasonCode);
-      return { text: `referred — held by ${holder.by} until ${hhmm(holder.until)} UTC — ${why}`, tone: "plain" };
+      return { text: `${lead} — held by ${holder.by} until ${hhmm(holder.until)} UTC — ${why}`, tone: "plain" };
     }
     // A1(d): NO LONGER PENDING, nobody can decide it — the gate's own sentence, muted, for everyone.
-    if (row.state !== "pending") return { text: `referred — ${DECIDE_REFUSALS["not-pending"]}`, tone: "muted" };
-    if (row.party) return { text: `referred — ${VERDICT_WORDS.awaitingMediator}`, tone: "plain" };
+    if (row.state !== "pending") return { text: `${lead} — ${DECIDE_REFUSALS["not-pending"]}`, tone: "muted" };
+    if (row.party) return { text: `${lead} — ${VERDICT_WORDS.awaitingMediator}`, tone: "plain" };
     // A1: WHO MAY DECIDE IT — amber for a reader who mediates; the party's words, plain, for one who does not.
     const whose = reader.mediates ? VERDICT_WORDS.awaitingYours : VERDICT_WORDS.awaitingMediator;
     const tone = reader.mediates ? "amber" : "plain";
     if (holder.kind === "hold-expired") {
-      return { text: `hold expired ${hhmm(holder.expiredAt)} UTC — ${holder.by} · ${whose}`, tone };
+      // A REFERRED case's expired hold leads with the hold, as 8a wrote it; a cleared one keeps its lead before it.
+      const expired = `hold expired ${hhmm(holder.expiredAt)} UTC — ${holder.by} · ${whose}`;
+      return { text: lead === "referred" ? expired : `${lead} — ${expired}`, tone };
     }
-    return { text: `referred — ${whose}`, tone };
+    return { text: `${lead} — ${whose}`, tone };
   }
   if (row.referral === "cleared") return { text: VERDICT_WORDS.cleared, tone: "plain" };
   if (!verdict) return { text: VERDICT_WORDS.notJudged, tone: "plain" };
@@ -2625,8 +2639,20 @@ export function legCells(leg: CaseLeg): LegView {
   };
 }
 
+/**
+ * WHO HOLDS A CASE NOBODY HAS DECIDED, from its newest hold (chain chore 4; addendum 2, D) — the queue's own
+ * `holder` shape, so the decision line and the Verdict cell say a hold in the same words. A hold the decision
+ * ended, or one renewed by a later, is no holder here: the decision, or the newer hold, is.
+ */
+function holdHolderOf(file: CaseFile): CaseHolder {
+  const [newest] = file.holds;
+  if (newest?.status === "in force") return { kind: "held", by: newest.by, until: newest.until, reasonCode: newest.reasonCode };
+  if (newest?.status === "expired") return { kind: "hold-expired", by: newest.by, expiredAt: newest.until };
+  return { kind: "not-held" };
+}
+
 /** The decision's lines, as the case file said them, the first without its label: a person's, a referred case's none yet, the engine's or the operator's. */
-function decisionValueLines(file: CaseFile): string[] {
+function decisionValueLines(file: CaseFile): (string | ToneLine)[] {
   if (file.personDecision) {
     const [first = "", ...rest] = decisionLines(file.personDecision, file.completion);
     return [first === PARTY_WORDS.decision ? afterLabel(first, "decision: ") : afterLabel(first, "decision recorded: "), ...rest];
@@ -2637,6 +2663,16 @@ function decisionValueLines(file: CaseFile): string[] {
   // UNDER THE ORDER-TIME VERDICT IT WAITS FOR THE MEDIATOR (R-11): "affirmed" only once the mediator's leg reads so.
   const mediatorAffirmed = file.legs.length > 0 && file.legs.every((leg) => leg.mediatorStatus === "affirmed");
   if (file.kind === "issuance" && decided.action === "INVEST" && decided.allowed && !mediatorAffirmed) {
+    // A CLEARED CASE A PERSON HOLDS (chain chore 4; addendum 2, D — R-52): the line follows the hand. The engine
+    // yields to it, so "level 1 affirms" would be false; A1's tone — amber for the reader whose act it is, plain for
+    // anyone else, a party among them. No hand: as before. A person's decision: the branch above, as it stands.
+    const holder = file.referral.kind === "cleared" && file.state === "pending" ? holdHolderOf(file) : null;
+    if (holder?.kind === "held" || holder?.kind === "hold-expired") {
+      const yours = file.act?.kind === "open";
+      const hand = holder.kind === "held" ? `held by ${holder.by} until ${hhmm(holder.until)} UTC` : `hold expired ${hhmm(holder.expiredAt)} UTC — ${holder.by}`;
+      const whose = yours ? VERDICT_WORDS.awaitingYours : VERDICT_WORDS.awaitingMediator;
+      return [{ text: `pending — ${hand} — the engine stands down · ${whose}`, tone: yours ? "amber" : "plain" }];
+    }
     return ["pending — level 1 affirms against the order-time verdict once both parties have affirmed"];
   }
   const whose = file.kind === "issuance" && decided.allowed ? "the platform affirmed against it (level 1)" : `the operator's ${decided.allowed ? "verdict" : "refusal"}`;
@@ -2673,6 +2709,9 @@ export function decisionCardRows(file: CaseFile): readonly CaseRow[] {
         : { key: k.chain, lines: [file.chainStatus === null ? "no status published yet" : chainStatusWords(file.chainStatus)] },
     );
   }
+  // A CLEARED CASE WITH ITS ACT OPEN (chain chore 4, ruling 9.4): whose it is, and until when, last — where the
+  // retired refusal stood.
+  if (file.act?.kind === "open" && file.referral.kind === "cleared") rows.push({ key: k.act, lines: [CASE_WORDS.clearedYours] });
   if (file.act?.kind === "closed" && file.act.refusal !== "decided") rows.push({ key: k.act, lines: [DECIDE_REFUSALS[file.act.refusal]] });
   return rows;
 }

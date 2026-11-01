@@ -19,6 +19,7 @@
  * more. Inventing a richer view now would be inventing PR 5's design without
  * PR 5's screen in front of it.
  */
+import type { Refusal } from "./errors";
 import type { VerdictOutcome } from "./refs";
 
 /** `chainAssetFor(assetRef)` — the chain identity of a domain asset. */
@@ -423,7 +424,10 @@ export interface IngestedSettlementView {
   readonly raisedAt: Date | null;
   readonly legs: readonly IngestedLegView[];
   /**
-   * True when EVERY party on EVERY leg resolves to an account we provisioned.
+   * True when EVERY party on EVERY leg resolves to an account we provisioned —
+   * an investor's or an issuer's: known by `partyOf`, the leg's `sender` and
+   * `receiver` refs, never by the participation ids, which name no issuer
+   * (R-48, chain chore 4, ruling 9.6). False for a settlement with no legs read.
    *
    * False is R2's default-refuse trigger — an unknown counterparty — but it is
    * a FACT here rather than a decision: the refusal is `platform`'s to make and
@@ -516,6 +520,19 @@ export interface MediateJobRead {
   /** The failed rows under the same reference, newest first. */
   readonly history: readonly MediateJobView[];
 }
+
+/**
+ * A PERSON'S HAND ON A SETTLEMENT — chain chore 4, ruling 9.2: what the desk's
+ * act tells the engine, and all it tells it. A hold carries its `until`; a
+ * decision the verdict the person recorded. The seat and the person ride the
+ * seat's key, as a hold's and a decision's do.
+ */
+export type MediationHand =
+  | { readonly kind: "hold"; readonly until: Date; readonly seatId: string; readonly userId: string }
+  | { readonly kind: "decision"; readonly verdictId: string; readonly seatId: string; readonly userId: string };
+
+/** A hand laid — its row's id — or the seam's refusal: `UnknownSettlement`, `EngineMediating`. */
+export type LaidHand = { readonly outcome: "laid"; readonly handId: string } | Refusal;
 
 /**
  * EVERY SETTLEMENT OF ONE ASSET, OF BOTH ORIGINS — the Mediate tab's input

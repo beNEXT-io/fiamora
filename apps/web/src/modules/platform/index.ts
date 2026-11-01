@@ -1832,6 +1832,11 @@ function gateOf(facts: {
   actorUserId: string;
   decided: boolean;
   referral: "cleared" | "referred" | null;
+  /**
+   * The engine has a cleared case's affirmation in flight (chain chore 4) — `engineMediating`'s answer, read
+   * where the facts are read; `false` from a caller whose gates close earlier.
+   */
+  engineMediating: boolean;
 }): DecideRefusalKey | null {
   if (!facts.seated) return "no-seat";
   if (!facts.settlement) return "unknown";
@@ -1839,11 +1844,34 @@ function gateOf(facts: {
   // I-6 BEFORE "decided": a party is refused as a party, and never runs another person's heal.
   if (facts.investorUserId === facts.actorUserId) return "party";
   if (facts.decided) return "decided";
-  if (facts.referral === null) return "before-w1";
-  if (facts.referral !== "referred") return "cleared";
+  // NOT PENDING FIRST (chain chore 4; addendum 2, B): a settled case says the true thing — before W1 or after it —
+  // and only a PENDING case from before W1 reaches its sentence.
   if (facts.settlement.domainState !== "pending") return "not-pending";
-  if (facts.settlement.verdictId !== null) return "carries-verdict";
+  // BEFORE W1: no referral — not a person's; the engine's or the operator's recovery (R-16, R-50).
+  if (facts.referral === null) return "before-w1";
+  // A REFERRED case's verdict is a person's answer already; a CLEARED case carries its birth verdict by construction.
+  if (facts.referral === "referred" && facts.settlement.verdictId !== null) return "carries-verdict";
+  // A CLEARED CASE IS A PERSON'S TO TAKE (ruling 9.4) — unless the engine's own affirmation is in flight.
+  if (facts.referral === "cleared" && facts.engineMediating) return "engine-mediating";
   return null;
+}
+
+/**
+ * IS THE ENGINE MEDIATING THIS CLEARED CASE (chain chore 4; addendum 1, I) — the fact `gateOf` reads for
+ * `engine-mediating`: a cleared case, pending, carrying its birth verdict, whose `mediate` under
+ * `<settlement>:<verdict>` is LIVE — `mediateJobFor`'s job, the row that is not failed. A `done` one refuses
+ * too: its affirmation has landed, and the settlement's state will follow the watcher. A `failed` one admits:
+ * the engine's answer was no answer, and a person's hand is right there. `false` for every other case — the
+ * gate never reaches the clause for them.
+ */
+async function engineMediating(
+  tenantId: string,
+  settlement: { id: string; domainState: SettlementState; verdictId: string | null },
+  referral: "cleared" | "referred" | null,
+): Promise<boolean> {
+  if (referral !== "cleared" || settlement.domainState !== "pending" || settlement.verdictId === null) return false;
+  const read = await new ChainSeam().mediateJobFor({ tenantId, settlementId: settlement.id }, { tenantId, verdictId: settlement.verdictId });
+  return read.job !== null;
 }
 
 /** A chain party as the platform names it. */
@@ -2303,6 +2331,8 @@ export async function readCaseFile(
         actorUserId: viewerUserId,
         decided: decidedRow !== undefined,
         referral: referralRow?.outcome ?? null,
+        // THE ENGINE'S FACT, as `decide` reads it (chain chore 4): the form appears exactly where the act is admitted.
+        engineMediating: await engineMediating(scope.tenantId, settlement, referralRow?.outcome ?? null),
       });
       act =
         refusal === "decided" && personDecision && (personDecision.owes.raise || personDecision.owes.money || lostEvent)
@@ -2345,7 +2375,7 @@ export async function readCaseFile(
   // THE ACT THROUGH `gateOf` (desk chore 8c, §0.2): the one definition — `no-seat` first, then `external` for the
   // mediator. It never admits one raised by others; were it to, the case file would not invent an act.
   const externalRefusal = viewerUserId
-    ? gateOf({ seated: mediates, settlement, investorUserId: null, actorUserId: viewerUserId, decided: false, referral: null })
+    ? gateOf({ seated: mediates, settlement, investorUserId: null, actorUserId: viewerUserId, decided: false, referral: null, engineMediating: false })
     : null;
   return {
     ...common,
@@ -7277,6 +7307,11 @@ async function raiseChainWork(
    *
    * NULL FOR A REFERRED ORDER (SPEC-0005 W1): the intent then carries no
    * verdict, and the settlement is born without one.
+   *
+   * ALWAYS ALLOWING WHERE IT RIDES: this runs for an accepted order alone, so
+   * the letter mapped below is `approved`. The seam now refuses a `rejected`
+   * one (`RefusingVerdict`, chain chore 4, R-14), and the gateway too — what a
+   * caller might one day pass is refused at both doors, not trusted here.
    */
   verdict: { verdictId: string; allowed: boolean } | null,
 ): Promise<ChainRaiseOutcome> {
@@ -7741,6 +7776,20 @@ export function settlementJudgmentReference(settlementId: string): string {
  * establishing one is an authority question and this composition is not the
  * place that answers it (invariant 1).
  */
+/**
+ * How a settlement-time judgment may meet a settlement that already carries a verdict (chain chore 4).
+ *
+ * By default it may not: a verdict on the settlement is a judgment made, and the operator's recovery scripts and
+ * the referred path both meet only settlements that carry none. `overBirthVerdict` is the cleared case's: born with
+ * its order's own INVEST verdict (R-10), which is an order-time judgment, so when a person takes the case the
+ * rules' second run is still to make — and the ratchet (I-14) needs it. Exactly the order's own verdict may stand
+ * then; any other is a judgment made, and still refuses.
+ */
+export interface SettlementJudgmentOptions {
+  /** The settlement may carry its order's own verdict — a cleared case's birth verdict. */
+  readonly overBirthVerdict?: boolean;
+}
+
 /** The rules' answer for a platform settlement, unrecorded — what `judgeSettlement` records and the provisional reading prints. */
 export interface SettlementEvaluation {
   settlementId: string;
@@ -7759,7 +7808,7 @@ export interface SettlementEvaluation {
  * as before; the case file calls it for the provisional reading, which is
  * recomputed on every view and never a verdict row.
  */
-async function evaluateSettlement(tenantId: string, orderId: string): Promise<SettlementEvaluation> {
+async function evaluateSettlement(tenantId: string, orderId: string, options: SettlementJudgmentOptions = {}): Promise<SettlementEvaluation> {
   // THE SETTLEMENT THROUGH THE SEAM, never through its tables. Iron rule 5:
   // `platform` orchestrates and `chain` decides; a join across that line here
   // would be the boundary quietly gone. The seam answers by ORDER, which is
@@ -7776,18 +7825,20 @@ async function evaluateSettlement(tenantId: string, orderId: string): Promise<Se
         `judged through the operator's queue, where ruling 31 put that decision.`,
     );
   }
-  if (settlement.verdictId) {
-    throw new Error(
+  const alreadyJudged = () =>
+    new Error(
       `settlement ${settlement.id} already carries verdict ${settlement.verdictId} — a second ` +
         `judgment is not this act's to make`,
     );
-  }
+  if (settlement.verdictId && !options.overBirthVerdict) throw alreadyJudged();
 
   // AND THE REST FROM `platform`'s OWN TABLES.
   const facts = await withTenant(tenantId, async (tx) => {
     const rows = await tx
       .select({
         participationId: orders.participationId,
+        // THE ORDER'S OWN VERDICT — a cleared case's birth verdict, the one a settlement may carry here (chain chore 4).
+        orderVerdictId: orders.verdictId,
         tokens: orders.tokens,
         offeringId: offerings.id,
         rulesetVersion: offerings.rulesetVersion,
@@ -7817,6 +7868,9 @@ async function evaluateSettlement(tenantId: string, orderId: string): Promise<Se
     return rows[0] ?? null;
   });
   if (!facts) throw new Error(`order ${orderId} is not in tenant ${tenantId}`);
+  // OVER ITS BIRTH VERDICT ONLY (chain chore 4): the order-time verdict it was born with is no settlement-time
+  // judgment, so the second run is still to make; any other verdict on it is one, and stands.
+  if (settlement.verdictId && settlement.verdictId !== facts.orderVerdictId) throw alreadyJudged();
   const subjectId = facts.userId;
   if (!subjectId) throw new Error(`the order's participation names no user`);
   if (!facts.rulesetVersion) {
@@ -7859,9 +7913,10 @@ async function evaluateSettlement(tenantId: string, orderId: string): Promise<Se
 export async function judgeSettlement(
   tenantId: string,
   orderId: string,
+  options: SettlementJudgmentOptions = {},
 ): Promise<SettlementJudgment> {
   // THE READING — `evaluateSettlement`, a pure extraction: the same reads in the same order (W2 §4.11).
-  const { settlementId, outcome, rulesetVersion, offeringId, tokens, subjectId } = await evaluateSettlement(tenantId, orderId);
+  const { settlementId, outcome, rulesetVersion, offeringId, tokens, subjectId } = await evaluateSettlement(tenantId, orderId, options);
 
   const { verdictId, deduplicated } = await recordVerdict({
     tenantId,
@@ -7939,10 +7994,15 @@ export const DECIDE_REFUSALS = {
   external: "raised by others — the operator's to refuse",
   party: "you are a party to this settlement",
   decided: "decided already",
-  cleared: "cleared — the engine's to affirm",
-  "before-w1": "before W1 — the engine's",
+  // A CASE FROM BEFORE W1 IS NOT A PERSON'S (chain chore 4; addendum 2, B — R-50): it has no referral. One born
+  // with its order's verdict (between chain chore 1 and W1) the engine affirms; one born with none is the
+  // operator's recovery, `platform-affirm.mts`. One key, one sentence true of both.
+  "before-w1": "before W1 — not a person's: the engine's where it carries a verdict, the operator's recovery where it carries none",
   "not-pending": "no longer pending — nothing is left to decide",
   "carries-verdict": "it carries a verdict already — the key has its answer",
+  // A CLEARED CASE IS A PERSON'S TO TAKE (chain chore 4, ruling 9.4) — `cleared` retired — unless the engine's own
+  // affirmation is already in flight: its `mediate` live, queued or done (addendum 1, I).
+  "engine-mediating": "the engine's affirmation is in flight — too late to take it",
   // "COMPLETE THE DECISION" ON A CASE NOBODY DECIDED (addendum 3, #3).
   "not-decided": "no decision yet — there is nothing to complete",
   ratchet: "the settlement-time verdict refused — affirm is closed; refuse or hold",
@@ -8048,7 +8108,9 @@ async function orderBehind(tenantId: string, orderId: string) {
 
 /**
  * A PERSON'S ACT ON A REFERRED SETTLEMENT — SPEC-0005 W1: affirm, refuse or
- * hold, under the mediator seat on its asset, with a reason code and a note.
+ * hold, under the mediator seat on its asset, with a reason code and a note —
+ * and, since chain chore 4 (ruling 9.4), ON A CLEARED ONE: the engine's to
+ * affirm unless a person takes it, which these three acts do.
  *
  * (1) THE GATES, each a `DecideRefusal` in the sentence the page prints, and
  * nothing written before one:
@@ -8060,14 +8122,24 @@ async function orderBehind(tenantId: string, orderId: string) {
  *   - the person is not the investor behind the order (I-6), by user id;
  *   - no decision yet — and where there is one, whatever it still owes is
  *     completed first (`completeDecision`), so the next attempt is the heal;
- *   - referred: a cleared case or one born before W1 is the engine's to affirm
- *     (R-16), and the gateway reads no table of the desk's to be told otherwise;
- *   - pending, and carrying no verdict;
+ *   - a referral: a case born before W1 has none and no verdict to sign — the
+ *     operator's recovery (`platform-affirm.mts`) is its path (R-16);
+ *   - pending — a settled case says so before any verdict clause;
+ *   - a referred case carrying no verdict; a cleared one whose engine is not
+ *     already affirming it (`engineMediating`: its `mediate` live, queued or
+ *     done — a failed one admits);
  *   - the act's own terms: a reason from its list, a note for "other", a
  *     hold's hours.
- * (2) A HOLD writes its row and raises nothing: a note for people, never a lock
- * on the chain — and it judges NOTHING (addendum 3, #4): no second run, so a
- * hold, however old, cannot stand in for the rules at the moment of decision.
+ * EVERY ACT LAYS ITS HAND (chain chore 4, rulings 9.2, 9.5): `ChainSeam.layHand`
+ * in the act's own transaction, first, under the settlement's lock — the one
+ * fact the engine reads, so it raises no `mediate` of its own once a person
+ * has the case; refused `EngineMediating` while it already does, and that
+ * refusal, thrown inside the transaction, takes the act's row back with it.
+ * (2) A HOLD writes its hand and its row and raises nothing: a note for people
+ * and a hand the engine yields to, never a lock on the chain's signature — and
+ * it judges NOTHING (addendum 3, #4): no second run, so a hold, however old,
+ * cannot stand in for the rules at the moment of decision. Its expiry and its
+ * hand's `until` are one instant, computed once on the database's clock.
  * (3) THE RULES' SECOND RUN, AT THE DECISION — affirm or refuse —
  * `judgeSettlement`, recorded once under `settlement.judged:<id>`, made INSIDE
  * the deciding request; and THE RATCHET (I-14) judges the decision against it:
@@ -8142,6 +8214,8 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
     actorUserId: input.actorUserId,
     decided: decided !== undefined,
     referral: referral?.outcome ?? null,
+    // THE ENGINE'S FACT, read where the facts are read (chain chore 4): a cleared case's live `mediate`.
+    engineMediating: settlement ? await engineMediating(tenantId, settlement, referral?.outcome ?? null) : false,
   });
   // A DECIDED CASE IS COMPLETED BEFORE IT IS REFUSED: whatever its decision
   // still owes — its event, the raise, a refusal's money — the next attempt
@@ -8160,10 +8234,20 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
   const hours = input.holdHours ?? HOLD_HOURS.default;
   if (input.act === "hold" && (hours < 1 || hours > HOLD_HOURS.max)) throw new DecideRefusal("hours");
 
-  // (2) A HOLD: its row, its event, and nothing raised — nor judged.
+  // (2) A HOLD: its hand and its row, its event, and nothing raised — nor judged.
   if (input.act === "hold") {
-    const [hold] = await withTenant(tenantId, (tx) =>
-      tx
+    const hold = await withTenant(tenantId, async (tx) => {
+      // ONE INSTANT, COMPUTED ONCE AND BOUND TWICE (chain chore 4): the hold's expiry and its hand's `until`, on
+      // the database's clock — `created_at` is the same transaction's now().
+      const clock = await tx.execute(sql`select now() + make_interval(hours => ${hours}::int) as until`);
+      const [read] = clock.rows as Array<{ until: Date | string }>;
+      if (!read) throw new Error("the database's clock answered nothing");
+      const until = read.until instanceof Date ? read.until : new Date(read.until);
+      // THE HAND FIRST, under the settlement's lock (rulings 9.2, 9.5): refused while the engine mediates, and the
+      // throw takes this transaction back — no hold is written beside a refused hand.
+      const laid = await new ChainSeam().layHand(tx, { tenantId, settlementId: settlement.id }, { kind: "hold", until, seatId: seat.id, userId: input.actorUserId });
+      if (laid.outcome === "refused") throw new DecideRefusal(laid.code === "EngineMediating" ? "engine-mediating" : "unknown");
+      const [row] = await tx
         .insert(holds)
         .values({
           tenantId,
@@ -8172,11 +8256,11 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
           userId: input.actorUserId,
           reasonCode: input.reasonCode,
           note: note === "" ? null : note,
-          // THE DATABASE'S CLOCK, both ends: `created_at` is the same now().
-          expiresAt: sql`now() + make_interval(hours => ${hours}::int)`,
+          expiresAt: until,
         })
-        .returning({ id: holds.id, expiresAt: holds.expiresAt }),
-    );
+        .returning({ id: holds.id, expiresAt: holds.expiresAt });
+      return row;
+    });
     if (!hold) throw new Error(`the hold on settlement ${settlement.id} wrote no row`);
     await recordEvent({
       tenantId,
@@ -8193,7 +8277,8 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
   }
 
   // (3) THE RULES' SECOND RUN, once — at the decision — and THE RATCHET over it.
-  const judged = await judgeSettlement(tenantId, order.id);
+  // A CLEARED CASE CARRIES ITS BIRTH VERDICT, the order's own (chain chore 4): the second run is made over it.
+  const judged = await judgeSettlement(tenantId, order.id, { overBirthVerdict: referral.outcome === "cleared" });
   if (input.act === "affirm" && !judged.allowed) {
     throw new DecideRefusal(
       "ratchet",
@@ -8229,12 +8314,22 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
   // verdict already under it is no earlier attempt's — it cannot exist.
   if (recorded.deduplicated) throw new Error(`decision ${decisionId}'s verdict converged on one recorded before it was minted`);
 
-  // THEN THE ROW, under the same id, carrying its verdict's letter (#9). One
-  // per settlement, and the constraint is the rule: a decision that lands
-  // between the gate above and this insert wins, and this attempt's verdict is
-  // left inert — no row names it.
-  const [row] = await withTenant(tenantId, (tx) =>
-    tx
+  // THEN THE HAND AND THE ROW, in one transaction, the row under the same id,
+  // carrying its verdict's letter (#9). THE HAND FIRST, naming the verdict just
+  // recorded, under the settlement's lock (chain chore 4, rulings 9.2, 9.5) —
+  // refused while the engine mediates. One row per settlement, and the
+  // constraint is the rule: a decision that lands between the gate above and
+  // this insert wins, this attempt's verdict is left inert — no row names it —
+  // and the refusal is thrown INSIDE the transaction, so the hand goes back
+  // with it: no hand stands for a decision that is not this one.
+  const row = await withTenant(tenantId, async (tx) => {
+    const laid = await new ChainSeam().layHand(
+      tx,
+      { tenantId, settlementId: settlement.id },
+      { kind: "decision", verdictId: recorded.verdictId, seatId: seat.id, userId: input.actorUserId },
+    );
+    if (laid.outcome === "refused") throw new DecideRefusal(laid.code === "EngineMediating" ? "engine-mediating" : "unknown");
+    const [written] = await tx
       .insert(decisions)
       .values({
         id: decisionId,
@@ -8250,9 +8345,10 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
         note: note === "" ? null : note,
       })
       .onConflictDoNothing({ target: [decisions.tenantId, decisions.settlementId] })
-      .returning({ id: decisions.id }),
-  );
-  if (!row) throw new DecideRefusal("decided");
+      .returning({ id: decisions.id });
+    if (!written) throw new DecideRefusal("decided");
+    return written;
+  });
 
   // THEN WHAT THE DECISION OWES — its event, the raise, and for a refusal the money.
   const done = await completeDecision(
@@ -8543,6 +8639,8 @@ export async function completeDecided(
     actorUserId,
     decided: decided !== undefined,
     referral: "referred",
+    // ITS GATES CLOSE EARLIER (chain chore 4): completion reads only the seat, the case and the party.
+    engineMediating: false,
   });
   if (refusal !== null && COMPLETION_GATES.includes(refusal)) throw new DecideRefusal(refusal);
   if (!settlement || !order || !decided) throw new DecideRefusal("not-decided");
@@ -8809,11 +8907,15 @@ export async function refuseIngestedSettlement(input: {
       settlementRef: settlement.settlementRef,
       assetId: settlement.assetId,
       allPartiesKnown: settlement.allPartiesKnown,
+      // EACH LEG'S PARTIES AS THE PAGE PRINTS THEM (R-48, chain chore 4): the seam's refs — an issuer by its entity,
+      // an investor by participation, a stranger unknown — beside the participation ids, which name no issuer.
       legs: settlement.legs.map((l) => ({
         legId: l.legId,
         amount: l.amount.toString(),
         senderParticipationId: l.senderParticipationId,
         receiverParticipationId: l.receiverParticipationId,
+        sender: l.sender,
+        receiver: l.receiver,
       })),
     },
     reference: refusalReference(settlement.id),
@@ -9484,7 +9586,8 @@ export interface Inbox {
  * the Mediate tab's own row-building (`queueRowsOf`) over each asset's
  * settlements, through the seam, filtered to the acts that are open as
  * `gateOf` says (`openActs`; addendum 1, ruling 8): referred and undecided,
- * pending, no verdict carried. Held and hold-expired rows are open rows with
+ * pending, no verdict carried — or cleared and held by a person (chain chore
+ * 4), the hold in force or lapsed. Held and hold-expired rows are open rows with
  * their marker; the viewer's own case is listed without its grounds, as the
  * tab lists it. In the tab's order across the set — a hold expired at the top,
  * then oldest first — each with its asset named.
@@ -9579,29 +9682,47 @@ export async function inboxFor(desk: Desk, viewerUserId: string): Promise<Inbox>
 /**
  * THE ACT IS OPEN, AS `gateOf` SAYS IT (W3; addendum 1, ruling 8): a
  * settlement of ours with an order behind it, its domain state `pending`, no
- * verdict carried (R-16), its referral `referred` and no decision made. Read
- * from `platform`'s own rows — the referrals by order, the decisions by
- * settlement — and nothing else: no verdicts, no names, no holds. A party's
- * own case is still open (it is listed without its grounds; I-6 keeps the act
- * from them in the case file), and a held one is open with its marker. The
- * Inbox's rows and the shell's count both ask this, so they cannot disagree.
+ * decision made, and either its referral `referred` with no verdict carried
+ * (R-16), or cleared and held by a person (chain chore 4). Read from
+ * `platform`'s own rows — the referrals by order, the decisions and the holds
+ * by settlement — and nothing else: no verdicts, no names. A party's own case
+ * is still open (it is listed without its grounds; I-6 keeps the act from them
+ * in the case file), and a held one is open with its marker. The Inbox's rows
+ * and the shell's count both ask this, so they cannot disagree.
+ *
+ * A CLEARED CASE A PERSON HAS HELD IS THEIRS TO FINISH (chain chore 4;
+ * addendum 1, C). A cleared case is the engine's until a person takes it, and
+ * a laid hand is final (ruling 9.3) — so a held cleared case, its hold in force
+ * or lapsed, is in nobody's queue unless it is here. The hold is the desk's own
+ * row, read here; the hand beside it is the engine's, read there. A lapsed one
+ * comes to the top as `queueOrder` orders every expired hold.
  */
 async function openActs(tenantId: string, settlements: readonly AssetSettlementView[]): Promise<AssetSettlementView[]> {
-  const ours = settlements.filter((s) => s.origin === "platform" && s.orderId !== null && s.domainState === "pending" && s.verdictId === null);
+  const ours = settlements.filter((s) => s.origin === "platform" && s.orderId !== null && s.domainState === "pending");
   if (ours.length === 0) return [];
   const read = await withTenant(tenantId, async (tx) => ({
-    referred: await tx
-      .select({ orderId: referrals.orderId })
+    referrals: await tx
+      .select({ orderId: referrals.orderId, outcome: referrals.outcome })
       .from(referrals)
-      .where(and(inArray(referrals.orderId, ours.map((s) => s.orderId as string)), eq(referrals.outcome, "referred"))),
+      .where(inArray(referrals.orderId, ours.map((s) => s.orderId as string))),
     decided: await tx
       .select({ settlementId: decisions.settlementId })
       .from(decisions)
       .where(inArray(decisions.settlementId, ours.map((s) => s.id))),
+    held: await tx
+      .selectDistinct({ settlementId: holds.settlementId })
+      .from(holds)
+      .where(inArray(holds.settlementId, ours.map((s) => s.id))),
   }));
-  const referred = new Set(read.referred.map((row) => row.orderId));
+  const outcomeOf = new Map(read.referrals.map((row) => [row.orderId, row.outcome]));
   const decided = new Set(read.decided.map((row) => row.settlementId));
-  return ours.filter((s) => referred.has(s.orderId as string) && !decided.has(s.id));
+  const held = new Set(read.held.map((row) => row.settlementId));
+  return ours.filter((s) => {
+    if (decided.has(s.id)) return false;
+    const outcome = outcomeOf.get(s.orderId as string);
+    if (outcome === "referred") return s.verdictId === null;
+    return outcome === "cleared" && held.has(s.id);
+  });
 }
 
 /** The assets the desk's person mediates at its operator — `resolveDesk` reads live seats only, so these are live by construction (ruling 19). */

@@ -127,6 +127,24 @@ export const REFUSAL_CODES = [
    * settlement rather than a second.
    */
   "AssetNotOnChain",
+  /**
+   * A settle intent carrying a refusing verdict — R-14 (chain chore 4, ruling
+   * 9.1), the seam's door. A rejected order raises no settlement, and a
+   * settlement born with a verdict is born cleared, so no caller should write
+   * this; refused before any other check, and before the enqueue, so the job
+   * the gateway's door would fail never exists. The gateway refuses it too
+   * (`settle_verdict`), for a job that reaches it some other way.
+   */
+  "RefusingVerdict",
+  /**
+   * A person's hand refused because the engine's own affirmation is in flight
+   * — chain chore 4 (rulings 9.2, 9.4). A live `mediate` under the
+   * settlement's own `<settlement>:<verdict>` — queued, running or done — means
+   * the engine already has it; a person's hand laid now would race a signature
+   * that is coming or has come. Decided from this module's own table, never an
+   * eligibility question: whether a person may act at all is `platform`'s.
+   */
+  "EngineMediating",
 ] as const;
 
 export type RefusalCode = (typeof REFUSAL_CODES)[number];

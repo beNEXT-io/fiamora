@@ -978,6 +978,9 @@ const TENANT_TABLES = [
   // W1's DESK ROWS: a decision names its verdict and its seat, a hold its seat, a referral its order.
   "decisions",
   "holds",
+  // A PERSON'S HAND (chain chore 4, 0063): it names a settlement, a seat and a
+  // verdict, and is laid by the same acts as the two rows above it.
+  "chain_mediation_hands",
   "referrals",
   // What the desk's act writes beside them: its events and the refusal's reversal.
   "events",
@@ -1231,9 +1234,12 @@ async function plantSettlement(
   for (const job of s.jobs ?? []) {
     // A `mediate` keys on its settlement and its verdict (`seam.mediate`); a revert or an affirm on its side.
     const domainRef = job.verdict ? `${s.id}:${job.verdict}` : job.side === null ? s.id : `${s.id}:${job.side}`;
+    // A FAILED JOB AS THE GATEWAY LEAVES ONE (chain chore 4's review): `jobs::failed` always schedules its retry, and a
+    // failed row with none is one that ended — a yield — which the count of failing jobs leaves out.
     await owner.query(
-      `insert into chain_jobs (id, tenant_id, kind, domain_ref, params, state, settlement_id, attempts, last_error, created_at, last_attempt_at)
-       values (coalesce($1::uuid, gen_random_uuid()), $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $10)`,
+      `insert into chain_jobs (id, tenant_id, kind, domain_ref, params, state, settlement_id, attempts, last_error, created_at, last_attempt_at, next_attempt_at)
+       values (coalesce($1::uuid, gen_random_uuid()), $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $10,
+               case when $6 = 'failed' then $10::timestamptz + interval '30 seconds' end)`,
       [job.id ?? null, tenant, job.kind, domainRef, job.params ? JSON.stringify(job.params) : null, job.state, s.id, job.attempts, job.lastError, job.createdAt],
     );
   }
@@ -1566,7 +1572,7 @@ export async function sweepDeskWorld(owner: Pool, w: MediationWorld): Promise<Re
   const like = `${w.ns.prefix}-%`;
   const desk: Record<string, number> = {};
   for (const table of [
-    "exceptions", "attestations", "referrals", "decisions", "holds", "events", "ledger_entries", "ledger_accounts", "rulesets", "seat_invitations", "seats", "memberships",
+    "exceptions", "attestations", "referrals", "decisions", "holds", "chain_mediation_hands", "events", "ledger_entries", "ledger_accounts", "rulesets", "seat_invitations", "seats", "memberships",
   ] as const) {
     const { rows: present } = await owner.query<{ present: boolean }>(`select to_regclass($1) is not null as present`, [`public.${table}`]);
     if (!present[0]?.present) {

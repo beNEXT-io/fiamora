@@ -1503,6 +1503,9 @@ pub enum JobOutcome {
     Done,
     /// A precondition was not met; the job is back in the queue for a later drain.
     Deferred,
+    /// The job yielded to a person's hand and will never run (chain chore 4's
+    /// review, ruling 9.3): failed, with no retry scheduled, the line its record.
+    Yielded(String),
 }
 
 /// Dispatches one claimed job to its runner.
@@ -1610,6 +1613,12 @@ pub async fn claim_and_run_with(
         // ran as complete, which is what the first draft did.
         Ok(JobOutcome::Deferred) => {
             println!("  job deferred — waiting for a precondition");
+        }
+        // NEITHER DONE NOR FAILING: the engine's job yielded to a person's hand, and
+        // ends — `failed` with no retry, so `requeue_due` never brings it back.
+        Ok(JobOutcome::Yielded(line)) => {
+            crate::jobs::yielded(db, &job, line.trim()).await?;
+            println!("{line}");
         }
         Err(e) => {
             let why = format!("{e:#}");
@@ -1998,6 +2007,15 @@ async fn run_settle_job(
 /// as before, and the operator's recovery (`platform-affirm.mts`) is its path to
 /// a mediator's affirmation. Half a verdict is not a command anyone wrote — it
 /// fails, naming what is missing.
+///
+/// AND AN OUTCOME THAT ALLOWS — R-14 (chain chore 4, ruling 9.1). A rejected
+/// order raises no settlement, and a settlement born with a verdict is born
+/// cleared, so a settle job carrying a refusing verdict is not a command anyone
+/// wrote either: the run fails as a defect, by name, rather than birthing a row
+/// the interpreter's ratchet must then hold. The seam refuses it at the app's
+/// door (`ChainSeam.settle`, `RefusingVerdict`); this is the gateway's. The
+/// letter returned is therefore always `true` — kept in the type so the row is
+/// written from what the job said, never from what this function assumes.
 fn settle_verdict(params: Option<&serde_json::Value>) -> Result<Option<(uuid::Uuid, bool)>> {
     let has = |name: &str| params.and_then(|p| p.get(name)).is_some();
     match (has("verdictId"), has("outcome")) {
@@ -2007,6 +2025,12 @@ fn settle_verdict(params: Option<&serde_json::Value>) -> Result<Option<(uuid::Uu
                 .parse()
                 .context("params.verdictId is not a uuid")?;
             let outcome = VerdictOutcome::parse(crate::jobs::string_param(params, "outcome")?)?;
+            anyhow::ensure!(
+                outcome.allowed(),
+                "a settle job carries a refusing verdict — a rejected order raises no settlement, \
+                 and a settlement born with a verdict is born cleared; this job is not a command \
+                 anyone wrote"
+            );
             Ok(Some((verdict, outcome.allowed())))
         }
         _ => anyhow::bail!(
@@ -3497,6 +3521,19 @@ async fn run_mediate_job(
     // what stops that authorship being taken on trust.
     let outcome =
         VerdictOutcome::parse(crate::jobs::string_param(job.params.as_ref(), "outcome")?)?;
+
+    // A PERSON'S HAND FIRST — chain chore 4's review (ruling 9.3: a laid hand is
+    // final). The interpreter yields at the raise; a job raised before the hand
+    // and failed comes back by `requeue_due`, and linking its verdict now would
+    // overwrite the person's and sign — the engine resuming. Under the
+    // settlement's lock: a job that is the person's own decision runs; any other
+    // yields, links nothing, signs nothing, and is never retried.
+    if let Some(hand) =
+        crate::interpret::hand_against(db, job.tenant_id, settlement_id, verdict_id).await?
+    {
+        let line = crate::interpret::runner_yield_line(job.id, settlement_id, verdict_id, &hand);
+        return Ok(JobOutcome::Yielded(line));
+    }
 
     // THE GATE, BEFORE ANYTHING ELSE. Nothing below this line may run without a
     // persisted verdict that SAID THIS, and nothing below builds a proof until
@@ -7753,5 +7790,68 @@ mod watch_halt_tests {
             halted_line(Duration::from_secs(300), 7, "no prefix here"),
             "HALTED 5 min · the watcher stands at block 7 — no prefix here"
         );
+    }
+}
+
+#[cfg(test)]
+mod settle_verdict_tests {
+    use super::*;
+
+    const VERDICT: &str = "00000000-0000-4000-8000-0000000000c4";
+
+    /// CHAIN CHORE 4, R-14 — THE GATEWAY'S DOOR. An approving verdict rides
+    /// onto the settlement as it is born, its id and its letter.
+    #[test]
+    fn an_approving_verdict_is_carried_onto_the_settlement() {
+        let params = serde_json::json!({ "verdictId": VERDICT, "outcome": "approved" });
+        let carried = settle_verdict(Some(&params)).expect("an approving verdict passes");
+        assert_eq!(carried, Some((VERDICT.parse().unwrap(), true)));
+    }
+
+    /// A REFUSING VERDICT NEVER BIRTHS A SETTLEMENT: a rejected order raises
+    /// none, and a settlement born with a verdict is born cleared — so a settle
+    /// job carrying one is not a command anyone wrote, and the run fails as a
+    /// defect, by name, rather than birthing a row the ratchet must then hold.
+    #[test]
+    fn a_refusing_verdict_is_refused_by_name() {
+        let params = serde_json::json!({ "verdictId": VERDICT, "outcome": "rejected" });
+        let refused = settle_verdict(Some(&params))
+            .expect_err("a refusing verdict never births a settlement");
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains("a settle job carries a refusing verdict"),
+            "{said}"
+        );
+        assert!(
+            said.contains("a rejected order raises no settlement"),
+            "{said}"
+        );
+    }
+
+    /// NEITHER KEY is a referred order's intent, or one queued before chain
+    /// chore 1: no verdict, and the settlement is born without one.
+    #[test]
+    fn neither_key_passes_as_no_verdict() {
+        assert_eq!(settle_verdict(None).expect("no params at all"), None);
+        let params = serde_json::json!({ "assetId": "the rest of the intent" });
+        assert_eq!(
+            settle_verdict(Some(&params)).expect("no verdict keys"),
+            None
+        );
+    }
+
+    /// HALF A VERDICT still fails, as it did before this chore.
+    #[test]
+    fn half_a_verdict_still_fails() {
+        for params in [
+            serde_json::json!({ "verdictId": VERDICT }),
+            serde_json::json!({ "outcome": "approved" }),
+        ] {
+            let failed = settle_verdict(Some(&params)).expect_err("half a verdict");
+            assert!(
+                format!("{failed:#}").contains("half a verdict"),
+                "{failed:#}"
+            );
+        }
     }
 }

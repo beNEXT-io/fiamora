@@ -1088,24 +1088,62 @@ async fn raise_custody_job(
     Ok(())
 }
 
+/// WHAT THE MEDIATOR IS OWED AT AN AFFIRMATION — R-10 (chain chore 1), and
+/// chain chore 4's yield (rulings 9.2, 9.3; addendum 1, A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediationDue {
+    /// Raise `mediate` against this verdict: every condition holds, and no
+    /// person's hand stands on the settlement.
+    Due(Uuid),
+    /// Every condition holds, and a person's hand stands: raise nothing, and
+    /// say so once (`yield_line`).
+    Yields(Hand),
+    /// Nothing is owed: not ours, no allowing verdict, or the pair not complete.
+    NotDue,
+}
+
+/// The due read's row: the settlement's verdict, and the earliest hand's kind, until and verdict.
+type DueRow = (
+    Uuid,
+    Option<String>,
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<Uuid>,
+);
+
 /// IS THE MEDIATOR'S AFFIRMATION DUE — R-10 (chain chore 1). The verdict to
-/// sign against, or `None`.
+/// sign against, the hand it yields to, or nothing.
 ///
 /// ONE READ, beside `is_ours_to_act_on` rather than a widening of it: our own
 /// settlement (`origin = 'platform'`), carrying a verdict that allowed it, whose
 /// leg reads BOTH parties affirmed and the mediator still pending. The leg row,
 /// not the event, so whichever affirmation completes the pair finds it — and a
 /// leg the mediator has already answered raises nothing further.
+///
+/// AND THE EARLIEST HAND, IN THE SAME QUERY (chain chore 4; addendum 1, A): a
+/// lateral join on `chain_mediation_hands`, so where the conditions hold a hand
+/// of either kind — a hold, lapsed or not, or a decision — makes the answer
+/// `Yields` and the raise does not happen (ruling 9.3: a laid hand is final).
+/// The set raised is the order's `not exists` clause's, and telling the yield
+/// from "nothing due" costs no second query on any event. Read under the
+/// settlement's lock, taken by the caller, so a hand the desk lays in a
+/// transaction this one waited for is a hand it sees (ruling 9.5).
 async fn mediation_due(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     settlement_id: Uuid,
     leg_id: i32,
-) -> Result<Option<Uuid>> {
-    let verdict: Option<Uuid> = sqlx::query_scalar(
-        "select s.verdict_id
+) -> Result<MediationDue> {
+    let row: Option<DueRow> = sqlx::query_as(
+        "select s.verdict_id, h.kind, h.until, h.verdict_id
            from chain_settlements s
            join chain_settlement_legs l
              on l.tenant_id = s.tenant_id and l.settlement_id = s.id
+           left join lateral (
+                select hand.kind, hand.until, hand.verdict_id
+                  from chain_mediation_hands hand
+                 where hand.tenant_id = s.tenant_id and hand.settlement_id = s.id
+                 order by hand.laid_at, hand.id
+                 limit 1
+           ) h on true
           where s.id = $1
             and l.leg_id = $2
             and s.origin = 'platform'
@@ -1119,9 +1157,133 @@ async fn mediation_due(
     .bind(i16::try_from(leg_id).context("leg id does not fit a smallint")?)
     .fetch_optional(&mut **tx)
     .await
-    .context("is the mediator's affirmation due")?
-    .flatten();
-    Ok(verdict)
+    .context("is the mediator's affirmation due")?;
+    Ok(match row {
+        None => MediationDue::NotDue,
+        Some((verdict, None, _, _)) => MediationDue::Due(verdict),
+        Some((_, Some(kind), until, verdict)) => match (kind.as_str(), until, verdict) {
+            ("hold", Some(until), None) => MediationDue::Yields(Hand::Hold { until }),
+            ("decision", None, Some(verdict)) => MediationDue::Yields(Hand::Decision { verdict }),
+            // UNREACHABLE WHILE 0063's CHECK STANDS (`chain_mediation_hands_datum_matches_kind`):
+            // loud, never a raise past a hand this build cannot read.
+            _ => anyhow::bail!(
+                "settlement {settlement_id} carries a hand of kind {kind:?} whose datum does \
+                 not match it — chain_mediation_hands_datum_matches_kind should have refused \
+                 the row; nothing raised"
+            ),
+        },
+    })
+}
+
+/// A PERSON'S HAND ON A SETTLEMENT — chain chore 4, ruling 9.2: the earliest
+/// row of `chain_mediation_hands` on it, and that row's one datum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hand {
+    /// A hold, until its time — lapsed or not, still a hand (ruling 9.3).
+    Hold {
+        /// When the hold lapses.
+        until: chrono::DateTime<chrono::Utc>,
+    },
+    /// A decision, naming the verdict the person recorded.
+    Decision {
+        /// The person's verdict.
+        verdict: Uuid,
+    },
+}
+
+/// A hand's row as the runner reads it: its kind, its until and its verdict.
+type HandRow = (String, Option<chrono::DateTime<chrono::Utc>>, Option<Uuid>);
+
+/// DOES A PERSON'S HAND STAND AGAINST THIS MEDIATE JOB — the runner's yield
+/// (chain chore 4's review; ruling 9.3, a laid hand is final).
+///
+/// The interpreter yields at the raise, but an engine `mediate` raised BEFORE a
+/// hand can come back: the desk admits a person over a `failed` engine job
+/// (addendum 1, I), and `requeue_due` returns every failed job to the queue once
+/// its backoff has passed. Re-run, it would link its verdict over the person's
+/// and sign — the engine resuming a settlement a person has taken. So the
+/// runner asks too, under the settlement's lock, before it links anything.
+///
+/// `None` — no hand stands, or a DECISION hand names this job's verdict (the
+/// job is that person's decision, and runs). `Some(hand)` — the earliest hand,
+/// and the job is not that person's: it yields.
+pub async fn hand_against(
+    db: &crate::db::ChainDb,
+    tenant: Uuid,
+    settlement: Uuid,
+    verdict: Uuid,
+) -> Result<Option<Hand>> {
+    db.with_tenant(tenant, move |tx| {
+        Box::pin(async move {
+            sqlx::query("select pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+                .bind(settlement)
+                .execute(&mut **tx)
+                .await
+                .context("take the settlement's lock")?;
+            let hands: Vec<HandRow> = sqlx::query_as(
+                "select kind, until, verdict_id from chain_mediation_hands
+                  where settlement_id = $1
+                  order by laid_at, id",
+            )
+            .bind(settlement)
+            .fetch_all(&mut **tx)
+            .await
+            .context("read the hands on the settlement")?;
+            if hands
+                .iter()
+                .any(|(kind, _, laid)| kind == "decision" && *laid == Some(verdict))
+            {
+                return Ok(None);
+            }
+            match hands.into_iter().next() {
+                None => Ok(None),
+                Some((kind, until, laid)) => match (kind.as_str(), until, laid) {
+                    ("hold", Some(until), None) => Ok(Some(Hand::Hold { until })),
+                    ("decision", None, Some(verdict)) => Ok(Some(Hand::Decision { verdict })),
+                    _ => anyhow::bail!(
+                        "settlement {settlement} carries a hand of kind {kind:?} whose datum does \
+                         not match it — chain_mediation_hands_datum_matches_kind should have \
+                         refused the row; nothing linked"
+                    ),
+                },
+            }
+        })
+    })
+    .await
+}
+
+/// THE RUNNER'S YIELD, in words — the job, the settlement, the verdict it would
+/// have linked, and the hand it yields to.
+pub fn runner_yield_line(job: Uuid, settlement: Uuid, verdict: Uuid, hand: &Hand) -> String {
+    let datum = match hand {
+        Hand::Hold { until } => format!(
+            "hold until {}",
+            until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        ),
+        Hand::Decision { verdict } => format!("decision {verdict}"),
+    };
+    format!(
+        "  mediate job {job} yields — a person's hand on settlement {settlement} ({datum}); \
+         verdict {verdict} not linked, nothing signed, never retried"
+    )
+}
+
+/// THE YIELD'S LINE — chain chore 4, ruling 9.3: said once, at the event,
+/// where the raise would otherwise have happened. Pure, so its words have a
+/// test without a database (the shape of `watcher::halt_line`); the time in
+/// `clock_line`'s RFC 3339 to the second.
+pub fn yield_line(block: i64, index: i32, settlement: Uuid, hand: &Hand) -> String {
+    let datum = match hand {
+        Hand::Hold { until } => format!(
+            "hold until {}",
+            until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        ),
+        Hand::Decision { verdict } => format!("decision {verdict}"),
+    };
+    format!(
+        "  mediation yields at {block}:{index} — a person's hand on settlement {settlement} \
+         ({datum})"
+    )
 }
 
 /// IS THIS SETTLEMENT ONE WE RAISED — ruling 42(a), and P53's negative.
@@ -1252,20 +1414,49 @@ async fn apply_one(
             //
             // Keyed `<settlementId>:<verdictId>`, the shape `seam.mediate` keys,
             // so `chain_jobs_idempotency_key` makes a replay raise nothing more.
+            //
+            // UNLESS A PERSON HAS TAKEN IT — chain chore 4 (rulings 9.2, 9.3, 9.5).
+            // A cleared case is the engine's to affirm until a person lays a hand
+            // on it — a hold, lapsed or not, or a decision — and a laid hand is
+            // final: the engine never resumes. THE SETTLEMENT'S LOCK FIRST, the
+            // desk's act's own (`ChainSeam.layHand`), held to this block's commit,
+            // so the hand and the raise are never both born: whichever side
+            // commits first, the other reads after it. `pg_advisory_xact_lock`
+            // is a function on a key, not a row lock, so it needs no privilege on
+            // any table; the key is the settlement id's text, both sides.
             if status == "affirmed" && matches!(party, Party::Sender | Party::Receiver) {
-                if let Some(verdict) = mediation_due(tx, r.settlement_id, leg_id).await? {
-                    raise_custody_job(
-                        tx,
-                        r.tenant_id,
-                        r.settlement_id,
-                        "mediate",
-                        &format!("{}:{verdict}", r.settlement_id),
-                        Some(serde_json::json!({
-                            "verdictId": verdict.to_string(),
-                            "outcome": "approved",
-                        })),
-                    )
-                    .await?;
+                sqlx::query("select pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+                    .bind(r.settlement_id)
+                    .execute(&mut **tx)
+                    .await
+                    .context("take the settlement's lock")?;
+                match mediation_due(tx, r.settlement_id, leg_id).await? {
+                    MediationDue::Due(verdict) => {
+                        raise_custody_job(
+                            tx,
+                            r.tenant_id,
+                            r.settlement_id,
+                            "mediate",
+                            &format!("{}:{verdict}", r.settlement_id),
+                            Some(serde_json::json!({
+                                "verdictId": verdict.to_string(),
+                                "outcome": "approved",
+                            })),
+                        )
+                        .await?;
+                    }
+                    // SAID ONCE, AT THE EVENT THAT WOULD HAVE RAISED IT — and rule
+                    // 7's silence everywhere else, "nothing due" included.
+                    MediationDue::Yields(hand) => println!(
+                        "{}",
+                        yield_line(
+                            r.event.block_number,
+                            r.event.event_index,
+                            r.settlement_id,
+                            &hand
+                        )
+                    ),
+                    MediationDue::NotDue => {}
                 }
             }
 
@@ -5511,5 +5702,37 @@ mod tests {
                 .await
                 .expect("count");
         assert_eq!(again, 1, "one row, one obligation, however many passes");
+    }
+}
+
+#[cfg(test)]
+mod yield_line_tests {
+    use super::*;
+
+    /// CHAIN CHORE 4, ruling 9.3; addendum 1, A — THE YIELD'S WORDS: the block
+    /// and index of the event that would have raised the mediator's job, the
+    /// settlement, and the hand — a hold until its time, or a decision naming
+    /// the verdict the person recorded.
+    #[test]
+    fn the_yield_line_names_the_event_the_settlement_and_the_hand() {
+        let settlement: Uuid = "3ed1a7e0-0006-4000-8000-0000000000c0".parse().unwrap();
+        let until = "2026-11-01T14:20:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        assert_eq!(
+            yield_line(26_495_436, 3, settlement, &Hand::Hold { until }),
+            format!(
+                "  mediation yields at 26495436:3 — a person's hand on settlement {settlement} \
+                 (hold until 2026-11-01T14:20:00Z)"
+            )
+        );
+        let verdict: Uuid = "3ed1a7e0-0008-4000-8000-0000000000d1".parse().unwrap();
+        assert_eq!(
+            yield_line(26_495_440, 1, settlement, &Hand::Decision { verdict }),
+            format!(
+                "  mediation yields at 26495440:1 — a person's hand on settlement {settlement} \
+                 (decision {verdict})"
+            )
+        );
     }
 }

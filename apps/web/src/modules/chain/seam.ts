@@ -8,6 +8,7 @@ import {
   chainHoldingsEvents,
   chainInvestorAccounts,
   chainJobs,
+  chainMediationHands,
   chainServiceStatus,
   chainSettlementLegs,
   chainSettlements,
@@ -40,7 +41,9 @@ import type {
   InterpreterCursor,
   JudgedExternalView,
   JudgedLegView,
+  LaidHand,
   MediateJobRead,
+  MediationHand,
   RegisterPosition,
   ServiceHealth,
   SettlementState,
@@ -243,6 +246,9 @@ function latestPerStep(rows: readonly EvidenceRecord[]): EvidenceRow[] {
     );
 }
 
+/** A transaction under one tenant, as `withTenant` hands it — what an act's command writes in. */
+type TenantTx = Parameters<Parameters<typeof withTenant>[1]>[0];
+
 export class ChainSeam {
   /* NO CONSTRUCTOR PARAMETER — the wire protocol retired (#105).
    *
@@ -383,6 +389,17 @@ export class ChainSeam {
     // ORDERED SO THE REFUSAL NAMES THE MOST FUNDAMENTAL PROBLEM FIRST. A
     // multi-leg complaint about an asset that is not on chain answers the
     // wrong question.
+    //
+    // A REFUSING VERDICT FIRST OF ALL — R-14 (chain chore 4, ruling 9.1). A
+    // rejected order raises no settlement, and a settlement born with a verdict
+    // is born cleared: an intent carrying a refusing one is not a command
+    // anyone should write, whatever its legs, so it is refused here, before the
+    // job exists for the gateway's own door (`settle_verdict`) to fail. The
+    // seam reads the outcome's NAME, as the intent carries it; it never opens
+    // the verdict (C28).
+    if (intent.verdict?.outcome === "rejected") {
+      return refuse("RefusingVerdict", "a rejected order raises no settlement — a settlement born with a verdict is born cleared");
+    }
     if (intent.legs.length !== 1) {
       return refuse(
         "MultiLegNotSupported",
@@ -517,6 +534,81 @@ export class ChainSeam {
         ref.settlementId,
       );
     });
+  }
+
+  /**
+   * A PERSON'S HAND ON A SETTLEMENT — chain chore 4, rulings 9.2 and 9.5.
+   *
+   * The one fact the desk tells the engine: a person has taken this settlement
+   * up — a hold until a time, or a decision naming the verdict they recorded —
+   * so the interpreter raises no `mediate` of its own for it, ever (ruling 9.3:
+   * a laid hand is final).
+   *
+   * TAKES THE ACT'S TRANSACTION, as `enqueue` does: the hand and the desk's own
+   * row (a hold, a decision) land together or not at all. `withTenant` is
+   * `db.transaction` with the tenant set (`db/index.ts` 227–230), and drizzle
+   * rolls the transaction back when its callback throws — so an act that
+   * refuses after this call, inside the same callback, takes the hand with it.
+   *
+   * IN ORDER:
+   *   1. THE SETTLEMENT'S LOCK, the first statement, held to the act's commit:
+   *      `pg_advisory_xact_lock` on the settlement id's text. The interpreter
+   *      takes the same lock at its raise, so the hand and the raise are never
+   *      both born: whichever side commits first, the other reads after it. A
+   *      function on a key, not a row lock — it needs no table privilege, which
+   *      matters, because the app holds SELECT alone on `chain_settlements` and
+   *      `for update` is closed to it.
+   *   2. The settlement, under the tenant, as `mediate` reads it — with its
+   *      verdict. None: `UnknownSettlement`.
+   *   3. THE ENGINE'S JOB, where the settlement carries a verdict: a live
+   *      `mediate` under `<settlement>:<verdict>` — `mediateJobFor`'s
+   *      reference, read in this transaction — refuses `EngineMediating`. Live
+   *      is not failed: a `queued` or `running` job is under way, and a `done`
+   *      one has landed, its state to follow the watcher; a `failed` one was no
+   *      answer, and a person's hand is right there (addendum 1, I). A
+   *      settlement with no verdict, a referred one, checks nothing (Q9).
+   *   4. The hand, returning its id.
+   *
+   * THE SEAM ASKS ONLY WHAT ITS OWN TABLES SAY (C28): whether a person may act
+   * at all is `platform`'s `gateOf`; the seam asks whether the engine already
+   * has the settlement, which is a fact of the outbox.
+   */
+  async layHand(tx: TenantTx, ref: SettlementRef, hand: MediationHand): Promise<LaidHand> {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${ref.settlementId}::uuid::text, 0))`);
+    const [settlement] = await tx
+      .select({ id: chainSettlements.id, verdictId: chainSettlements.verdictId })
+      .from(chainSettlements)
+      .where(eq(chainSettlements.id, ref.settlementId))
+      .limit(1);
+    if (!settlement) return refuse("UnknownSettlement", `no settlement ${ref.settlementId} in this tenant`);
+    if (settlement.verdictId !== null) {
+      const [live] = await tx
+        .select({ id: chainJobs.id })
+        .from(chainJobs)
+        .where(
+          and(
+            eq(chainJobs.kind, "mediate"),
+            eq(chainJobs.domainRef, `${domainRefOf(ref)}:${settlement.verdictId}`),
+            ne(chainJobs.state, "failed"),
+          ),
+        )
+        .limit(1);
+      if (live) return refuse("EngineMediating", "the engine's affirmation is in flight");
+    }
+    const [laid] = await tx
+      .insert(chainMediationHands)
+      .values({
+        tenantId: ref.tenantId,
+        settlementId: ref.settlementId,
+        kind: hand.kind,
+        verdictId: hand.kind === "decision" ? hand.verdictId : null,
+        until: hand.kind === "hold" ? hand.until : null,
+        seatId: hand.seatId,
+        userId: hand.userId,
+      })
+      .returning({ id: chainMediationHands.id });
+    if (!laid) throw new Error(`the hand on settlement ${ref.settlementId} wrote no row`);
+    return { outcome: "laid", handId: laid.id };
   }
 
   // ── Reads — Postgres only ───────────────────────────────────────────────
@@ -962,6 +1054,8 @@ export class ChainSeam {
 
         const sender = known.get(row.senderKey?.toString("hex") ?? "") ?? null;
         const receiver = known.get(row.receiverKey?.toString("hex") ?? "") ?? null;
+        const senderRef = partyOf(row.senderKey);
+        const receiverRef = partyOf(row.receiverKey);
         bySettlement.set(row.id, {
           ...view,
           legs: [
@@ -971,8 +1065,8 @@ export class ChainSeam {
               amount: row.amount ?? 0n,
               senderParticipationId: sender,
               receiverParticipationId: receiver,
-              sender: partyOf(row.senderKey),
-              receiver: partyOf(row.receiverKey),
+              sender: senderRef,
+              receiver: receiverRef,
             },
           ],
           // A LEGLESS SETTLEMENT IS NOT "ALL PARTIES KNOWN". Folding from `true`
@@ -980,8 +1074,13 @@ export class ChainSeam {
           // checks out" for a settlement whose parties have not been read yet —
           // the most dangerous possible default for a gate that refuses
           // strangers. It starts false and every leg must earn it.
+          //
+          // KNOWN BY THE ONE RESOLVER — R-48 (chain chore 4, ruling 9.6): a party
+          // is known where `partyOf` names it, so an issuer's account of ours is
+          // as known as an investor's. The participation ids stay on the leg for
+          // the record; they were the fold's input, and named no issuer.
           allPartiesKnown:
-            (view.legs.length === 0 || view.allPartiesKnown) && sender !== null && receiver !== null,
+            (view.legs.length === 0 || view.allPartiesKnown) && senderRef.kind !== "unknown" && receiverRef.kind !== "unknown",
         });
       }
       return [...bySettlement.values()];
@@ -1466,7 +1565,10 @@ export class ChainSeam {
       const [counts] = await tx
         .select({
           queued: sql<string>`count(*) filter (where ${chainJobs.state} = 'queued')`,
-          failed: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed')`,
+          // FAILING IS FAILED WITH A RETRY SCHEDULED (chain chore 4's review): the gateway's `failed` always
+          // schedules one, and a job that yielded to a person's hand is failed with none — it ended, it is not
+          // failing, and the Desk's line and the evidence page's jobs row would otherwise say so for ever.
+          failed: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`,
         })
         .from(chainJobs);
 

@@ -147,6 +147,11 @@ const OWNED: Record<ModuleName, string[]> = {
     // readable by the app since 0057 (the ruling of 4 Oct) — the interpreter's
     // row alone, through the seam. The guard caught the read before the claim.
     "chainWatcherCursor",
+    // SPEC-0005 chain chore 4 (0063), claimed by its first reader and writer:
+    // a person's hand on a settlement, laid through the seam (`layHand`) in the
+    // desk's act's transaction — `platform` writes it through `chain`, never
+    // directly, and the interpreter reads it.
+    "chainMediationHands",
   ],
 };
 

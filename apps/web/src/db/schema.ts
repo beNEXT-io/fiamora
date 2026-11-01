@@ -2266,6 +2266,79 @@ export const chainJobs = pgTable(
 );
 
 /**
+ * A PERSON'S HAND ON A SETTLEMENT — SPEC-0005 chain chore 4, ruling 9.2,
+ * migration 0063.
+ *
+ * One row per hand a person lays on a settlement's mediation: a HOLD (taken up,
+ * until a time) or a DECISION (affirmed or refused, naming the verdict the
+ * person recorded). It is the one fact the desk tells the engine, and the
+ * engine's whole reading of it is "does any hand stand here?" — `mediation_due`
+ * yields to a hand of either kind, lapsed or not (ruling 9.3). A laid hand is
+ * final: the engine never resumes a settlement a person has taken.
+ *
+ * NEVER REVISED. The app holds SELECT and INSERT, the chain role SELECT alone,
+ * and nobody holds UPDATE or DELETE: a hold that lapses is still a hand, and a
+ * person's later decision is a second row beside it, not an edit of the first.
+ *
+ * LAID UNDER THE SETTLEMENT'S LOCK. The desk's act and the interpreter's raise
+ * both take `pg_advisory_xact_lock` on the settlement id's text before they
+ * read, so a hand and a `mediate` job are never both born for one settlement:
+ * whichever side commits first, the other sees it.
+ *
+ * Not `holds` or `decisions` read by the gateway: those are the desk's own
+ * vocabulary and the chain role holds nothing on them (0058). This table is
+ * the narrow channel between the two — who laid it, on what, and its one
+ * datum (`until` for a hold, `verdict_id` for a decision).
+ */
+export const chainMediationHands = pgTable(
+  "chain_mediation_hands",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    settlementId: uuid("settlement_id").notNull(),
+    kind: text("kind", { enum: ["hold", "decision"] }).notNull(),
+    /** The verdict a person's decision recorded — a decision's datum, null on a hold. */
+    verdictId: uuid("verdict_id"),
+    /** When a hold lapses — a hold's datum, null on a decision. A lapsed hold is still a hand. */
+    until: timestamp("until", { withTimezone: true }),
+    seatId: uuid("seat_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    laidAt: timestamp("laid_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("chain_mediation_hands_tenant_idx").on(t.tenantId),
+    /** The interpreter's read and the desk's: the hands on one settlement. */
+    index("chain_mediation_hands_settlement_idx").on(t.tenantId, t.settlementId),
+    foreignKey({
+      columns: [t.tenantId, t.settlementId],
+      foreignColumns: [chainSettlements.tenantId, chainSettlements.id],
+      name: "chain_mediation_hands_tenant_settlement_fk",
+    }),
+    // THE PERSON RIDES THE SEAT'S KEY, as a hold's and a decision's do (0058).
+    foreignKey({
+      columns: [t.tenantId, t.seatId, t.userId],
+      foreignColumns: [seats.tenantId, seats.id, seats.userId],
+      name: "chain_mediation_hands_tenant_seat_fk",
+    }),
+    // The verdict this tenant's (`verdicts_tenant_id_key`, 0026's shape). Null on
+    // a hold, so MATCH SIMPLE checks it exactly where a decision carries one.
+    foreignKey({
+      columns: [t.tenantId, t.verdictId],
+      foreignColumns: [verdicts.tenantId, verdicts.id],
+      name: "chain_mediation_hands_tenant_verdict_fk",
+    }),
+    check("chain_mediation_hands_kind_check", sql`${t.kind} in ('hold', 'decision')`),
+    /** A hold carries its `until` and no verdict; a decision its verdict and no `until`. */
+    check(
+      "chain_mediation_hands_datum_matches_kind",
+      sql`(${t.kind} = 'hold' and ${t.until} is not null and ${t.verdictId} is null) or (${t.kind} = 'decision' and ${t.verdictId} is not null and ${t.until} is null)`,
+    ),
+  ],
+);
+
+/**
  * CHAIN EVIDENCE — SPEC-0004 C14, added by PR 4b under the architect's ruling.
  *
  * C14 asks that every extrinsic's evidence be "captured as it confirms … written

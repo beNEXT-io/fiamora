@@ -617,6 +617,8 @@ async function c1dSweep() {
     // offerings, so they go first — passed over until the migration makes them.
     "decisions",
     "holds",
+    // CHAIN CHORE 4 (0063): a person's hand names a settlement, a seat and a verdict, beside the two above.
+    "chain_mediation_hands",
     "referrals",
     "chain_evidence",
     "chain_asset_seats",
@@ -1151,13 +1153,15 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     expect(accounts.rows).toEqual([{ issuer: 1, investor: 1 }]);
 
     // THE DRAFT TRANCHE ON B, which exists only in this layer — and, since W1
-    // (commit 7, declared), the live offering at required beside it (test 10).
+    // (commit 7, declared), the live offering at required beside it (test 10);
+    // and since chain chore 4, the live one at not required (test 10b).
     const tranche = (
       await c1dOwner.query(`select id, status, ruleset_version from offerings where asset_id = $1 order by created_at`, [C1D_ASSET.B])
     ).rows;
     expect(tranche).toEqual([
       { id: c1dId("0013", "01"), status: "draft", ruleset_version: VERSION },
       { id: c1dId("0019", "01"), status: "live", ruleset_version: VERSION },
+      { id: c1dId("0019", "02"), status: "live", ruleset_version: VERSION },
     ]);
 
     const settlements = (
@@ -1362,7 +1366,9 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       // A REVERTED SIDE WAS AN AFFIRMED ONE (addendum 2, ruling 6): the reverted external expects Tom's affirmation too.
       // W1's four cases carry every step they imply: 18 of 18.
       // W3's FLOOR (R-24): the settled 200 — its legs still affirmed — expects its claim and its counter: 29 → 31.
-      expect(audit.evidence).toMatchObject({ settlements: 8, expected: 31, present: 24 });
+      // CHAIN CHORE 4's TWO CLEARED CASES carry every step they imply and owe none — `cleared` two (the receiver's
+      // affirmation not yet in), `cleared-engine` three: 31 → 36, 24 → 29.
+      expect(audit.evidence).toMatchObject({ settlements: 10, expected: 36, present: 29 });
       const [pending, settled, rejected, reverted] = ["01", "02", "03", "04"].map((n) => c1dId("0015", n));
       expect(
         audit.exceptions.map((x) => [
@@ -1433,11 +1439,12 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     const refs = (await c1dOwner.query(`select encode(settlement_ref, 'hex') as ref from chain_settlements s join chain_assets a on a.id = s.chain_asset_id where a.asset_id = $1`, [C1D_ASSET.B])).rows.map(
       (row) => `0x${row.ref.slice(0, 8)}…${row.ref.slice(-6)}`,
     );
-    expect(refs).toHaveLength(8);
-    expect(new Set(refs).size, `the references' short forms: ${refs.join(", ")}`).toBe(8);
+    // TEN SINCE CHAIN CHORE 4: the two cleared cases, `…d00009` and `…d00010`.
+    expect(refs).toHaveLength(10);
+    expect(new Set(refs).size, `the references' short forms: ${refs.join(", ")}`).toBe(10);
     expect(refs.every((ref) => ref.startsWith(`0x${C1D.idPrefix}…`)), "the namespace's four bytes still lead").toBe(true);
     const orders = [...fixture.chain.settlements.filter((s) => s.order).map((s) => s.order.id), ...fixture.chain.w1.cases.map((c) => c.order.id)];
-    expect(new Set(orders.map((id) => id.slice(0, 8))).size, `the orders' short forms: ${orders.map((id) => id.slice(0, 8)).join(", ")}`).toBe(6);
+    expect(new Set(orders.map((id) => id.slice(0, 8))).size, `the orders' short forms: ${orders.map((id) => id.slice(0, 8)).join(", ")}`).toBe(8);
     // …AND THE PARTITIONS HOLD (rule 27): every order opens with its namespace's first six, none with a namespace whole.
     for (const id of orders) {
       expect(id.startsWith(C1D.idPrefix.slice(0, 6)), id).toBe(true);
@@ -1480,23 +1487,29 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     // offering's and B's streams.
     // AND DESK CHORE 7's (addendum 1, A1 (i)): B's burst, four evidence rows
     // anchored to its chain row — 24 of the settlements' and 4 of the burst's.
+    // AND CHAIN CHORE 4's (addendum 1, F): Series 3 and its account, two cleared
+    // cases — 2 settlements and legs, 5 evidence rows (two and three), 3 jobs
+    // (two settles, the engine's mediate), 2 orders, 2 INVEST verdicts, 2
+    // referrals, 4 ledger legs — and NO HAND: the layer plants none, and no
+    // person acted here.
     expect(swept.removed).toEqual({
       exceptions: 1,
       attestations: 1,
       decisions: 2,
       holds: 1,
-      referrals: 4,
-      ledger_entries: 10,
-      ledger_accounts: 1,
-      chain_evidence: 28,
+      chain_mediation_hands: 0,
+      referrals: 6,
+      ledger_entries: 14,
+      ledger_accounts: 2,
+      chain_evidence: 33,
       // DESK CHORE 9 (the order §0.8): B's register — two claims, two deltas each.
       chain_holdings_events: 4,
-      chain_jobs: 17,
-      chain_settlement_legs: 8,
-      chain_settlements: 8,
-      orders: 6,
-      verdicts: 13,
-      offerings: 2,
+      chain_jobs: 20,
+      chain_settlement_legs: 10,
+      chain_settlements: 10,
+      orders: 8,
+      verdicts: 15,
+      offerings: 3,
       // W2's FIVE, AND NO MORE: no person acted on this namespace's cases (a person's act writes the act's events).
       events: 5,
       chain_investor_accounts: 1,
@@ -1513,7 +1526,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     // NOT ZERO, BY DIFFERENCE: test 3's real order — click 8's — raised a
     // `provision_investor_account` job for Tom, as every accepted order does.
     // It is not the layer's, and the sweep leaves it.
-    expect(after.chain_jobs).toBe(before.chain_jobs - 17);
+    expect(after.chain_jobs).toBe(before.chain_jobs - 20);
     // Only B's row goes: the table holds nothing else of this namespace.
     expect(after.chain_assets).toBe(before.chain_assets - 1);
     // The platform layer and the people: exactly as they were.
@@ -1522,9 +1535,9 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     }
     // THE LAYER'S FIVE EVENTS GO WITH IT (W2 §7), and only they.
     expect(after.events).toBe(before.events - 5);
-    expect(after.offerings).toBe(before.offerings - 2);
-    expect(after.verdicts).toBe(before.verdicts - 13);
-    expect(after.orders).toBe(before.orders - 6);
+    expect(after.offerings).toBe(before.offerings - 3);
+    expect(after.verdicts).toBe(before.verdicts - 15);
+    expect(after.orders).toBe(before.orders - 8);
 
     // And it plants again.
     const again = await c1dRun("plant");
@@ -1657,6 +1670,88 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     }
     const statuses = (await c1dOwner.query(`select id, status from orders where id = any($1::uuid[])`, [[affirmed.order_id, refused.order_id]])).rows;
     expect(Object.fromEntries(statuses.map((o) => [o.id === refused.order_id ? "refused" : "affirmed", o.status]))).toEqual({ affirmed: "accepted", refused: "returned" });
+  });
+
+  it("10b · chain chore 4 — B gains a third offering at NOT REQUIRED, and its two cleared cases: born with the order's INVEST verdict, the mediator pending; one between the two affirmations with no mediate job, one with both and the engine's queued under S:V0; no hand on either (addendum 1, F)", async () => {
+    await setUp();
+    await c1dRun("plant");
+
+    // THE OFFERING: live, the same ruleset, no mediator required — and its reason, as publication requires one either
+    // way: a requirement with none reads as published before W1 (the case page's referral line).
+    const offerings = (
+      await c1dOwner.query(
+        `select id, status, ruleset_version, mediator_required, mediator_requirement_reason as reason
+           from offerings where asset_id = $1 and lower(name) = lower($2)`,
+        [C1D_ASSET.B, "Riverside Loan Notes — Series 3"],
+      )
+    ).rows;
+    expect(offerings).toEqual([
+      { id: c1dId("0019", "02"), status: "live", ruleset_version: VERSION, mediator_required: false, reason: "this offering's regime asks for no review of a subscription" },
+    ]);
+
+    // ITS CASES, OLDEST FIRST: each referral cleared, each settlement born with its order's own verdict.
+    const cases = (
+      await c1dOwner.query(
+        `select s.id, s.domain_state, s.verdict_id = o.verdict_id as births_with_the_orders, s.verdict_allowed, v.action,
+                o.status as order_status, r.outcome, r.detail->>'mediatorRequired' as required, r.detail->>'verdictId' = o.verdict_id::text as referral_names_it,
+                l.sender_status, l.receiver_status, l.mediator_status
+           from chain_settlements s
+           join orders o on o.id = s.order_id
+           join verdicts v on v.id = s.verdict_id
+           join referrals r on r.order_id = o.id
+           join chain_settlement_legs l on l.settlement_id = s.id
+          where o.offering_id = $1
+          order by s.created_at`,
+        [offerings[0].id],
+      )
+    ).rows;
+    // `cleared` BETWEEN THE TWO AFFIRMATIONS (the receiver's not yet in — a person's to take before the engine);
+    // `cleared-engine` with both in and the engine's job raised.
+    expect(cases.map(({ id, ...rest }) => [id, rest])).toEqual(
+      [
+        [c1dId("001b", "05"), "pending"],
+        [c1dId("001b", "06"), "affirmed"],
+      ].map(([id, receiver]) => [
+        id,
+        {
+          domain_state: "pending", births_with_the_orders: true, verdict_allowed: true, action: "INVEST", order_status: "accepted",
+          outcome: "cleared", required: "false", referral_names_it: true,
+          sender_status: "affirmed", receiver_status: receiver, mediator_status: "pending",
+        },
+      ]),
+    );
+    const [cleared, engine] = cases;
+
+    // THE JOBS: a settle each, its intent carrying the verdict as `ChainSeam.settle` writes it; the engine's mediate
+    // on the second alone, queued, keyed `S:V0` with the letter named.
+    const jobs = (
+      await c1dOwner.query(
+        `select j.settlement_id, j.kind, j.state, j.domain_ref, j.params, s.verdict_id
+           from chain_jobs j join chain_settlements s on s.id = j.settlement_id
+          where j.settlement_id = any($1::uuid[]) order by j.created_at, j.kind`,
+        [[cleared.id, engine.id]],
+      )
+    ).rows;
+    const jobsOf = (id) => jobs.filter((job) => job.settlement_id === id).map((job) => `${job.kind} ${job.state}`);
+    expect(jobsOf(cleared.id)).toEqual(["settle done"]);
+    expect(jobsOf(engine.id)).toEqual(["settle done", "mediate queued"]);
+    for (const job of jobs.filter((j) => j.kind === "settle")) {
+      expect(job.params, "the settle intent names the birth verdict").toMatchObject({ verdictId: job.verdict_id, outcome: "approved" });
+    }
+    const mediate = jobs.find((job) => job.kind === "mediate");
+    expect(mediate.domain_ref).toBe(`${engine.id}:${mediate.verdict_id}`);
+    expect(mediate.params).toEqual({ verdictId: mediate.verdict_id, outcome: "approved" });
+
+    // NO PERSON HAS TOUCHED EITHER: no hand, no hold, no decision.
+    const touched = (
+      await c1dOwner.query(
+        `select (select count(*) from chain_mediation_hands where settlement_id = any($1::uuid[]))::int as hands,
+                (select count(*) from holds where settlement_id = any($1::uuid[]))::int as holds,
+                (select count(*) from decisions where settlement_id = any($1::uuid[]))::int as decisions`,
+        [[cleared.id, engine.id]],
+      )
+    ).rows;
+    expect(touched).toEqual([{ hands: 0, holds: 0, decisions: 0 }]);
   });
 
   /**

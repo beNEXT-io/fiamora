@@ -199,6 +199,37 @@ pub async fn failed(db: &ChainDb, job: &Job, why: &str) -> Result<()> {
     .await
 }
 
+/// Ends a claimed job that yielded to a person's hand — chain chore 4's review.
+///
+/// `failed` with NO retry scheduled: `requeue_due` reads `next_attempt_at is
+/// not null`, so this row never returns to the queue, and the readers that
+/// count jobs awaiting a retry do not count it (the app's `serviceHealth`). The
+/// line it yielded with is its `last_error`, for the person reading it later.
+/// Not `done`: nothing was signed, and a `done` engine job is one the desk
+/// reads as the engine's affirmation landed.
+pub async fn yielded(db: &ChainDb, job: &Job, line: &str) -> Result<()> {
+    let id = job.id;
+    let line = line.to_string();
+    db.with_tenant(job.tenant_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query(
+                "update chain_jobs
+                    set state = 'failed',
+                        last_error = $2,
+                        next_attempt_at = null
+                  where id = $1",
+            )
+            .bind(id)
+            .bind(&line)
+            .execute(&mut **tx)
+            .await
+            .context("mark job yielded")?;
+            Ok(())
+        })
+    })
+    .await
+}
+
 /// Re-queues a failed job whose backoff has elapsed.
 ///
 /// SEPARATE FROM `claim`, deliberately. A `claim` that also picked up `failed`
