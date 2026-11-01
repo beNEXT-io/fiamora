@@ -1998,6 +1998,15 @@ async fn run_settle_job(
 /// as before, and the operator's recovery (`platform-affirm.mts`) is its path to
 /// a mediator's affirmation. Half a verdict is not a command anyone wrote — it
 /// fails, naming what is missing.
+///
+/// AND AN OUTCOME THAT ALLOWS — R-14 (chain chore 4, ruling 9.1). A rejected
+/// order raises no settlement, and a settlement born with a verdict is born
+/// cleared, so a settle job carrying a refusing verdict is not a command anyone
+/// wrote either: the run fails as a defect, by name, rather than birthing a row
+/// the interpreter's ratchet must then hold. The seam refuses it at the app's
+/// door (`ChainSeam.settle`, `RefusingVerdict`); this is the gateway's. The
+/// letter returned is therefore always `true` — kept in the type so the row is
+/// written from what the job said, never from what this function assumes.
 fn settle_verdict(params: Option<&serde_json::Value>) -> Result<Option<(uuid::Uuid, bool)>> {
     let has = |name: &str| params.and_then(|p| p.get(name)).is_some();
     match (has("verdictId"), has("outcome")) {
@@ -2007,6 +2016,12 @@ fn settle_verdict(params: Option<&serde_json::Value>) -> Result<Option<(uuid::Uu
                 .parse()
                 .context("params.verdictId is not a uuid")?;
             let outcome = VerdictOutcome::parse(crate::jobs::string_param(params, "outcome")?)?;
+            anyhow::ensure!(
+                outcome.allowed(),
+                "a settle job carries a refusing verdict — a rejected order raises no settlement, \
+                 and a settlement born with a verdict is born cleared; this job is not a command \
+                 anyone wrote"
+            );
             Ok(Some((verdict, outcome.allowed())))
         }
         _ => anyhow::bail!(

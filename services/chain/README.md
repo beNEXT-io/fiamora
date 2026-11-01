@@ -203,6 +203,14 @@ finalized head and the sender's leg Affirmed (`settlement_state` is the
 override's other name, for producing "could not ask" by hand). The live
 watcher harvests the ending and the interpreter folds it, as any ending.
 
+**The mediator's affirmation, and the yield (R-10; chain chore 4).** The
+interpreter raises `mediate` for a platform settlement born with an allowing
+verdict once both parties have affirmed — unless a person has laid a hand on it
+from the desk (a hold, lapsed or not, or a decision: `chain_mediation_hands`),
+when it raises nothing and says once, at the event, `mediation yields at
+<block>:<index> — a person's hand on settlement <id> (hold until <time> |
+decision <verdict>)`, both sides taking the settlement's advisory lock first.
+
 ## Gating against a scratch database
 
 A hand drive seals the database and the tree for everyone (canon, D·25): while
