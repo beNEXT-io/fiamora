@@ -48,7 +48,8 @@
  * tokenised nor in flight, and *Rulesets in use* for everyone — a link to the
  * library for a holder of the operator, the words alone for a seat, whom the
  * library would refuse. The Offerings tab carries the publish form on a draft
- * for a holder of the operator, never for the issuer seat. An old picture's
+ * for a holder of the operator and, since W4 (ruling 6.5), for the issuer seat
+ * on its own asset. An old picture's
  * `?tab=issue` opens Overview and keeps the rest of its query (`tab` is a plain
  * string, addendum 1). The Orders and Settlements tabs' rows across offerings
  * and filtered to the asset are `asset-tabs.test.tsx`'s, on a world that has
@@ -809,7 +810,7 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
     }
   });
 
-  it("7 · the Offerings tab — a table, one row per offering of this asset: the stored word, the name a link beneath the asset for anything but a draft, the price through the ledger, the tokens, the pin, the mediator cell; a draft's Publish a link to its own page for a holder of the operator, never for the issuer seat; no form on the tab (desk chore 4; desk chore 5)", async () => {
+  it("7 · the Offerings tab — a table, one row per offering of this asset: the stored word, the name a link beneath the asset for anything but a draft, the price through the ledger, the tokens, the pin, the mediator cell; a draft's Publish a link to its own page for a holder of the operator and, since W4, for the issuer seat; no form on the tab (desk chore 4; desk chore 5)", async () => {
     const price = (minor: bigint, currency: string) => formatMoney({ amount: minor, currency: assertCurrency(currency) });
     const offeringAt = (slug: string, assetId: string, offeringId: string) => `/o/${slug}/assets/${assetId}/offerings/${offeringId}`;
 
@@ -843,10 +844,18 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
     expect(anchors(body(b))).toContainEqual([`${offeringAt(SLUG.halford, ASSET.b, OFFERING.b)}/publish`, TABLE_WORDS.publish]);
     expect(body(b)).not.toMatch(/<form\b/);
 
-    // C, THE ISSUER SEAT — Martin at ABC: the draft row in its own currency, its last cell empty; no Publish and no New offering — the seat reads, it does not write.
+    // C, THE ISSUER SEAT — Martin at ABC, no membership there: the draft row in its own currency. SINCE W4 (ruling 6.5)
+    // THE SEAT'S OWN WRITES ARE DRAWN — Publish on its draft and New offering in the head — and the operator's other ways
+    // are not: no ruleset at ABC, and the compiler's link stays the owner's (Ade's, below); the seat reads the sentence.
     const seat = await open("martin", SLUG.abc, ASSET.c, { tab: "offerings" });
-    expect(tableOf(body(seat))?.rows.map((row) => row.cells)).toEqual([["draft", OFFERING_NAME.c, VENUE.abc.name, price(300n, "EUR"), "20", "—", "—", ""]]);
-    expect(anchors(seat).filter(([href]) => href.endsWith("/publish") || href.endsWith("/offerings/new"))).toEqual([]);
+    expect(tableOf(body(seat))?.rows.map((row) => row.cells)).toEqual([["draft", OFFERING_NAME.c, VENUE.abc.name, price(300n, "EUR"), "20", "—", "—", TABLE_WORDS.publish]]);
+    expect(anchors(body(seat))).toEqual(
+      expect.arrayContaining([
+        [`${offeringAt(SLUG.abc, ASSET.c, OFFERING.c)}/publish`, TABLE_WORDS.publish],
+        [`/o/${SLUG.abc}/assets/${ASSET.c}/offerings/new`, ISSUER_WORDS.newOffering],
+      ]),
+    );
+    expect(anchors(seat).some(([href]) => href.endsWith("/rulesets/new")), "the compiler is the operator's").toBe(false);
 
     // C, ABC'S OWNER: Publish — and, no ruleset to pin at ABC, the sentence beneath the table that sends him to compile one.
     const ade = await open("ade", SLUG.abc, ASSET.c, { tab: "offerings" });

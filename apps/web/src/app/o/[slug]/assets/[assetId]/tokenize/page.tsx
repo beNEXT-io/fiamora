@@ -6,7 +6,7 @@ import { ChainSeam } from "@/modules/chain";
 import { ownsOrAdministers, readDeskOperator } from "@/modules/platform";
 import { ClearFlash } from "../../../../_components/clear-flash";
 import { assetsAt, deskAt, entitiesAt } from "../../../../_components/offering-desk";
-import { assetPath, entitiesPath, entityPath } from "../../../../_components/operator-form";
+import { admitted, assetPath, entitiesPath, entityPath } from "../../../../_components/operator-form";
 import { PageHeader } from "../../../../_components/page-header";
 import { Banner, Card, RecordList, bannerFor, cancelClass, issuanceSearchParams, submitClass } from "../../../../_components/shared";
 import {
@@ -28,13 +28,15 @@ import { tokenizeAsset } from "../actions";
  * cannot be undone, and the button with the supply in it. Reached from the On
  * chain card's *Tokenize*.
  *
- * THE GATE, IN THE PUBLISH PAGE'S ORDER: the session; the desk; the owner or
- * an admin; the asset among the desk's; its entity, a same-tenant key; and THE
- * ASSET WITH NO CHAIN ROW — an asset in flight or on chain has no Tokenize page
- * (the card says where it got to). Anything else is the one 404, the
- * operator's own pages' sentence (`not-found.tsx`): a seat holder — even the
- * issuer seat — a stranger, another operator's asset, an id that is not one.
- * Decided outside any `try`.
+ * THE GATE, IN THE PUBLISH PAGE'S ORDER: the session; the desk; the owner, an
+ * admin, or — since W4 (ruling 6.5) — the live issuer seat on THIS asset
+ * (`admitted`, the Offerings tab's predicate); the asset among the desk's; its
+ * entity, a same-tenant key; and THE ASSET WITH NO CHAIN ROW — an asset in
+ * flight or on chain has no Tokenize page (the card says where it got to).
+ * Anything else is the one 404, the operator's own pages' sentence
+ * (`not-found.tsx`): the issuer seat on another asset, a mediator's or an
+ * auditor's seat, a stranger, another operator's asset, an id that is not one.
+ * Decided outside any `try`. The issuer seat's crumb is the asset alone.
  *
  * THE ACT IS `tokenizeAsset`, UNCHANGED IN ITS BODY: no supply read from the
  * form (ruling 21), the entity resolved from the asset (C16). The form posts
@@ -63,7 +65,9 @@ export default async function TokenizePage({
   // DECIDED OUTSIDE ANY `try`: `notFound()` works by throwing (Framework traps).
   const { slug, assetId } = await params;
   const desk = await deskAt(session.userId, slug);
-  if (!desk || !ownsOrAdministers(desk)) notFound();
+  // W4 (ruling 6.5): THE ISSUER SEAT'S OWN WRITE — the owner, an admin, or the live issuer seat on THIS asset.
+  if (!desk || !admitted(desk, assetId)) notFound();
+  const holdsOperator = ownsOrAdministers(desk);
 
   const [operator, assets, entities] = await Promise.all([readDeskOperator(desk), assetsAt(desk), entitiesAt(desk)]);
   const asset = assets.find((row) => row.id === assetId);
@@ -76,15 +80,21 @@ export default async function TokenizePage({
 
   const parsed = issuanceSearchParams.safeParse(await searchParams);
   const msg = parsed.success ? parsed.data.msg : undefined;
+  // THE CRUMB, the asset's ancestors for the owner or an admin; THE ASSET ALONE for the issuer seat, whose way in is the
+  // menu's — the entities list is no page of theirs (`offeringTrail`'s precedent).
+  const assetCrumb = { text: asset.name, href: assetPath(operator.slug, asset.id) };
+  const crumb = holdsOperator
+    ? [
+        { text: ISSUER_WORDS.legalEntities, href: entitiesPath(operator.slug) },
+        { text: entity.legalName, href: entityPath(operator.slug, entity.id) },
+        assetCrumb,
+      ]
+    : [assetCrumb];
 
   return (
     <main className="flex flex-col gap-4">
       <PageHeader
-        crumb={[
-          { text: ISSUER_WORDS.legalEntities, href: entitiesPath(operator.slug) },
-          { text: entity.legalName, href: entityPath(operator.slug, entity.id) },
-          { text: asset.name, href: assetPath(operator.slug, asset.id) },
-        ]}
+        crumb={crumb}
         title={tokenizeTitle(asset.name)}
         facts={tokenizeSentence(asset.name, asset.totalSupply)}
       />

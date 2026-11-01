@@ -6,7 +6,7 @@ import { listRulesets } from "@/modules/compliance";
 import { listAssetOfferings, ownsOrAdministers, readDeskOperator } from "@/modules/platform";
 import { ClearFlash } from "../../../../../../_components/clear-flash";
 import { assetsAt, deskAt, entitiesAt } from "../../../../../../_components/offering-desk";
-import { assetPath, entitiesPath, entityPath, newRulesetPath } from "../../../../../../_components/operator-form";
+import { admitted, assetPath, entitiesPath, entityPath, newRulesetPath } from "../../../../../../_components/operator-form";
 import { PageHeader } from "../../../../../../_components/page-header";
 import {
   Banner,
@@ -61,7 +61,9 @@ export default async function PublishOfferingPage({
   // DECIDED OUTSIDE ANY `try`: `notFound()` works by throwing (Framework traps).
   const { slug, assetId, offeringId } = await params;
   const desk = await deskAt(session.userId, slug);
-  if (!desk || !ownsOrAdministers(desk)) notFound();
+  // W4 (ruling 6.5): THE ISSUER SEAT'S OWN WRITE — the owner, an admin, or the live issuer seat on THIS asset.
+  if (!desk || !admitted(desk, assetId)) notFound();
+  const holdsOperator = ownsOrAdministers(desk);
 
   const [operator, assets, entities] = await Promise.all([readDeskOperator(desk), assetsAt(desk), entitiesAt(desk)]);
   const asset = assets.find((row) => row.id === assetId);
@@ -79,17 +81,19 @@ export default async function PublishOfferingPage({
   const shelf = (await listRulesets(desk.tenantId)).filter((ruleset) => ruleset.status === "available");
   const choice = choiceOf(shelf.length, "Select a ruleset…");
   const back = assetPath(operator.slug, asset.id, "offerings");
+  // THE CRUMB, the asset's ancestors for the owner or an admin; THE ASSET ALONE for the issuer seat (`offeringTrail`'s precedent).
+  const assetCrumb = { text: asset.name, href: assetPath(operator.slug, asset.id) };
+  const crumb = holdsOperator
+    ? [
+        { text: ISSUER_WORDS.legalEntities, href: entitiesPath(operator.slug) },
+        { text: entity.legalName, href: entityPath(operator.slug, entity.id) },
+        assetCrumb,
+      ]
+    : [assetCrumb];
 
   return (
     <main className="flex flex-col gap-4">
-      <PageHeader
-        crumb={[
-          { text: ISSUER_WORDS.legalEntities, href: entitiesPath(operator.slug) },
-          { text: entity.legalName, href: entityPath(operator.slug, entity.id) },
-          { text: asset.name, href: assetPath(operator.slug, asset.id) },
-        ]}
-        title={publishTitle(offering.name)}
-      />
+      <PageHeader crumb={crumb} title={publishTitle(offering.name)} />
 
       <Banner code={bannerFor(msg, "offering_")} />
       {msg === "no_tenant" || msg === "failed" ? <Banner code={msg} /> : null}
@@ -100,9 +104,12 @@ export default async function PublishOfferingPage({
       {shelf.length === 0 ? (
         <Blocked>
           {ISSUER_WORDS.compileFirst}{" "}
-          <a href={newRulesetPath(operator.slug)} className="underline underline-offset-4">
-            {ISSUER_WORDS.compileRuleset}
-          </a>
+          {/* THE WAY TO IT IS THE OPERATOR'S (W4): rulesets stay the owner's or an admin's — a seat reads the sentence. */}
+          {holdsOperator ? (
+            <a href={newRulesetPath(operator.slug)} className="underline underline-offset-4">
+              {ISSUER_WORDS.compileRuleset}
+            </a>
+          ) : null}
         </Blocked>
       ) : (
         <form action={publishDraft} className={formClass}>

@@ -4444,6 +4444,36 @@ async function findOwnMarketplaceBySlug(
 }
 
 /** Throws unless `userId` holds a membership in `tenantId`. */
+/**
+ * THE ISSUER SEAT'S OWN WRITES, THE PLATFORM'S HALF (SPEC-0005 W4, ruling 6.5;
+ * addendum 1, B): a membership of the tenant, OR a live issuer seat on this
+ * asset — read under `withUser`, through the two self-read policies, as
+ * `resolveDesk` reads them. `createOffering` and `publishOffering` ask it; the
+ * other callers of `assertMembership` keep that, because their writes are the
+ * operator's. The action's gate (`issuerOrAdminFrom`) is the first door; this
+ * is the second, so a seat-only issuer the form admitted is not answered
+ * `offering_invalid` by a rule written before seats wrote.
+ */
+async function assertMemberOrIssuer(userId: string, tenantId: string, assetId: string): Promise<void> {
+  const standing = await withUser(userId, async (tx) => ({
+    membership: await tx
+      .select({ id: memberships.id })
+      .from(memberships)
+      .where(and(eq(memberships.userId, userId), eq(memberships.tenantId, tenantId)))
+      .limit(1),
+    issuer: await tx
+      .select({ id: seats.id })
+      .from(seats)
+      .where(
+        and(eq(seats.userId, userId), eq(seats.tenantId, tenantId), eq(seats.assetId, assetId), eq(seats.role, "issuer"), isNull(seats.revokedAt)),
+      )
+      .limit(1),
+  }));
+  if (!standing.membership[0] && !standing.issuer[0]) {
+    throw new InvalidRequestError("actorUserId is neither a member of tenantId nor the issuer seat on the asset");
+  }
+}
+
 async function assertMembership(userId: string, tenantId: string): Promise<void> {
   const rows = await withUser(userId, (tx) =>
     tx
@@ -4711,7 +4741,8 @@ export interface CreateOfferingResult {
  */
 export async function createOffering(request: unknown): Promise<CreateOfferingResult> {
   const input = parse(createOfferingSchema, request);
-  await assertMembership(input.actorUserId, input.tenantId);
+  // W4 (ruling 6.5): the issuer seat drafts on its own asset, beside the operator's members.
+  await assertMemberOrIssuer(input.actorUserId, input.tenantId, input.assetId);
 
   // GBP is the phase 0a operating default, stated here rather than baked into
   // the parser — ADR-0011's distinction between a default and an assumption.
@@ -4829,7 +4860,13 @@ export interface PublishOfferingResult {
  */
 export async function publishOffering(request: unknown): Promise<PublishOfferingResult> {
   const input = parse(publishOfferingSchema, request);
-  await assertMembership(input.actorUserId, input.tenantId);
+  // W4 (ruling 6.5; addendum 1, B): the issuer seat publishes its own asset's draft — asked once the offering's asset is
+  // read, under the tenant: an offering of another tenant's, or nobody's, is the unknown offering it always was.
+  const [target] = await withTenant(input.tenantId, (tx) =>
+    tx.select({ assetId: offerings.assetId }).from(offerings).where(eq(offerings.id, input.offeringId)).limit(1),
+  );
+  if (!target) throw new UnknownOfferingError(input.offeringId);
+  await assertMemberOrIssuer(input.actorUserId, input.tenantId, target.assetId);
 
   // The publish gate (ADR-0016). Refuses an unknown version and an archived one
   // separately — see `resolveForPublish`, whose docblock also owns the residual

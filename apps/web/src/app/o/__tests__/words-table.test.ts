@@ -486,7 +486,7 @@ describe("the Offerings tab's row (§3.5)", () => {
     ]);
   });
 
-  it("a draft, as the issuer seat reads it: the same row, the last cell empty — the seat reads, it does not write", () => {
+  it("a draft, as a reader with no act reads it — a mediator, an auditor; since W4 the issuer seat publishes its own: the same row, the last cell empty", () => {
     const draft = offering({ status: "draft", requirement: null, rulesetVersion: null, name: "Tranche 2" });
     const cells = offeringCells(draft, { href: PAGE, publishHref: null });
     expect(cells[0]).toEqual({ pill: "draft" });

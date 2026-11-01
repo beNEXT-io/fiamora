@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { type AssetTabId, type Desk, DeskRefusal, type ExceptionStatus, admitIssuerOrAdmin, ownerOrAdminDesk } from "@/modules/platform";
+import { type AssetTabId, type Desk, DeskRefusal, type ExceptionStatus, admitIssuerOrAdmin, ownerOrAdminDesk, resolveDesk } from "@/modules/platform";
 
 /**
  * THE OPERATOR A POSTED FORM NAMES, AND WHERE ITS PAGES LIVE (desk chore 1;
@@ -216,9 +216,13 @@ export async function operatorFrom(
 /**
  * THE ISSUER SEAT'S OWN WRITES (SPEC-0005 W4, ruling 6.5) — the desk the posted
  * form names, for its owner or an admin OR A LIVE ISSUER SEAT ON THE ASSET the
- * form's hidden field names, proved against the page's address as
- * `operatorFrom` proves the slug — or a redirect to `refused(slug, formData)`.
- * W4, COMMIT 0: a stub — the operator's gate alone, so the seat's decoys are red.
+ * form's hidden field names: `resolveDesk`, then `admitIssuerOrAdmin` — the
+ * Offerings and Orders tabs' own gate — on that asset. A seat on another asset,
+ * a mediator's or an auditor's seat on this one, a plain member and a stranger
+ * are redirected to `refused(slug, formData)`, the page the form belongs to,
+ * whose own gate then answers. Three acts take it — a new offering, publishing
+ * a draft, tokenising; every other act on the asset stays `operatorFrom`'s.
+ * DECIDED OUTSIDE ANY `try` the caller holds: `redirect()` works by throwing.
  */
 export async function issuerOrAdminFrom(
   formData: FormData,
@@ -226,8 +230,19 @@ export async function issuerOrAdminFrom(
   assetId: string,
   refused: (slug: string, formData: FormData) => string,
 ): Promise<{ desk: Desk; slug: string }> {
-  void assetId;
-  return operatorFrom(formData, userId, refused);
+  const slug = String(formData.get("slug") ?? "");
+  // A POST THAT NAMES NO OPERATOR has nowhere to be answered: it is nobody's form.
+  if (slug === "") redirect("/");
+  let desk: Desk | null = null;
+  try {
+    const resolved = await resolveDesk(userId, slug);
+    admitIssuerOrAdmin(resolved, assetId);
+    desk = resolved;
+  } catch (cause) {
+    if (!(cause instanceof DeskRefusal)) throw cause;
+  }
+  if (desk === null) redirect(refused(slug, formData));
+  return { desk, slug };
 }
 
 /**

@@ -47,6 +47,7 @@ import {
   casePath,
   entitiesPath,
   exceptionActPath,
+  issuerOrAdminFrom,
   operatorFrom,
   policyPath,
   publishPath,
@@ -506,7 +507,8 @@ export async function tokenizeAsset(formData: FormData): Promise<void> {
   // A POST THAT NAMES NO ASSET has nowhere to be answered: it is nobody's form.
   if (!posted.success) redirect("/");
   const assetId = posted.data;
-  const { desk, slug } = await operatorFrom(formData, session.userId, tabRefused(assetId, "overview"));
+  // W4 (ruling 6.5): THE ISSUER SEAT TOKENISES ITS OWN ASSET, beside the owner or an admin.
+  const { desk, slug } = await issuerOrAdminFrom(formData, session.userId, assetId, tabRefused(assetId, "overview"));
   const overview = assetPath(slug, assetId, "overview");
 
   const asset = (await listAssets(desk.tenantId)).find((row) => row.id === assetId);
@@ -555,7 +557,8 @@ export async function publishDraft(formData: FormData): Promise<void> {
   const fields = assetFormFields.safeParse({ slug: formData.get("slug") ?? "", assetId: formData.get("assetId") ?? "" });
   if (!fields.success) redirect("/");
   const { assetId } = fields.data;
-  const { desk, slug } = await operatorFrom(formData, session.userId, tabRefused(assetId, "offerings"));
+  // W4 (ruling 6.5): THE ISSUER SEAT PUBLISHES ITS OWN ASSET'S DRAFT, beside the owner or an admin.
+  const { desk, slug } = await issuerOrAdminFrom(formData, session.userId, assetId, tabRefused(assetId, "offerings"));
   const offeringsTab = assetPath(slug, assetId, "offerings");
 
   // THE OFFERING IS THIS ASSET'S, read under the desk — FIRST (desk chore 5): another asset's, another operator's
