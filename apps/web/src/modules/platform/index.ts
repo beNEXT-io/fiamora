@@ -9021,6 +9021,34 @@ export interface SeatRedeemed {
 const SEAT_INVITATION_TTL_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * THE QUESTION BOTH THE INVITATION AND THE ACCEPTANCE ASK UNDER *FORBID* (W4,
+ * ruling 6.3; stop 6), inside the caller's own transaction: for a seat of
+ * `role` on this asset, who holds the COUNTERPART seat — the mediator's to an
+ * issuer invited, the issuer's to a mediator — when the asset's policy in force
+ * is *forbid*; an empty list otherwise. An auditor's seat has no counterpart:
+ * it conflicts with nothing. An asset without a policy is a broken row.
+ */
+type TenantTx = Parameters<Parameters<typeof withTenant>[1]>[0];
+
+async function counterpartHoldersUnderForbid(tx: TenantTx, assetId: string, role: SeatRole): Promise<string[]> {
+  const counterpart = role === "issuer" ? "mediator" : role === "mediator" ? "issuer" : null;
+  if (counterpart === null) return [];
+  const [policy] = await tx
+    .select({ duties: assetPolicies.duties })
+    .from(assetPolicies)
+    .where(eq(assetPolicies.assetId, assetId))
+    .orderBy(desc(assetPolicies.version))
+    .limit(1);
+  if (!policy) throw new AssetPolicyMissing(assetId);
+  if (policy.duties !== "forbid") return [];
+  const holding = await tx
+    .select({ userId: seats.userId })
+    .from(seats)
+    .where(and(eq(seats.assetId, assetId), eq(seats.role, counterpart), isNull(seats.revokedAt)));
+  return holding.map((row) => row.userId);
+}
+
 /** The desk, for its owner or an admin — the strip's three acts are theirs (§2); anyone else is the one refusal. */
 function ownerOrAdminTenant(desk: Desk): string {
   if (!ownsOrAdministers(desk)) throw new DeskRefusal();
@@ -9083,6 +9111,15 @@ export async function inviteToSeat(
     if (live.length > 0) {
       const holders = await tx.select({ email: users.email }).from(users).where(inArray(users.id, live.map((row) => row.userId)));
       if (holders.some((holder) => holder.email.toLowerCase() === email)) throw new SeatActRefusal("held");
+    }
+
+    // W4 (ruling 6.3; stop 6): UNDER FORBID, NO INVITATION MAKES ONE PERSON ISSUER AND MEDIATOR — the address that
+    // holds the counterpart seat here is refused by the policy's reason, looked up as `held` looks it up. The acceptance
+    // asks again with the policy and the seats as they are then (`redeemSeatInvitation`).
+    const counterparts = await counterpartHoldersUnderForbid(tx, input.assetId, input.role);
+    if (counterparts.length > 0) {
+      const holders = await tx.select({ email: users.email }).from(users).where(inArray(users.id, counterparts));
+      if (holders.some((holder) => holder.email.toLowerCase() === email)) throw new SeatActRefusal("duties");
     }
 
     const stale = await tx
@@ -9482,6 +9519,13 @@ export async function redeemSeatInvitation(request: { token: string; userId: str
       .limit(1);
     const seatId = live?.id ?? randomUUID();
     if (!live) {
+      // W4 (ruling 6.3; stop 6): THE SAME QUESTION AT ACCEPTANCE, with the policy and the seats as they are NOW — the
+      // policy may have changed since the mint, the person may have gained the other seat meanwhile. Asked only where a
+      // seat would be written: an acceptance idempotent against a live seat makes no overlap. Thrown inside the
+      // transaction, so nothing is written and the invitation stays pending for the owner to withdraw or to expire.
+      if ((await counterpartHoldersUnderForbid(tx, invitation.assetId, invitation.role)).includes(input.userId)) {
+        throw new SeatRedeemRefusal("duties");
+      }
       await tx.insert(seats).values({
         id: seatId,
         tenantId: invitation.tenantId,

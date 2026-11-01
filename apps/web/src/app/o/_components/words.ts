@@ -368,7 +368,7 @@ export const SEAT_WORDS = {
   seat_invalid: "the form was not understood — an address and a role are required; nothing was written",
   seat_failed: "the act could not be recorded — nothing was written; try again",
   // W4 (ruling 6.3): THE POLICY'S SENTENCE, beneath the invite form, where an invitation would make one person issuer and mediator.
-  seat_duties: "W4, COMMIT 0",
+  seat_duties: "The policy forbids one person holding the issuer and mediator seats on this asset.",
   // THE REDEEM'S FIVE (§2; addendum 1, ruling 4), on the chooser.
   seat_address: "this invitation is for another address",
   seat_accepted: "this invitation has already been accepted",
@@ -376,7 +376,7 @@ export const SEAT_WORDS = {
   seat_expired: "this invitation has expired",
   seat_none: "no invitation is being redeemed",
   // W4 (ruling 6.3; addendum 1, F): THE REDEEM'S SIXTH, on the chooser — which names no asset.
-  seat_forbidden: "W4, COMMIT 0",
+  seat_forbidden: "this invitation cannot be accepted — the asset's policy forbids one person holding its issuer and mediator seats",
 } as const;
 
 /**
