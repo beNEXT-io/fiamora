@@ -442,6 +442,13 @@
       "when": 1793379836126,
       "tag": "0062_the_watchers_halt_beside_the_heartbeat",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1793490839372,
+      "tag": "0063_a_persons_hand_on_a_settlement",
+      "breakpoints": true
     }
   ]
 }

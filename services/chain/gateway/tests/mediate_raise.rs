@@ -26,7 +26,20 @@
 //! and the lane, then a role byte — never a repeated single byte, which is how
 //! every other file's keys are made, so none of them can collide with these;
 //! chain codes `ZZMRAISE{lane:02}`; no on-chain id at all. Swept before and
-//! after each test, by tenant, with `verdicts` and the users by id.
+//! after each test, by tenant, with `verdicts` and the users by id. Lanes 1–9,
+//! the ceiling: 1–5 the raise and its negatives, 6–9 chain chore 4's yields
+//! and the lock.
+//!
+//! # Chain chore 4 — the interpreter yields to a person's hand
+//!
+//! A cleared case is the engine's to affirm unless a person takes it, and a
+//! laid hand is final (rulings 9.2, 9.3): a hold, lapsed or not, or a decision
+//! on the settlement, and the second affirmation raises no `mediate`. And the
+//! desk's act and the raise take the settlement's advisory lock (ruling 9.5),
+//! so a hand laid in a transaction the interpreter has to wait for is a hand it
+//! sees.
+
+use std::time::Duration;
 
 use fiamora_chain_gateway::db::ChainDb;
 use fiamora_chain_gateway::interpret::interpret_block;
@@ -50,8 +63,14 @@ fn bytes(lane: u8, role: u8) -> Vec<u8> {
 }
 
 async fn sweep(owner: &sqlx::PgPool, lane: u8) {
+    assert!(
+        (1..=9).contains(&lane),
+        "this file's lanes are 1–9 (rule 27)"
+    );
     let tenant = id(lane, 1);
     for t in [
+        // A HAND NAMES THE SETTLEMENT, THE SEAT AND THE VERDICT (chain chore 4).
+        "chain_mediation_hands",
         "chain_jobs",
         "chain_holdings_events",
         "chain_evidence",
@@ -66,6 +85,8 @@ async fn sweep(owner: &sqlx::PgPool, lane: u8) {
         "invitations",
         "marketplaces",
         "chain_assets",
+        // The mediator's seat names its asset.
+        "seats",
         "assets",
         "legal_entities",
         "tenants",
@@ -84,7 +105,9 @@ async fn sweep(owner: &sqlx::PgPool, lane: u8) {
         .expect("sweep users");
 }
 
-/// One settlement, its leg pending on all three sides, in its own lane.
+/// One settlement, its leg pending on all three sides, in its own lane — and,
+/// since chain chore 4, the lane's user holding a mediator seat on the asset,
+/// so a test can lay a hand as the desk's act lays one.
 struct World {
     owner: sqlx::PgPool,
     db: ChainDb,
@@ -93,6 +116,14 @@ struct World {
     verdict: Option<Uuid>,
     reference: Vec<u8>,
     block: i64,
+}
+
+/// The hand a test lays (chain chore 4) — the row the desk's act writes.
+enum Laid {
+    /// A hold until `now()` plus this many minutes; negative, a lapsed one.
+    Hold { minutes: i32 },
+    /// A decision, naming the verdict the person recorded.
+    Decision { verdict: Uuid },
 }
 
 /// Plants a settlement of `origin` in lane `lane`, carrying a linked verdict
@@ -167,6 +198,18 @@ async fn world(lane: u8, origin: &str, verdict: Option<bool>) -> Option<World> {
         .execute(&owner)
         .await
         .expect("user");
+    // HER MEDIATOR SEAT ON THE ASSET — what a hand's seat key names (chain chore 4).
+    sqlx::query(
+        "insert into seats (id, tenant_id, asset_id, user_id, role, granted_by)
+         values ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'mediator', $4::uuid)",
+    )
+    .bind(id(lane, 12))
+    .bind(&tenant)
+    .bind(id(lane, 3))
+    .bind(&user)
+    .execute(&owner)
+    .await
+    .expect("the mediator's seat");
 
     let verdict_id = match verdict {
         None => None,
@@ -349,9 +392,63 @@ impl World {
         .expect("the mediate jobs")
     }
 
+    /// A person's decision's verdict on this settlement — what a decision's hand
+    /// names (chain chore 4). Its own row, beside the birth verdict.
+    async fn person_verdict(&self) -> Uuid {
+        sqlx::query_scalar(
+            "insert into verdicts (tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference)
+             values ($1::uuid, $2::uuid, 'DECIDE_SETTLEMENT', true, '[]'::jsonb, 'mraise.1', '{}'::jsonb, $3) returning id",
+        )
+        .bind(id(self.lane, 1))
+        .bind(id(self.lane, 6))
+        .bind(format!("mediate-raise:{}:decided", self.lane))
+        .fetch_one(&self.owner)
+        .await
+        .expect("a person's verdict")
+    }
+
+    /// Lays a hand on this settlement under the lane's mediator seat, on the
+    /// connection given — the pool's, or a transaction's that holds the lock.
+    async fn lay_hand(&self, on: &mut sqlx::PgConnection, laid: Laid) {
+        let insert = match laid {
+            // A LAPSED HOLD WAS LAID BEFORE IT LAPSED: an hour and a minute ago, for an hour.
+            Laid::Hold { minutes } => sqlx::query(
+                "insert into chain_mediation_hands (tenant_id, settlement_id, kind, until, seat_id, user_id, laid_at)
+                 values ($1::uuid, $2, 'hold', now() + make_interval(mins => $3), $4::uuid, $5::uuid,
+                         now() + make_interval(mins => least($3, 0) - 1))",
+            )
+            .bind(id(self.lane, 1))
+            .bind(self.settlement)
+            .bind(minutes),
+            Laid::Decision { verdict } => sqlx::query(
+                "insert into chain_mediation_hands (tenant_id, settlement_id, kind, verdict_id, seat_id, user_id)
+                 values ($1::uuid, $2, 'decision', $3, $4::uuid, $5::uuid)",
+            )
+            .bind(id(self.lane, 1))
+            .bind(self.settlement)
+            .bind(verdict),
+        };
+        insert
+            .bind(id(self.lane, 12))
+            .bind(id(self.lane, 6))
+            .execute(on)
+            .await
+            .expect("lay a hand");
+    }
+
     async fn done(self) {
         sweep(&self.owner, self.lane).await;
     }
+}
+
+/// THE SETTLEMENT'S LOCK, as the desk's act takes it (ruling 9.5): the first
+/// statement of the act's transaction, held to its commit.
+async fn lock_the_settlement(on: &mut sqlx::PgConnection, settlement: Uuid) {
+    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+        .bind(settlement.to_string())
+        .execute(on)
+        .await
+        .expect("take the settlement's lock");
 }
 
 /// THE RAISE: a platform settlement carrying an allowed verdict raises exactly
@@ -466,6 +563,113 @@ async fn a_settlement_raised_by_others_raises_no_mediate() {
         w.mediates().await,
         vec![],
         "an external settlement raises none"
+    );
+    w.done().await;
+}
+
+/// CHAIN CHORE 4, ruling 9.3 — A HOLD IS A HAND: a cleared settlement a person
+/// has taken up raises no `mediate` at the second affirmation, though every
+/// condition of lane 1's raise holds.
+#[tokio::test]
+async fn a_held_cleared_settlement_raises_no_mediate() {
+    let Some(w) = world(6, "platform", Some(true)).await else {
+        return;
+    };
+    let mut on = w.owner.acquire().await.expect("a connection");
+    w.lay_hand(&mut on, Laid::Hold { minutes: 60 }).await;
+    drop(on);
+    w.both_affirm().await;
+    assert_eq!(
+        w.mediates().await,
+        vec![],
+        "a person holds it: the engine yields"
+    );
+    w.done().await;
+}
+
+/// A LAPSED HOLD IS STILL A HAND (ruling 9.3): the engine never resumes a
+/// settlement a person has taken, and the Desk's *Awaiting you* keeps it.
+#[tokio::test]
+async fn a_cleared_settlement_whose_hold_has_lapsed_raises_no_mediate() {
+    let Some(w) = world(7, "platform", Some(true)).await else {
+        return;
+    };
+    let mut on = w.owner.acquire().await.expect("a connection");
+    w.lay_hand(&mut on, Laid::Hold { minutes: -60 }).await;
+    drop(on);
+    w.both_affirm().await;
+    assert_eq!(
+        w.mediates().await,
+        vec![],
+        "a lapsed hold is still a hand: the engine does not resume"
+    );
+    w.done().await;
+}
+
+/// A DECISION IS A HAND: a person's affirmation or refusal, laid before the
+/// second affirmation, and the engine raises nothing of its own — the
+/// person's path converges as the referred path does.
+#[tokio::test]
+async fn a_cleared_settlement_a_person_has_decided_raises_no_mediate() {
+    let Some(w) = world(8, "platform", Some(true)).await else {
+        return;
+    };
+    let verdict = w.person_verdict().await;
+    let mut on = w.owner.acquire().await.expect("a connection");
+    w.lay_hand(&mut on, Laid::Decision { verdict }).await;
+    drop(on);
+    w.both_affirm().await;
+    assert_eq!(
+        w.mediates().await,
+        vec![],
+        "a person decided it: the engine yields"
+    );
+    w.done().await;
+}
+
+/// THE LOCK, THE ENGINE'S SIDE (ruling 9.5; addendum 1, B). The desk's act
+/// holds the settlement's lock in an open transaction and lays its hand there;
+/// the interpreter, applying the second affirmation, WAITS for it — still
+/// running after 300 ms (a floor, not a measurement), nothing raised — and
+/// once the act commits it finishes and raises nothing, because the hand laid
+/// under the lock now stands. With the lock gone from the interpreter's side,
+/// it reads before the commit, sees no hand and raises: this test goes red.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_interpreter_waits_on_the_desks_lock_and_then_sees_its_hand() {
+    let Some(w) = world(9, "platform", Some(true)).await else {
+        return;
+    };
+    w.harvest(0, "ConfidentialAssets.SenderAffirmed", vec![70, 8])
+        .await;
+    w.harvest(1, "ConfidentialAssets.ReceiverAffirmed", vec![70, 9])
+        .await;
+
+    let mut act = w.owner.begin().await.expect("the act's transaction");
+    lock_the_settlement(&mut act, w.settlement).await;
+    w.lay_hand(&mut act, Laid::Hold { minutes: 60 }).await;
+
+    let (db, block) = (w.db.clone(), w.block);
+    let interpreting = tokio::spawn(async move { interpret_block(&db, None, block).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !interpreting.is_finished(),
+        "the interpreter waits on the settlement's lock while the act holds it"
+    );
+    assert_eq!(
+        w.mediates().await,
+        vec![],
+        "and has raised nothing while it waits"
+    );
+
+    act.commit().await.expect("the act commits");
+    interpreting
+        .await
+        .expect("the interpreting task")
+        .expect("interpret");
+    assert_eq!(
+        w.mediates().await,
+        vec![],
+        "the hand laid under the lock stands: nothing raised"
     );
     w.done().await;
 }

@@ -1827,9 +1827,24 @@ describe("desk chore 8a — the case page (§3.2, §3.9; addendum 1, A3; the rea
       "pending — level 1 affirms against the order-time verdict once both parties have affirmed",
     ]);
     expect(decision({ ...beforeW1, state: "settled", decision: verdict8() })).toEqual(["SETTLE · allowed — the platform affirmed against it (level 1)"]);
-    expect(decisionCardRows(caseFile(beforeW1)).at(-1)).toEqual({ key: "act", lines: ["before W1 — the engine's"] });
+    // CHAIN CHORE 4 (addendum 1, E): before W1 is the operator's recovery, and the sentence says so.
+    expect(decisionCardRows(caseFile(beforeW1)).at(-1)).toEqual({
+      key: "act",
+      lines: ["before W1 — no verdict was ever recorded; the operator's recovery is its path"],
+    });
     const cleared = { kind: "cleared", offering: "Walkthrough Series 1", requirement: { kind: "not-required", reason: "no review", pin: null } } as const;
-    expect(decisionCardRows(caseFile({ referral: cleared, act: { kind: "closed", refusal: "cleared" } })).at(-1)).toEqual({ key: "act", lines: ["cleared — the engine's to affirm"] });
+    // CHAIN CHORE 4 (ruling 9.4; the order §0.8): A CLEARED CASE WITH ITS ACT OPEN says whose it is, last, where the
+    // retired refusal stood — and one the engine has in flight says that, in the gate's sentence.
+    expect(decisionCardRows(caseFile({ referral: cleared })).at(-1)).toEqual({
+      key: "act",
+      lines: ["cleared by the engine — yours to take; the engine affirms it when both parties have affirmed, unless you act first"],
+    });
+    expect(decisionCardRows(caseFile({ referral: cleared, act: { kind: "closed", refusal: "engine-mediating" } })).at(-1)).toEqual({
+      key: "act",
+      lines: ["the engine's affirmation is in flight — too late to take it"],
+    });
+    // A REFERRED CASE WITH ITS ACT OPEN carries no such row: its "yours to make" is the decision's own line.
+    expect(decisionCardRows(caseFile({})).map((row) => row.key)).not.toContain("act");
     // A REFERRED CASE NOBODY MAY DECIDE NOW: none yet, and no "yours to make".
     expect(decision({ act: { kind: "closed", refusal: "not-pending" }, state: "rejected" })).toEqual(["none yet"]);
   });
@@ -2737,5 +2752,79 @@ describe("chain chore 3 — the two refusals' words (R-45, R-42; addendum 1, F, 
     ["nothing", {}, "nothing-owed"],
   ])("completionMessage — %s → %s, in precedence: owed, completed, written, nothing", (_name, over, key) => {
     expect(completionMessage(done(over))).toBe(key);
+  });
+});
+
+/**
+ * CHAIN CHORE 4 — THE WORDS (the order §0.8; addendum 1, D, E). The refusals:
+ * `cleared` retired — a cleared case is a person's to take — and
+ * `engine-mediating` in its place; `before-w1` names the operator's recovery.
+ * The case's one new sentence, under `CASE_WORDS.clearedYours`. And the
+ * Verdict cell of a cleared case a person has taken: the referred branch's
+ * holder words under its own lead; one nobody has touched as today.
+ */
+describe("chain chore 4 — the refusals, the cleared case's sentence, the Verdict cell of a cleared case a person has taken (addendum 1, D, E)", () => {
+  it("the refusals: `cleared` retired, `engine-mediating` arrived, `before-w1` the operator's", () => {
+    expect(Object.keys(DECIDE_REFUSALS)).not.toContain("cleared");
+    expect(DECIDE_REFUSALS["engine-mediating"]).toBe("the engine's affirmation is in flight — too late to take it");
+    expect(DECIDE_REFUSALS["before-w1"]).toBe("before W1 — no verdict was ever recorded; the operator's recovery is its path");
+    // THE PAGE'S MAP TAKES THEM WHOLE, as it spreads the act's.
+    expect(ACT_MESSAGES["engine-mediating"]).toBe(DECIDE_REFUSALS["engine-mediating"]);
+    expect(Object.keys(ACT_MESSAGES)).not.toContain("cleared");
+  });
+
+  it("the case's sentence for a cleared case whose act is open — yours, until the engine affirms it", () => {
+    expect(CASE_WORDS.clearedYours).toBe(
+      "cleared by the engine — yours to take; the engine affirms it when both parties have affirmed, unless you act first",
+    );
+  });
+
+  const clearedRow = (over: Partial<MediationRow> = {}) => queueRow({ referral: "cleared", verdict: verdict8({ action: "INVEST" }), ...over });
+  it.each([
+    ["nobody has touched it — the engine's, as today", clearedRow(), MEDIATOR, "cleared — the offering does not require a mediator", "plain"],
+    [
+      "held by a person — the holder, until when, why",
+      clearedRow({ holder: { kind: "held", by: "Priya S.", until: AT_14, reasonCode: "HOLD_AWAITING_DOCUMENTS" } }),
+      MEDIATOR,
+      "cleared — held by Priya S. until 14:00 UTC — awaiting documents",
+      "plain",
+    ],
+    [
+      "affirmed by a person — the decider and the reason",
+      clearedRow({ holder: { kind: "decided", act: "affirm", by: "Priya S.", reasonCode: "DECISION_REVIEWED_NO_CONCERN" } }),
+      MEDIATOR,
+      "cleared — affirmed by Priya S. · reviewed — no concern",
+      "plain",
+    ],
+    [
+      "refused by a person",
+      clearedRow({ state: "reverted", holder: { kind: "decided", act: "refuse", by: "Priya S.", reasonCode: "DECISION_SOURCE_OF_FUNDS_UNCLEAR" } }),
+      MEDIATOR,
+      "cleared — refused by Priya S. · source of funds unclear",
+      "plain",
+    ],
+    [
+      "its hold lapsed — a mediator's still, amber: a laid hand is final and the engine never resumes",
+      clearedRow({ holder: { kind: "hold-expired", by: "Priya S.", expiredAt: AT_14 } }),
+      MEDIATOR,
+      "cleared — hold expired 14:00 UTC — Priya S. · awaiting your decision",
+      "amber",
+    ],
+    [
+      "its hold lapsed — an auditor, plain",
+      clearedRow({ holder: { kind: "hold-expired", by: "Priya S.", expiredAt: AT_14 } }),
+      AUDITOR,
+      "cleared — hold expired 14:00 UTC — Priya S. · awaiting a mediator's decision",
+      "plain",
+    ],
+    [
+      "a party's held case — the reason withheld",
+      clearedRow({ party: true, holder: { kind: "held", by: "Priya S.", until: AT_14, reasonCode: null } }),
+      MEDIATOR,
+      "cleared — held by Priya S. until 14:00 UTC — the reason is not shown to a party",
+      "plain",
+    ],
+  ] as const)("verdictCell — a cleared case: %s", (_, row, reader, text, tone) => {
+    expect(verdictCell(row, reader)).toEqual({ text, tone });
   });
 });

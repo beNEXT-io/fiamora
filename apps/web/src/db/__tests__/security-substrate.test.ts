@@ -155,6 +155,10 @@ describe("security substrate", () => {
     // edits an old one (A-7).
     "exceptions",
     "attestations",
+    // SPEC-0005 chain chore 4 (0063): a person's hand on a settlement. A laid
+    // hand is final (ruling 9.3) — a lapsed hold is still a hand, and a later
+    // decision is a second row beside it, never an edit of the first.
+    "chain_mediation_hands",
   ] as const;
 
   describe("A11: append-only is enforced by grant, not convention", () => {
@@ -242,6 +246,60 @@ describe("security substrate", () => {
         "decisions.decisions_seat_with_its_person: CHECK (((seat_id IS NULL) = (user_id IS NULL)))",
         "holds.holds_expiry_after_creation: CHECK ((expires_at > created_at))",
         "referrals.referrals_outcome_check: CHECK ((outcome = ANY (ARRAY['cleared'::text, 'referred'::text])))",
+      ]);
+    });
+  });
+
+  /**
+   * SPEC-0005 CHAIN CHORE 4 — A PERSON'S HAND ON A SETTLEMENT (migration 0063,
+   * ruling 9.2).
+   *
+   * Asked of the catalogue, never attempted (rule 3). The app holds SELECT and
+   * INSERT and nothing else — the desk lays a hand, and a laid hand is never
+   * revised; the chain role holds SELECT and nothing else — the interpreter
+   * reads whether a hand stands, and writes nothing here. Forced under RLS with
+   * the house's tenant policy (the census pins it); its parents same-tenant
+   * (the edge census pins them). The CHECKs in full, as W1's are: a hand's kind,
+   * and its one datum matching it.
+   */
+  describe("chain chore 4 (0063): chain_mediation_hands — the app SELECT and INSERT, the chain role SELECT, RLS forced", () => {
+    const HANDS = "chain_mediation_hands";
+
+    it("the grant matrix on the hands, both roles", async () => {
+      const { rows } = await owner.query<{ grantee: string; privs: string }>(
+        `select grantee, string_agg(privilege_type, ',' order by privilege_type) as privs
+           from information_schema.role_table_grants
+          where table_schema = 'public' and table_name = $1 and grantee in ('fiamora_app', 'fiamora_chain')
+          group by grantee
+          order by grantee`,
+        [HANDS],
+      );
+      expect(rows).toEqual([
+        { grantee: "fiamora_app", privs: "INSERT,SELECT" },
+        { grantee: "fiamora_chain", privs: "SELECT" },
+      ]);
+    });
+
+    it("exists, under RLS enabled AND forced — the owner's bypass closed", async () => {
+      const { rows } = await owner.query<{ relname: string; enabled: boolean; forced: boolean }>(
+        `select relname, relrowsecurity as enabled, relforcerowsecurity as forced
+           from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and relname = $1`,
+        [HANDS],
+      );
+      expect(rows).toEqual([{ relname: HANDS, enabled: true, forced: true }]);
+    });
+
+    it("pins every CHECK on the hands, in full — a hold carries its until and no verdict, a decision its verdict and no until", async () => {
+      const { rows } = await owner.query<{ def: string }>(
+        `select con.conname || ': ' || pg_get_constraintdef(con.oid) as def
+           from pg_constraint con join pg_class c on c.oid = con.conrelid
+          where con.contype = 'c' and c.relnamespace = 'public'::regnamespace and c.relname = $1
+          order by 1`,
+        [HANDS],
+      );
+      expect(rows.map((r) => r.def)).toEqual([
+        "chain_mediation_hands_datum_matches_kind: CHECK ((((kind = 'hold'::text) AND (until IS NOT NULL) AND (verdict_id IS NULL)) OR ((kind = 'decision'::text) AND (verdict_id IS NOT NULL) AND (until IS NULL))))",
+        "chain_mediation_hands_kind_check: CHECK ((kind = ANY (ARRAY['hold'::text, 'decision'::text])))",
       ]);
     });
   });
@@ -1121,6 +1179,18 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // SPEC-0005 chain chore 4 (0063) — the house's tenant policy, 0026's form,
+        // and nothing role-scoped: the interpreter reads a hand inside the
+        // block's tenant transaction, so no un-contexted read is widened.
+        tbl: "chain_mediation_hands",
+        polname: "chain_mediation_hands_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
         // NOT TENANT-SCOPED, and the two policies are the shape that follows.
         // `chain_service_status` carries no tenant column because nothing in it
         // is a tenant's fact — the runtime version, the curve-tree roots and the
@@ -1915,6 +1985,14 @@ describe("security substrate", () => {
         // Nullable, so MATCH SIMPLE leaves it unenforced until the runner writes
         // it — the same shape as the two nullable edges below.
         "chain_jobs: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
+        // SPEC-0005 chain chore 4 (0063) — a hand names its settlement and its
+        // seat WITH ITS PERSON as a hold does, and a decision's verdict this
+        // tenant's. The verdict edge is two columns, not ruling 26's three: a
+        // hand carries no letter of its own to bind, and is null on a hold, so
+        // MATCH SIMPLE checks it exactly where a decision names one.
+        "chain_mediation_hands: FOREIGN KEY (tenant_id, seat_id, user_id) REFERENCES seats(tenant_id, id, user_id)",
+        "chain_mediation_hands: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
+        "chain_mediation_hands: FOREIGN KEY (tenant_id, verdict_id) REFERENCES verdicts(tenant_id, id)",
         "chain_settlement_legs: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
         // RULING 30 — the settlement names its own asset, and names it
         // same-tenant. Before this edge a settlement recorded no asset at all,
@@ -2466,6 +2544,15 @@ describe("security substrate", () => {
      * (0057): the app reads the interpreter's cursor row and no other" below.
      */
     const INTERPRETER_CURSOR = "chain_watcher_cursor";
+    /**
+     * A PERSON'S HAND ON A SETTLEMENT — SPEC-0005 chain chore 4, ruling 9.2
+     * (0063). The class the other way round from the reconciliation tables: the
+     * app WRITES it, by INSERT alone, and the chain role READS it, by SELECT
+     * alone. 0027's sibling — the desk telling the engine a fact it may never
+     * revise — so the app's two letters are the outbox's, and the chain role's
+     * one is the whole of the interpreter's question: does a hand stand here?
+     */
+    const MEDIATION_HANDS = "chain_mediation_hands";
 
     it("holds exactly the ruled matrix on the chain tables, and the app holds SELECT alone", async () => {
       const { rows } = await owner.query<{
@@ -2487,7 +2574,7 @@ describe("security substrate", () => {
       );
 
       const expected = [
-        ...[...RECONCILIATION, ...APPEND_ONLY, SELF_REPORT, INTERPRETER_CURSOR]
+        ...[...RECONCILIATION, ...APPEND_ONLY, SELF_REPORT, INTERPRETER_CURSOR, MEDIATION_HANDS]
           .slice()
           .sort()
           .map((t) => ({
@@ -2503,20 +2590,22 @@ describe("security substrate", () => {
             // stays the service's, so C23 is untouched; DELETE is granted to
             // nobody. If this row ever reads INSERT,SELECT,UPDATE the outbox has
             // acquired a second writer of its state machine.
-            privs: t === OUTBOX ? "INSERT,SELECT" : "SELECT",
+            privs: t === OUTBOX || t === MEDIATION_HANDS ? "INSERT,SELECT" : "SELECT",
           })),
         // NO `fiamora_app` ENTRY FOR `CHAIN_ONLY` — the absence is the assertion.
         // The query sweeps every `chain\_%` table for both roles, so a grant
         // appearing there shows up as an unexpected row rather than as silence.
-        ...[...RECONCILIATION, ...APPEND_ONLY, ...CHAIN_ONLY, SELF_REPORT, INTERPRETER_CURSOR]
+        ...[...RECONCILIATION, ...APPEND_ONLY, ...CHAIN_ONLY, SELF_REPORT, INTERPRETER_CURSOR, MEDIATION_HANDS]
           .slice()
           .sort()
           .map((t) => ({
             grantee: "fiamora_chain",
             table_name: t,
-            privs: (APPEND_ONLY as readonly string[]).includes(t)
-              ? "INSERT,SELECT"
-              : "INSERT,SELECT,UPDATE",
+            privs: t === MEDIATION_HANDS
+              ? "SELECT"
+              : (APPEND_ONLY as readonly string[]).includes(t)
+                ? "INSERT,SELECT"
+                : "INSERT,SELECT,UPDATE",
           })),
       ];
 
@@ -2589,7 +2678,7 @@ describe("security substrate", () => {
      * generically. Stated per table anyway, for the same reason B12 states it:
      * a generic failure says "some table regressed", and a named one says which.
      */
-    for (const table of [...RECONCILIATION, ...APPEND_ONLY, SELF_REPORT, INTERPRETER_CURSOR]) {
+    for (const table of [...RECONCILIATION, ...APPEND_ONLY, SELF_REPORT, INTERPRETER_CURSOR, MEDIATION_HANDS]) {
       it(`${table}: RLS is enabled AND forced`, async () => {
         const { rows } = await owner.query(
           `select relrowsecurity, relforcerowsecurity from pg_class

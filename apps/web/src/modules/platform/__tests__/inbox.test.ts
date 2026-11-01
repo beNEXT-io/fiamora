@@ -37,7 +37,7 @@
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
-import { mediationWorld, plantDeskWorld, plantInboxWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
+import { liveSeat, mediationWorld, plantDeskWorld, plantInboxWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
 import {
   type Desk,
   DeskRefusal,
@@ -265,5 +265,45 @@ describe("W3 (b) — the Inbox's reads: what awaits a person across an operator'
     // THE DECOY WINS UNLESS THE ORDER IS ACROSS BOTH: the strangers appended after the mediator's rows read otherwise.
     expect([...inbox.rows, ...(inbox.strangers ?? [])].map((row) => row.settlementId)).not.toEqual(expected);
     expect(awaitingInOrder(inbox).map((row) => row.settlementId)).toEqual(expected);
+  });
+
+  /**
+   * CHAIN CHORE 4 (addendum 1, C) — A CLEARED CASE A PERSON HAS TAKEN IS THEIRS
+   * TO FINISH. A cleared case is the engine's until a person lays a hand, and a
+   * laid hand is final (ruling 9.3), so a held cleared case — its hold in force
+   * or lapsed — is in nobody's queue unless it is in the Desk's *Awaiting you*.
+   * One test, one decoy: not listed before the hold, listed once held, listed
+   * still when the hold has lapsed — a lapsed one in the expired block at the
+   * top, as `queueOrder` orders — and counted with them. Read from `holds`, the
+   * desk's own rows (the function's reads stay `platform`'s); planted as the act
+   * writes them, under Priya's seat.
+   */
+  it("chain chore 4 — a cleared case: not awaiting anyone before a hold; awaiting once held; awaiting still when the hold has lapsed — and counted (addendum 1, C)", async () => {
+    const desk = await deskOf("priya");
+    const before = await inboxFor(desk, W.people.priya.id);
+    for (const s of [S.sCleared, S.sClearedPreW1]) expect(ids(before.rows), "the engine's, until a person takes it").not.toContain(s.id);
+    const countBefore = await countAwaiting(desk);
+
+    const seat = await liveSeat(owner, W, "b", "priya", "mediator");
+    const hold = (settlementId: string, createdAt: Date, expiresAt: Date) =>
+      owner.query(
+        `insert into holds (tenant_id, settlement_id, seat_id, user_id, reason_code, note, expires_at, created_at)
+         values ($1, $2, $3, $4, 'HOLD_ESCALATED', null, $5, $6)`,
+        [H.id, settlementId, seat, W.people.priya.id, expiresAt, createdAt],
+      );
+    // IN FORCE on `sCleared`; LAPSED on `sClearedPreW1` — a lapsed hand is still a hand.
+    await hold(S.sCleared.id, new Date(Date.now() - HOUR), new Date(Date.now() + HOUR));
+    await hold(S.sClearedPreW1.id, new Date(Date.now() - 3 * HOUR), new Date(Date.now() - 2 * HOUR));
+
+    const after = await inboxFor(desk, W.people.priya.id);
+    expect(after.rows.length, "the two held cleared cases, added").toBe(before.rows.length + 2);
+    const held = after.rows.find((row) => row.settlementId === S.sCleared.id);
+    const lapsed = after.rows.find((row) => row.settlementId === S.sClearedPreW1.id);
+    expect(held?.holder.kind, "held, and awaiting her").toBe("held");
+    expect(lapsed?.holder.kind, "lapsed, and awaiting her still").toBe("hold-expired");
+    // THE LAPSED ONE IN THE EXPIRED BLOCK AT THE TOP.
+    const firstOpen = after.rows.findIndex((row) => row.holder.kind !== "hold-expired");
+    expect(after.rows.findIndex((row) => row.settlementId === S.sClearedPreW1.id)).toBeLessThan(firstOpen);
+    expect(await countAwaiting(desk), "and counted as listed").toBe(countBefore + 2);
   });
 });

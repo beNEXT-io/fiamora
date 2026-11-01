@@ -7755,3 +7755,66 @@ mod watch_halt_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod settle_verdict_tests {
+    use super::*;
+
+    const VERDICT: &str = "00000000-0000-4000-8000-0000000000c4";
+
+    /// CHAIN CHORE 4, R-14 — THE GATEWAY'S DOOR. An approving verdict rides
+    /// onto the settlement as it is born, its id and its letter.
+    #[test]
+    fn an_approving_verdict_is_carried_onto_the_settlement() {
+        let params = serde_json::json!({ "verdictId": VERDICT, "outcome": "approved" });
+        let carried = settle_verdict(Some(&params)).expect("an approving verdict passes");
+        assert_eq!(carried, Some((VERDICT.parse().unwrap(), true)));
+    }
+
+    /// A REFUSING VERDICT NEVER BIRTHS A SETTLEMENT: a rejected order raises
+    /// none, and a settlement born with a verdict is born cleared — so a settle
+    /// job carrying one is not a command anyone wrote, and the run fails as a
+    /// defect, by name, rather than birthing a row the ratchet must then hold.
+    #[test]
+    fn a_refusing_verdict_is_refused_by_name() {
+        let params = serde_json::json!({ "verdictId": VERDICT, "outcome": "rejected" });
+        let refused = settle_verdict(Some(&params))
+            .expect_err("a refusing verdict never births a settlement");
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains("a settle job carries a refusing verdict"),
+            "{said}"
+        );
+        assert!(
+            said.contains("a rejected order raises no settlement"),
+            "{said}"
+        );
+    }
+
+    /// NEITHER KEY is a referred order's intent, or one queued before chain
+    /// chore 1: no verdict, and the settlement is born without one.
+    #[test]
+    fn neither_key_passes_as_no_verdict() {
+        assert_eq!(settle_verdict(None).expect("no params at all"), None);
+        let params = serde_json::json!({ "assetId": "the rest of the intent" });
+        assert_eq!(
+            settle_verdict(Some(&params)).expect("no verdict keys"),
+            None
+        );
+    }
+
+    /// HALF A VERDICT still fails, as it did before this chore.
+    #[test]
+    fn half_a_verdict_still_fails() {
+        for params in [
+            serde_json::json!({ "verdictId": VERDICT }),
+            serde_json::json!({ "outcome": "approved" }),
+        ] {
+            let failed = settle_verdict(Some(&params)).expect_err("half a verdict");
+            assert!(
+                format!("{failed:#}").contains("half a verdict"),
+                "{failed:#}"
+            );
+        }
+    }
+}

@@ -66,8 +66,9 @@ export const SWEPT_TABLES = [
   // history (W2 addendum 1, ruling 1).
   "exceptions", "attestations",
   // THE DESK'S ROWS (W1): a decision and a hold name a settlement, a seat and
-  // a verdict.
-  "decisions", "holds",
+  // a verdict. A PERSON'S HAND beside them (chain chore 4, 0063): it names a
+  // settlement, a seat and a verdict too, and outlives nothing it names.
+  "decisions", "holds", "chain_mediation_hands",
   "chain_evidence", "chain_asset_seats", "chain_holdings_events",
   // JOBS BEFORE SETTLEMENTS — reversed by ruling 38's `chain_jobs.settlement_id`
   // FK. The old order deletes a settlement a job still names, and the sweep

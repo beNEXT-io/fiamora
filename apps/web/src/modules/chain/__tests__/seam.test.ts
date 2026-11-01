@@ -465,6 +465,42 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       expect(isRefusal(result) && result.code).toBe("MultiLegNotSupported");
     });
 
+    it("refuses a REFUSING verdict before any other check — RefusingVerdict, nothing enqueued (chain chore 4, R-14)", async () => {
+      // THE SEAM'S DOOR. A rejected order raises no settlement, and a settlement
+      // born with a verdict is born cleared — so an intent carrying a refusing
+      // verdict is no command anyone should write, and the seam says so before
+      // the job exists for the gateway's door to fail.
+      const rejected = { verdictId: VERDICT, outcome: "rejected" as const };
+      const one = await seam.settle(
+        { tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000d8" },
+        { ...oneLeg(PARTICIPATION), verdict: rejected },
+      );
+      expect(isRefusal(one) && one.code, "one leg, a refusing verdict").toBe("RefusingVerdict");
+      if (!isRefusal(one)) throw new Error("unreachable");
+      expect(one.message).toBe("a rejected order raises no settlement — a settlement born with a verdict is born cleared");
+
+      // THE MOST FUNDAMENTAL FIRST: two legs AND a refusing verdict is refused for the verdict.
+      const two = await seam.settle(
+        { tenantId: TENANT_A, orderId: "0d000000-0000-4000-8000-0000000000d9" },
+        {
+          assetId: ASSET_A,
+          legalEntityId: ENTITY_A,
+          legs: [
+            { participationId: PARTICIPATION, tokens: 60n },
+            { participationId: "0d000000-0000-4000-8000-0000000000ab", tokens: 40n },
+          ],
+          verdict: rejected,
+        },
+      );
+      expect(isRefusal(two) && two.code, "before the leg count").toBe("RefusingVerdict");
+
+      const { rows } = await owner.query(
+        `select 1 from chain_jobs where kind = 'settle' and tenant_id = $1`,
+        [TENANT_A],
+      );
+      expect(rows, "a refused raise enqueues nothing").toHaveLength(0);
+    });
+
     it("carries the whole settlement intent into the row the worker reads", async () => {
       // #111's law, third time. The service can look none of this up: C21 grants
       // it nothing on orders, offerings or participations.

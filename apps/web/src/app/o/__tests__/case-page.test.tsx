@@ -305,10 +305,17 @@ describe.runIf(UNDER_GATE)("desk chore 8a — the case, a page of its own: the g
       ],
     ]);
 
-    // THE ENGINE'S CASES AND THE OPERATOR'S: no act, and the gate's own sentence as the card's last row.
+    // CHAIN CHORE 4 (ruling 9.4): A CLEARED CASE IS A PERSON'S TO TAKE — its three acts, and the sentence saying so.
+    const cleared = await open("priya", H, B, DS.sCleared.id);
+    expect(actsOf(cleared).map(([, text]) => text), "cleared: the three acts").toEqual(["Affirm", "Refuse", "Hold"]);
+    expect(recordOf(cardOf(cleared, "The decision")).at(-1)).toEqual([
+      "act",
+      ["cleared by the engine — yours to take; the engine affirms it when both parties have affirmed, unless you act first"],
+    ]);
+
+    // THE OPERATOR'S CASES: no act, and the gate's own sentence as the card's last row.
     for (const [key, sentence] of [
-      ["sCleared", "cleared — the engine's to affirm"],
-      ["sBeforeW1", "before W1 — the engine's"],
+      ["sBeforeW1", "before W1 — no verdict was ever recorded; the operator's recovery is its path"],
       ["sExternal", "raised by others — the operator's to refuse"],
     ] as const) {
       const html = await open("priya", H, B, DS[key].id);

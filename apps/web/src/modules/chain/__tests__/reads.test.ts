@@ -986,7 +986,38 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
           receiverParticipationId: null,
         },
       ]);
-      expect(awaiting!.allPartiesKnown, "an issuer's account is no participation: R2's fold is unchanged").toBe(false);
+      // CHAIN CHORE 4 (R-48): the issuer is known now; the second leg's stranger is what keeps the fold false.
+      expect(awaiting!.allPartiesKnown, "a stranger on the second leg: not every party is known").toBe(false);
+    });
+
+    /**
+     * R-48 (chain chore 4, ruling 9.6) — AN ISSUER'S ACCOUNT OF OURS IS A KNOWN
+     * PARTY. The fold counts a leg's party known by `partyOf` — `kind !==
+     * "unknown"` at both ends — so a leg from our issuer to our investor is all
+     * known, though the issuer is no participation; the participation ids stay
+     * on the leg for the record. THE PAIR THAT DIVERGES MOST (rule 20): the old
+     * fold reads this settlement as holding a stranger.
+     */
+    it("R-48 — counts an issuer's account of ours as a known party: our issuer to our investor is all known, the participation ids left for the record", async () => {
+      const chainAssetId = await aTokenizedAsset();
+      const participation = await aProvisionedInvestor("c3");
+      await owner.query(
+        `insert into chain_issuer_accounts (tenant_id, legal_entity_id, account_public_key, encryption_public_key, derivation_label)
+         values ($1, $2, decode($3, 'hex'), decode($3, 'hex'), 'issuer:cc4-reads')`,
+        [TENANT_A, ENTITY_A, "d2".repeat(32)],
+      );
+      await anIngested(chainAssetId, "aa".repeat(32), [{ sender: "d2", receiver: "c3" }]);
+
+      const [awaiting] = await seam.ingestedAwaitingVerdict(TENANT_A);
+      expect(awaiting!.legs).toMatchObject([
+        {
+          sender: { kind: "issuer", legalEntityId: ENTITY_A },
+          receiver: { kind: "investor", participationId: participation },
+          senderParticipationId: null,
+          receiverParticipationId: participation,
+        },
+      ]);
+      expect(awaiting!.allPartiesKnown, "our issuer and our investor: every party known").toBe(true);
     });
 
     /**

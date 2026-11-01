@@ -40,7 +40,9 @@ import type {
   InterpreterCursor,
   JudgedExternalView,
   JudgedLegView,
+  LaidHand,
   MediateJobRead,
+  MediationHand,
   RegisterPosition,
   ServiceHealth,
   SettlementState,
@@ -242,6 +244,9 @@ function latestPerStep(rows: readonly EvidenceRecord[]): EvidenceRow[] {
       }),
     );
 }
+
+/** A transaction under one tenant, as `withTenant` hands it — what an act's command writes in. */
+type TenantTx = Parameters<Parameters<typeof withTenant>[1]>[0];
 
 export class ChainSeam {
   /* NO CONSTRUCTOR PARAMETER — the wire protocol retired (#105).
@@ -517,6 +522,20 @@ export class ChainSeam {
         ref.settlementId,
       );
     });
+  }
+
+  /**
+   * A PERSON'S HAND ON A SETTLEMENT — chain chore 4, rulings 9.2 and 9.5.
+   *
+   * Takes the ACT'S transaction, as `enqueue` does: the hand and the desk's own
+   * row (a hold, a decision) land together or not at all.
+   */
+  async layHand(tx: TenantTx, ref: SettlementRef, hand: MediationHand): Promise<LaidHand> {
+    // CHAIN CHORE 4, COMMIT 0 — a stub; commit 2 lays the hand under the settlement's lock.
+    void tx;
+    void ref;
+    void hand;
+    throw new Error("CHAIN CHORE 4, COMMIT 0: layHand is not built yet");
   }
 
   // ── Reads — Postgres only ───────────────────────────────────────────────

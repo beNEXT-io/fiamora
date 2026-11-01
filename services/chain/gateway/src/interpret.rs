@@ -1124,6 +1124,31 @@ async fn mediation_due(
     Ok(verdict)
 }
 
+/// A PERSON'S HAND ON A SETTLEMENT — chain chore 4, ruling 9.2: the earliest
+/// row of `chain_mediation_hands` on it, and that row's one datum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hand {
+    /// A hold, until its time — lapsed or not, still a hand (ruling 9.3).
+    Hold {
+        /// When the hold lapses.
+        until: chrono::DateTime<chrono::Utc>,
+    },
+    /// A decision, naming the verdict the person recorded.
+    Decision {
+        /// The person's verdict.
+        verdict: Uuid,
+    },
+}
+
+/// THE YIELD'S LINE — chain chore 4, ruling 9.3: said once, at the event,
+/// where the raise would otherwise have happened. Pure, so its words have a
+/// test without a database (the shape of `watcher::halt_line`).
+pub fn yield_line(block: i64, index: i32, settlement: Uuid, hand: &Hand) -> String {
+    // CHAIN CHORE 4, COMMIT 0 — a stub; commit 1 says the line.
+    let _ = (block, index, settlement, hand);
+    String::new()
+}
+
 /// IS THIS SETTLEMENT ONE WE RAISED — ruling 42(a), and P53's negative.
 ///
 /// Custody acts are ours to perform because we hold the keys. A stranger's
@@ -5511,5 +5536,37 @@ mod tests {
                 .await
                 .expect("count");
         assert_eq!(again, 1, "one row, one obligation, however many passes");
+    }
+}
+
+#[cfg(test)]
+mod yield_line_tests {
+    use super::*;
+
+    /// CHAIN CHORE 4, ruling 9.3; addendum 1, A — THE YIELD'S WORDS: the block
+    /// and index of the event that would have raised the mediator's job, the
+    /// settlement, and the hand — a hold until its time, or a decision naming
+    /// the verdict the person recorded.
+    #[test]
+    fn the_yield_line_names_the_event_the_settlement_and_the_hand() {
+        let settlement: Uuid = "3ed1a7e0-0006-4000-8000-0000000000c0".parse().unwrap();
+        let until = "2026-11-01T14:20:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        assert_eq!(
+            yield_line(26_495_436, 3, settlement, &Hand::Hold { until }),
+            format!(
+                "  mediation yields at 26495436:3 — a person's hand on settlement {settlement} \
+                 (hold until 2026-11-01T14:20:00Z)"
+            )
+        );
+        let verdict: Uuid = "3ed1a7e0-0008-4000-8000-0000000000d1".parse().unwrap();
+        assert_eq!(
+            yield_line(26_495_440, 1, settlement, &Hand::Decision { verdict }),
+            format!(
+                "  mediation yields at 26495440:1 — a person's hand on settlement {settlement} \
+                 (decision {verdict})"
+            )
+        );
     }
 }

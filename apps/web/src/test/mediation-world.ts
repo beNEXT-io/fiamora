@@ -978,6 +978,9 @@ const TENANT_TABLES = [
   // W1's DESK ROWS: a decision names its verdict and its seat, a hold its seat, a referral its order.
   "decisions",
   "holds",
+  // A PERSON'S HAND (chain chore 4, 0063): it names a settlement, a seat and a
+  // verdict, and is laid by the same acts as the two rows above it.
+  "chain_mediation_hands",
   "referrals",
   // What the desk's act writes beside them: its events and the refusal's reversal.
   "events",
@@ -1566,7 +1569,7 @@ export async function sweepDeskWorld(owner: Pool, w: MediationWorld): Promise<Re
   const like = `${w.ns.prefix}-%`;
   const desk: Record<string, number> = {};
   for (const table of [
-    "exceptions", "attestations", "referrals", "decisions", "holds", "events", "ledger_entries", "ledger_accounts", "rulesets", "seat_invitations", "seats", "memberships",
+    "exceptions", "attestations", "referrals", "decisions", "holds", "chain_mediation_hands", "events", "ledger_entries", "ledger_accounts", "rulesets", "seat_invitations", "seats", "memberships",
   ] as const) {
     const { rows: present } = await owner.query<{ present: boolean }>(`select to_regclass($1) is not null as present`, [`public.${table}`]);
     if (!present[0]?.present) {

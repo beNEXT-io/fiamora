@@ -7943,6 +7943,8 @@ export const DECIDE_REFUSALS = {
   "before-w1": "before W1 — the engine's",
   "not-pending": "no longer pending — nothing is left to decide",
   "carries-verdict": "it carries a verdict already — the key has its answer",
+  // CHAIN CHORE 4, COMMIT 0 — a stub key, so the decoys compile; commit 3 says its sentence.
+  "engine-mediating": "CHAIN CHORE 4, COMMIT 0",
   // "COMPLETE THE DECISION" ON A CASE NOBODY DECIDED (addendum 3, #3).
   "not-decided": "no decision yet — there is nothing to complete",
   ratchet: "the settlement-time verdict refused — affirm is closed; refuse or hold",

@@ -121,8 +121,9 @@ const REFUSALS = {
   "no-seat": "no mediator seat on this asset",
   party: "you are a party to this settlement",
   decided: "decided already",
-  cleared: "cleared — the engine's to affirm",
-  "before-w1": "before W1 — the engine's",
+  // CHAIN CHORE 4 (addendum 1, E): the gate stays, its sentence names the operator; `cleared` retired, `engine-mediating` new.
+  "before-w1": "before W1 — no verdict was ever recorded; the operator's recovery is its path",
+  "engine-mediating": "the engine's affirmation is in flight — too late to take it",
   external: "raised by others — the operator's to refuse",
   unknown: "no such settlement on this asset",
   ratchet: "the settlement-time verdict refused — affirm is closed; refuse or hold",
@@ -309,14 +310,27 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
       `the money's return: posted — order.refused:${D.orders.oRefused.id}`,
     ]);
 
-    // THE ENGINE'S CASES AND THE OPERATOR'S: no act, and the gate's own sentence as the decision card's last row.
-    for (const [key, referral, sentence] of [
+    // CHAIN CHORE 4 (ruling 9.4; the order §0.8): A CLEARED CASE IS A PERSON'S TO TAKE — the three acts, and in the
+    // decision card's last row, where the retired refusal stood, the sentence that says whose it is and until when.
+    for (const [key, referral] of [
       [
         "sCleared",
         `cleared: ${D.offerings.notRequired.name} does not require a mediator — "${NO_REVIEW}" — pinned at publication by ${martin} (issuer), ${clock(D.offerings.notRequired.publishedAt)}`,
-        REFUSALS.cleared,
       ],
-      ["sClearedPreW1", `cleared: ${W.offerings.b.name} does not require a mediator (before W1)`, REFUSALS.cleared],
+      ["sClearedPreW1", `cleared: ${W.offerings.b.name} does not require a mediator (before W1)`],
+    ] as const) {
+      const html = await casePage("priya", S[key].id);
+      expect(lineOf(html, "The case", "referral"), key).toEqual([referral]);
+      expect(rowsOf(html, "The decision").at(-1), key).toEqual([
+        "act",
+        ["cleared by the engine — yours to take; the engine affirms it when both parties have affirmed, unless you act first"],
+      ]);
+      expect(actLinks(html), `${key}: the three acts`).toEqual(["Affirm", "Refuse", "Hold"]);
+      // THE RETIRED REFUSAL IS GONE — a negative sweep (rule 19): only absence proves absence.
+      expect(words(html).join("\n"), key).not.toContain("the engine's to affirm");
+    }
+    // THE OPERATOR'S CASES: no act, and the gate's own sentence as the decision card's last row.
+    for (const [key, referral, sentence] of [
       ["sBeforeW1", "none — the order was accepted before W1", REFUSALS["before-w1"]],
       ["sExternal", "none — raised by others", REFUSALS.external],
     ] as const) {
@@ -398,7 +412,7 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
 
   it("every refusal is the sentence of the page it lands on — `?msg=` parsed, never indexed: the case page's gates there; the two whose case page is gone for their reader on the Settlements tab (desk chores 8a, 8c)", async () => {
     await ready();
-    for (const key of ["party", "decided", "cleared", "before-w1", "external", "ratchet"] as const) {
+    for (const key of ["party", "decided", "engine-mediating", "before-w1", "external", "ratchet"] as const) {
       expect(status(await casePage("priya", S.sReferred.id, { msg: key })), key).toEqual([REFUSALS[key]]);
     }
     // THE ISSUER, WHO HOLDS NO MEDIATOR SEAT, READS HIS REFUSAL ON THE PAGE HIS SEATS OPEN (W1) — the case page is a 404 to him.

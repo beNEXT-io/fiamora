@@ -794,6 +794,8 @@ export const CASE_WORDS = {
   // THE SECOND RUN IS THE DECISION'S (addendum 3, #4): a hold judges nothing.
   notJudgedReferred: "settlement-time verdict: not yet judged — runs when a decision is made",
   noneYetYours: "decision: none yet — yours to make",
+  // CHAIN CHORE 4, COMMIT 0 — a stub key, so the decoys compile; commit 3 says the sentence.
+  clearedYours: "CHAIN CHORE 4, COMMIT 0",
   noneYet: "decision: none yet",
   noHolds: "holds: none",
   // WHAT COMPLETES IT, BY NAME (addendum 3, #3): the one control a decided case that owes offers.
