@@ -430,9 +430,6 @@ export function redeemMessageOf(value: string | undefined): RedeemMessage | null
 
 // ─── SPEC-0005 W4 — THE ASSET'S DUTIES POLICY: the Duties card, the policy page, the warning on three surfaces ───
 
-/** W4's stub, commit 0's: every word W4 adds reads so until the commit that builds it. */
-const W4_STUB = "W4, COMMIT 0";
-
 /** The one key's two words, as a reader reads them (ruling 6.2). */
 export const DUTIES_WORDS: Record<Duties, string> = { permit: "permit with warning", forbid: "forbid" };
 
@@ -502,10 +499,16 @@ export function policyRecordedBanner(version: number, duties: Duties): string {
   return `${POLICY_WORDS.policy_recorded} — v${version}, ${DUTIES_WORDS[duties]}.`;
 }
 
-/** The warning's lines, one per person in the overlap — none where there is none (§3.3). W4, COMMIT 0: a stub. */
+/**
+ * THE WARNING'S LINES (§3.3; ruling 6.2): one per person in the overlap —
+ * *you hold …* to that person, their name to everyone else — under *permit*
+ * the charter's own sentence, under *forbid* with the overlap in place the
+ * version it has forbidden it since and *revoke one*; none where there is none.
+ */
 export function dutiesWarningLines(warning: DutiesWarning | null): string[] {
-  void warning;
-  return [];
+  if (!warning) return [];
+  const tail = warning.duties === "permit" ? "this operator permits it; a real operator would not" : `the policy forbids it since v${warning.since}; revoke one`;
+  return warning.people.map((person) => `${person.you ? "you hold" : `${person.name} holds`} the issuer and mediator seats on this asset — ${tail}`);
 }
 
 /** The Overview's Seats card's aside, before its link: *duties: permit with warning* (§3.2; addendum 1, G) — for everyone the card is read by. */
@@ -520,10 +523,19 @@ export interface CaseDuties {
   since: number;
 }
 
-/** The decision card's *duties* row (§3.3; addendum 1, E), amber. W4, COMMIT 0: a stub. */
+/**
+ * THE DECISION CARD'S *DUTIES* ROW (§3.3; ruling 6.6; addendum 1, E), amber —
+ * A1's tone for the reader whose act it is. Under *permit* the brief's
+ * sentence; under *forbid* with the overlap in place, what is true without
+ * pretending the reader can mend it: the decision stays theirs until the
+ * operator revokes one of the two (ruling 6.3; I-6 untouched).
+ */
 export function caseDutiesLine(duties: CaseDuties): ToneLine {
-  void duties;
-  return { text: W4_STUB, tone: "plain" };
+  const text =
+    duties.duties === "permit"
+      ? "you hold the issuer seat on this asset — the operator's policy permits you to decide; a real operator would not"
+      : `you hold the issuer seat on this asset — the policy forbids it since v${duties.since}, and the decision is still yours until the operator revokes one of the two`;
+  return { text, tone: "amber" };
 }
 
 /** `7 days`, `1 day`: how long a pending invitation has left, in whole days, the part of a day counted as one. */
@@ -2802,11 +2814,13 @@ function exceptionsValue(file: CaseFile): string[] {
  * A party reads the grounds withheld, as `platform` withheld them.
  */
 export function decisionCardRows(file: CaseFile, duties: CaseDuties | null = null): readonly CaseRow[] {
-  // W4, COMMIT 0: the *duties* row is not yet drawn.
-  void duties;
   const k = CASE_PAGE_WORDS.keys;
   const rows: CaseRow[] = [
     { key: k.decision, lines: decisionValueLines(file) },
+    // W4 (§3.3; ruling 6.6): THE DUTIES ROW, beneath the decision — only where the act is OPEN, a referred case's or a
+    // cleared case's a person may take, and the reader whose act it is holds the issuer seat too. Never on a closed act;
+    // never a refusal: the decision stays the mediator's.
+    ...(duties?.issues && file.act?.kind === "open" ? [{ key: k.duties, lines: [caseDutiesLine(duties)] }] : []),
     { key: k.holds, lines: file.holds.length === 0 ? [afterLabel(CASE_WORDS.noHolds, "holds: ")] : file.holds.map(holdWords) },
     { key: k.exceptions, lines: exceptionsValue(file) },
   ];

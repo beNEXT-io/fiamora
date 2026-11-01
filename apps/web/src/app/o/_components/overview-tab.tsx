@@ -2,6 +2,7 @@ import { OnChainCard } from "./on-chain-card";
 import { Card } from "./shared";
 import { Table, type TableColumn } from "./table";
 import { TermsCard } from "./terms-card";
+import { Toned } from "./toned";
 import { ASSET_WORDS, SEAT_WORDS, type OnChainCardView, type TermsCardView } from "./words";
 
 /**
@@ -14,6 +15,8 @@ export interface SeatsCardView {
   link: { text: string; href: string };
   /** *duties: permit with warning* — finished on the server. */
   duties: string;
+  /** The overlap, one line per person, beneath the rows — none where nobody holds the issuer and mediator seats (§3.3). */
+  warning: readonly string[];
 }
 
 /** The card's list: two columns no label names — a list of names, not a register — the first the drawing's 126 px, less the cell's 16 (A2). */
@@ -79,6 +82,12 @@ export function OverviewTab({
           ) : (
             <Table cols={SEATS_CARD} rows={seats.rows.map((row) => ({ key: row.key, cells: [{ muted: row.person }, row.roles] }))} />
           )}
+          {/* W4 (§3.3): THE OVERLAP, ONE LINE, on the page a person lands on — amber, never modal. */}
+          {seats.warning.map((line) => (
+            <p key={line}>
+              <Toned line={{ text: line, tone: "amber" }} />
+            </p>
+          ))}
         </Card>
         <OnChainCard view={onChain} />
       </div>

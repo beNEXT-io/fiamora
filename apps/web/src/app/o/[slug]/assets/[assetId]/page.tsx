@@ -12,6 +12,7 @@ import {
   countHolders,
   countOrdersForAsset,
   listAssetOfferings,
+  dutiesWarning,
   listAssetSeats,
   policyOf,
   listAttestations,
@@ -83,6 +84,7 @@ import {
   type OnChainCardView,
   termsCardView,
   type TermsCardView,
+  dutiesWarningLines,
   seatsCardDuties,
   seatsCardLink,
   seatsCardRow,
@@ -477,6 +479,7 @@ export default async function AssetPage({
               rows: seats.map((seat) => ({ key: seat.userId, ...seatsCardRow(seat, session.userId) })),
               link: { text: seatsCardLink(holdsOperator), href: seatsPath(operator.slug, asset.assetId) },
               duties: seatsCardDuties(policy.duties),
+              warning: dutiesWarningLines(dutiesWarning(policy, seats, session.userId)),
             }}
           />
         </>

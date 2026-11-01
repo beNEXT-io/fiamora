@@ -4,7 +4,18 @@ import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { getSession } from "@/auth";
 import { SEAT_LINK_ROUTE, readSeatLink } from "@/app/_lib/seat-link-cookie";
-import { AssetPolicyMissing, ownsOrAdministers, policyHistory, readDeskOperator, readSeatLinkInvitation, readSeatStrip, resolveAsset } from "@/modules/platform";
+import {
+  AssetPolicyMissing,
+  dutiesWarning,
+  listAssetSeats,
+  ownsOrAdministers,
+  policyHistory,
+  readDeskOperator,
+  readSeatLinkInvitation,
+  readSeatStrip,
+  resolveAsset,
+} from "@/modules/platform";
+import { Toned } from "../../../../_components/toned";
 import { ClearFlash } from "../../../../_components/clear-flash";
 import { deskAt, entitiesAt, refusalToNull } from "../../../../_components/offering-desk";
 import { assetPath, entitiesPath, entityPath, policyPath, revokeSeatPath, withdrawInvitationPath } from "../../../../_components/operator-form";
@@ -17,6 +28,7 @@ import {
   POLICY_WORDS,
   SEAT_COLUMNS,
   SEAT_WORDS,
+  dutiesWarningLines,
   policyCells,
   policyHead,
   policyRecordedBanner,
@@ -153,6 +165,9 @@ export default async function SeatsPage({
   // version that is not there — a crafted `?version=9` — prints nothing.
   const recorded =
     query.success && query.data.msg === "policy_recorded" ? (history.find((policy) => String(policy.version) === query.data.version) ?? null) : null;
+  // THE WARNING (W4, ruling 6.2): whoever holds the issuer and mediator seats here, under the policy in force — for
+  // everyone the page admits, *you hold …* to that person. None where nobody does: the page reads as it did before W4.
+  const warning = dutiesWarningLines(dutiesWarning(current, await listAssetSeats(desk, asset.assetId), session.userId));
 
   return (
     <main className="flex flex-col gap-4">
@@ -180,6 +195,12 @@ export default async function SeatsPage({
             }))}
           />
         )}
+        {/* W4: THE OVERLAP, SAID BENEATH THE SEATS — in amber, the one tone kept for a state that needs a person; never modal. */}
+        {warning.map((line) => (
+          <p key={line}>
+            <Toned line={{ text: line, tone: "amber" }} />
+          </p>
+        ))}
       </Card>
 
       {/* W4 (ruling 6.4): THE FIFTH CARD, *DUTIES*, for the owner or an admin — between the seats it governs and the form

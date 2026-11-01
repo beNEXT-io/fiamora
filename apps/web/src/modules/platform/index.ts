@@ -9720,12 +9720,21 @@ export async function recordPolicy(
   return { version, duties: input.duties };
 }
 
-/** Who holds the issuer and the mediator seats on this asset, under its policy — or null where nobody does (W4). W4, COMMIT 0: a stub. */
+/**
+ * THE WARNING'S ONE FUNCTION (W4, stop 5; rulings 6.2, 6.6): who holds the
+ * issuer seat AND the mediator seat on this asset, under its policy — one entry
+ * per person, in the seats' own order (oldest grant first, `listAssetSeats`),
+ * the reader marked so the words can say *you* — or null where nobody does,
+ * so a page with no overlap reads exactly as it did before W4. An auditor's
+ * seat conflicts with nothing. The three surfaces — the seats page, the
+ * Overview's Seats card, the case page's decision card — draw from this one
+ * answer; the words are `words.ts`'s.
+ */
 export function dutiesWarning(policy: AssetPolicy, liveSeats: readonly AssetSeat[], readerUserId: string): DutiesWarning | null {
-  void policy;
-  void liveSeats;
-  void readerUserId;
-  return null;
+  const people = liveSeats
+    .filter((seat) => seat.roles.includes("issuer") && seat.roles.includes("mediator"))
+    .map((seat) => ({ userId: seat.userId, name: seat.name, you: seat.userId === readerUserId }));
+  return people.length === 0 ? null : { duties: policy.duties, since: policy.since, people };
 }
 
 /** One row of the Inbox: the Mediate tab's row, with the asset it belongs to (W3 §4.9). */

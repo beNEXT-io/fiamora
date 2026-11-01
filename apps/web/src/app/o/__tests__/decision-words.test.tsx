@@ -437,7 +437,10 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
         const html = await casePage("martin", S[key].id);
         expect(actLinks(html), `${key}: Martin's act is open`).toEqual(["Affirm", "Refuse", "Hold"]);
         expect(dutiesOf(html), key).toEqual([PERMIT]);
-        expect(cardOf(html, "The decision"), `${key}: amber, A1's tone for the reader whose act it is`).toContain(`<span class="text-amber-800">${PERMIT}</span>`);
+        // AS THE MARKUP CARRIES IT: React escapes the apostrophe in "operator's".
+        expect(cardOf(html, "The decision"), `${key}: amber, A1's tone for the reader whose act it is`).toContain(
+          `<span class="text-amber-800">${PERMIT.replaceAll("'", "&#x27;")}</span>`,
+        );
       }
       // A CLOSED ACT, NEVER: the decided case.
       expect(dutiesOf(await casePage("martin", S.sAffirmed.id)), "decided").toEqual([]);
