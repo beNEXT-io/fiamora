@@ -12,6 +12,7 @@ import { hashToken, judgeExpiry, mintToken } from "./one-time-token";
 export { judgeExpiry };
 import { db, withInvitationToken, withPublicSlug, withTenant, withUser } from "@/db";
 import {
+  assetPolicies,
   assets,
   attestations as attestationRows,
   exceptions as auditorRows,
@@ -5547,8 +5548,8 @@ export async function createAsset(request: unknown): Promise<CreateAssetResult> 
   if (!row) {
     const assetId = randomUUID();
     try {
-      await withTenant(input.tenantId, (tx) =>
-        tx.insert(assets).values({
+      await withTenant(input.tenantId, async (tx) => {
+        await tx.insert(assets).values({
           id: assetId,
           tenantId: input.tenantId,
           legalEntityId: input.legalEntityId,
@@ -5556,8 +5557,19 @@ export async function createAsset(request: unknown): Promise<CreateAssetResult> 
           instrumentType: input.instrumentType,
           totalSupply: input.totalSupply,
           denominationCurrency,
-        }),
-      );
+        });
+        // W4 (stop 1; ruling 6.1): THE ASSET'S V1, IN ITS OWN TRANSACTION — `permit`, the recorder, the default — so no
+        // asset is ever without a policy, and none is born under a word nobody recorded. The race below writes none:
+        // the winner of the name wrote its own.
+        await tx.insert(assetPolicies).values({
+          tenantId: input.tenantId,
+          assetId,
+          version: 1,
+          duties: "permit",
+          authorUserId: input.actorUserId,
+          reason: ASSET_POLICY_DEFAULT_REASON,
+        });
+      });
       row = {
         id: assetId,
         name,
@@ -9580,29 +9592,132 @@ export interface DutiesWarning {
   people: DutiesOverlap[];
 }
 
-/** The current policy of an asset: its highest version (W4). W4, COMMIT 0: a stub. */
-export async function policyOf(tenantId: string, assetId: string): Promise<AssetPolicy> {
-  void tenantId;
-  throw new AssetPolicyMissing(assetId);
-}
+/** `createAsset`'s v1 reason: the recorder's default, in the words the Duties card reads (W4, stop 1). */
+export const ASSET_POLICY_DEFAULT_REASON = "the default";
 
-/** Every version of an asset's policy, newest first (W4). W4, COMMIT 0: a stub. */
+/**
+ * EVERY VERSION OF AN ASSET'S POLICY, NEWEST FIRST (W4, stop 2) — read under
+ * the asset's tenant, the recorder named as the desk names people (the display
+ * name, else the address; null is the platform). `since` is the first version
+ * of the run the row's word belongs to, so a second *forbid* still forbids
+ * since the first. An asset with no row reads as none here; `policyOf` is the
+ * read that refuses one.
+ */
 export async function policyHistory(tenantId: string, assetId: string): Promise<AssetPolicy[]> {
-  void tenantId;
-  void assetId;
-  return [];
+  const tenant = parse(z.string().uuid(), tenantId);
+  const wanted = z.string().uuid().safeParse(assetId);
+  if (!wanted.success) return [];
+  const rows = await withTenant(tenant, (tx) =>
+    tx
+      .select({
+        version: assetPolicies.version,
+        duties: assetPolicies.duties,
+        authorUserId: assetPolicies.authorUserId,
+        reason: assetPolicies.reason,
+        recordedAt: assetPolicies.createdAt,
+      })
+      .from(assetPolicies)
+      .where(eq(assetPolicies.assetId, wanted.data))
+      .orderBy(asc(assetPolicies.version)),
+  );
+  const named = await peopleOf(rows.flatMap((row) => (row.authorUserId === null ? [] : [row.authorUserId])));
+  const read: AssetPolicy[] = [];
+  for (const row of rows) {
+    const previous = read.at(-1);
+    read.push({
+      version: row.version,
+      duties: row.duties,
+      since: previous && previous.duties === row.duties ? previous.since : row.version,
+      author: row.authorUserId === null ? null : (named.get(row.authorUserId)?.name ?? null),
+      reason: row.reason,
+      recordedAt: row.recordedAt,
+    });
+  }
+  return read.reverse();
 }
 
-/** Records the next version of an asset's policy — the owner's or an admin's (W4). W4, COMMIT 0: a stub. */
+/**
+ * THE CURRENT POLICY OF AN ASSET: ITS HIGHEST VERSION (W4, stop 2), under the
+ * asset's tenant. An asset with no row is `AssetPolicyMissing` — a broken row,
+ * never a quiet *permit* (addendum 1, A).
+ */
+export async function policyOf(tenantId: string, assetId: string): Promise<AssetPolicy> {
+  const [current] = await policyHistory(tenantId, assetId);
+  if (!current) throw new AssetPolicyMissing(assetId);
+  return current;
+}
+
+const policyRecordSchema = z.object({
+  duties: z.enum(DUTIES),
+  reason: z.string().max(1000),
+  actorUserId: z.string().uuid(),
+});
+
+/**
+ * RECORDS THE NEXT VERSION OF AN ASSET'S POLICY (W4, stop 2; ruling 6.1) — the
+ * owner's or an admin's, under the desk; another operator's asset, nobody's or
+ * an id that is not one is the one refusal. The reason trimmed and refused
+ * blank, as a revoke's is.
+ *
+ * THE VERSION'S KEY IS THE REFEREE: the next version is the highest plus one,
+ * read and written in one transaction, and two people recording at once both
+ * read the same highest — the database's unique key lets the first in and
+ * refuses the second by name (`PolicyActRefusal("version")`), never a silent
+ * overwrite and never a lock the desk holds.
+ *
+ * THE EVENT AFTER THE TRANSACTION, as the seats' acts write theirs
+ * (`recordEvent` commits on its own; addendum 1, J): `AssetPolicyRecorded` on
+ * `asset:<id>`, carrying the version, the word, the author and the reason.
+ */
 export async function recordPolicy(
   desk: Desk,
   assetId: string,
   request: { duties: Duties; reason: string; actorUserId: string },
 ): Promise<{ version: number; duties: Duties }> {
-  void desk;
-  void assetId;
-  void request;
-  throw new Error("W4, COMMIT 0: recordPolicy is not built");
+  const tenantId = ownerOrAdminTenant(desk);
+  const wanted = z.string().uuid().safeParse(assetId);
+  if (!wanted.success) throw new DeskRefusal();
+  const input = parse(policyRecordSchema, request);
+  const reason = input.reason.trim();
+  if (reason === "") throw new PolicyActRefusal("reason");
+
+  let version: number;
+  try {
+    version = await withTenant(tenantId, async (tx) => {
+      const [asset] = await tx.select({ id: assets.id }).from(assets).where(eq(assets.id, wanted.data)).limit(1);
+      if (!asset) throw new DeskRefusal();
+      const [current] = await tx
+        .select({ version: assetPolicies.version })
+        .from(assetPolicies)
+        .where(eq(assetPolicies.assetId, wanted.data))
+        .orderBy(desc(assetPolicies.version))
+        .limit(1);
+      if (!current) throw new AssetPolicyMissing(wanted.data);
+      const next = current.version + 1;
+      await tx.insert(assetPolicies).values({
+        tenantId,
+        assetId: wanted.data,
+        version: next,
+        duties: input.duties,
+        authorUserId: input.actorUserId,
+        reason,
+      });
+      return next;
+    });
+  } catch (cause) {
+    if (isUniqueViolation(cause, "asset_policies_version_key")) throw new PolicyActRefusal("version");
+    throw cause;
+  }
+
+  await recordEvent({
+    tenantId,
+    stream: `asset:${wanted.data}`,
+    type: "AssetPolicyRecorded",
+    payload: { version, duties: input.duties, authorUserId: input.actorUserId, reason },
+    actorUserId: input.actorUserId,
+    reference: `asset.policy.recorded:${wanted.data}:${version}`,
+  });
+  return { version, duties: input.duties };
 }
 
 /** Who holds the issuer and the mediator seats on this asset, under its policy — or null where nobody does (W4). W4, COMMIT 0: a stub. */

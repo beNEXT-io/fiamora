@@ -24,6 +24,11 @@ export interface ActPageForm {
   /** A text of several lines, its hint the placeholder and the label: the attest page's finding. */
   text: { name: string; hint: string; max: number } | null;
   hours: { default: number; max: number; hint: string } | null;
+  /**
+   * A choice of a few, each its sentence beside it — the duties policy's two words (SPEC-0005 W4, ruling 6.4): the
+   * current one checked, so a page read and pressed without a change records what is in force. Absent elsewhere.
+   */
+  radios?: { name: string; options: readonly { value: string; sentence: string; checked: boolean }[] } | null;
   button: string;
   cancelHref: string;
 }
@@ -85,6 +90,17 @@ export function ActPage({
         {Object.entries(form.hidden).map(([name, value]) => (
           <input key={name} type="hidden" name={name} value={value} />
         ))}
+        {form.radios ? (
+          // W4: EACH WORD WITH ITS SENTENCE, one a line — a choice read in full before it is made.
+          <fieldset className="flex w-full flex-col gap-2">
+            {form.radios.options.map((option) => (
+              <label key={option.value} className="flex items-center gap-2">
+                <input type="radio" name={form.radios?.name} value={option.value} required defaultChecked={option.checked} />
+                <span>{option.sentence}</span>
+              </label>
+            ))}
+          </fieldset>
+        ) : null}
         {form.select ? (
           // THE FIRST OPTION THE PROMPT, DISABLED: nothing is chosen by accident.
           <select name={form.select.name} required defaultValue="" aria-label={form.select.prompt} className={inputClass}>

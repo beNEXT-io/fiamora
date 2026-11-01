@@ -434,7 +434,7 @@ export function redeemMessageOf(value: string | undefined): RedeemMessage | null
 const W4_STUB = "W4, COMMIT 0";
 
 /** The one key's two words, as a reader reads them (ruling 6.2). */
-export const DUTIES_WORDS: Record<Duties, string> = { permit: W4_STUB, forbid: W4_STUB };
+export const DUTIES_WORDS: Record<Duties, string> = { permit: "permit with warning", forbid: "forbid" };
 
 /**
  * THE DUTIES CARD'S AND THE POLICY PAGE'S WORDS (the brief §3.2; ruling 6.4):
@@ -443,27 +443,34 @@ export const DUTIES_WORDS: Record<Duties, string> = { permit: W4_STUB, forbid: W
  * policy page answers with, keyed as the banner guard reads a map.
  */
 export const POLICY_WORDS = {
-  card: W4_STUB,
-  change: W4_STUB,
-  theDefault: W4_STUB,
-  thePlatform: W4_STUB,
-  heading: W4_STUB,
-  permitSentence: W4_STUB,
-  forbidSentence: W4_STUB,
-  reason: W4_STUB,
-  reasonPlaceholder: W4_STUB,
-  reasonHelper: W4_STUB,
-  button: W4_STUB,
-  cancel: W4_STUB,
+  /** The seats page's fifth card's title — and the policy page's last crumb is the seats page's own. */
+  card: "Duties",
+  /** The card's link to the policy page. */
+  change: "Change the policy",
+  /** v1's head, whoever wrote it: the migration, a fixture or `createAsset` — it is the default. */
+  theDefault: "the default",
+  /** The By cell of a version nobody signed: the migration's v1, a fixture's. */
+  thePlatform: "the platform",
+  heading: "Change the duties policy",
+  /** The two radios' sentences (the brief §3.2), each the word, a colon, what it means. */
+  permitSentence: "permit with warning: one person may hold the issuer and mediator seats on this asset; the desk says so wherever it matters",
+  forbidSentence: "forbid: no person may hold both; an invitation or acceptance that would make it so is refused",
+  reason: "Reason",
+  reasonPlaceholder: "Why the policy changes — one sentence is enough.",
+  reasonHelper: "Required. Shown in the Duties card's history with your name and the clock.",
+  button: "Record policy",
+  cancel: "Cancel",
   // THE ACT'S REFUSALS (stop 3; addendum 1, I), on the policy page — beside the seats' own map, never `ACT_MESSAGES`.
-  policy_reason: W4_STUB,
-  policy_version: W4_STUB,
-  policy_invalid: W4_STUB,
-  policy_failed: W4_STUB,
+  policy_reason: "a reason is required — nothing was recorded",
+  policy_version: "someone recorded a policy a moment ago — read it and try again",
+  policy_invalid: "the form was not understood — choose permit with warning or forbid; nothing was recorded",
+  policy_failed: "the policy could not be recorded — nothing was recorded; try again",
+  // THE ACT'S SUCCESS, on the seats page — its lead words; the version and its word follow, from the history (`policyRecordedBanner`).
+  policy_recorded: "Policy recorded",
 } as const;
 
 /** The Duties card's history: its five columns, in their order (rule 8). */
-export const POLICY_COLUMNS: readonly string[] = [W4_STUB, W4_STUB, W4_STUB, W4_STUB, W4_STUB];
+export const POLICY_COLUMNS: readonly string[] = ["Version", "Duties", "By", "Reason", "Recorded"];
 
 /** The policy page's refusals, each the key of its `?msg=` sentence there. */
 const POLICY_MESSAGES = ["policy_reason", "policy_version", "policy_invalid", "policy_failed"] as const satisfies readonly (keyof typeof POLICY_WORDS)[];
@@ -474,23 +481,25 @@ export function policyMessageOf(value: string | undefined): PolicyMessage | null
   return value !== undefined && (POLICY_MESSAGES as readonly string[]).includes(value) ? (value as PolicyMessage) : null;
 }
 
-/** The Duties card's head (§3.2): the word, the version, and *the default* or its recorder. W4, COMMIT 0: a stub. */
+/**
+ * The Duties card's head and the policy page's facts line (§3.2): the word, the
+ * version, and *the default* for v1 — whoever wrote it, v1 is the default —
+ * or the recorder after it, by name; *the platform* for a later version nobody
+ * signed, which no act writes.
+ */
 export function policyHead(policy: AssetPolicy): string {
-  void policy;
-  return W4_STUB;
+  const by = policy.version === 1 ? POLICY_WORDS.theDefault : (policy.author ?? POLICY_WORDS.thePlatform);
+  return `${DUTIES_WORDS[policy.duties]} · v${policy.version} · ${by}`;
 }
 
-/** One row of the Duties card's history (§3.2): Version · Duties · By · Reason · Recorded. W4, COMMIT 0: a stub. */
+/** One row of the Duties card's history (§3.2): Version · Duties · By · Reason in quotes · Recorded, the seats' tables' clock. */
 export function policyCells(policy: AssetPolicy): string[] {
-  void policy;
-  return [W4_STUB, W4_STUB, W4_STUB, W4_STUB, W4_STUB];
+  return [`v${policy.version}`, DUTIES_WORDS[policy.duties], policy.author ?? POLICY_WORDS.thePlatform, reasonCell(policy.reason), clock(policy.recordedAt)];
 }
 
-/** The seats page's banner after a recorded policy (§3.2): *Policy recorded — v2, forbid.* W4, COMMIT 0: a stub. */
+/** The seats page's banner after a recorded policy (§3.2): *Policy recorded — v2, forbid.* — the version and its word as the history holds them. */
 export function policyRecordedBanner(version: number, duties: Duties): string {
-  void version;
-  void duties;
-  return W4_STUB;
+  return `${POLICY_WORDS.policy_recorded} — v${version}, ${DUTIES_WORDS[duties]}.`;
 }
 
 /** The warning's lines, one per person in the overlap — none where there is none (§3.3). W4, COMMIT 0: a stub. */
@@ -499,10 +508,9 @@ export function dutiesWarningLines(warning: DutiesWarning | null): string[] {
   return [];
 }
 
-/** The Overview's Seats card's aside, before its link: *duties: permit with warning* (§3.2; addendum 1, G). W4, COMMIT 0: a stub. */
+/** The Overview's Seats card's aside, before its link: *duties: permit with warning* (§3.2; addendum 1, G) — for everyone the card is read by. */
 export function seatsCardDuties(duties: Duties): string {
-  void duties;
-  return W4_STUB;
+  return `duties: ${DUTIES_WORDS[duties]}`;
 }
 
 /** What the case page's decision card knows of the duties (stop 5): whether the reader holds the issuer seat, and the policy. */

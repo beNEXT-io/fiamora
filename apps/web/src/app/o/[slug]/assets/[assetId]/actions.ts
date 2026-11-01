@@ -10,12 +10,14 @@ import { ChainSeam, isRefusal } from "@/modules/chain";
 import { RulesetNotSelectableError, UnknownRulesetError } from "@/modules/compliance";
 import {
   AuditRefusal,
+  DUTIES,
   DecideRefusal,
   DeskRefusal,
   type FindingSubject,
   InvalidRequestError,
   OfferingCurrencyMismatchError,
   OfferingNameTakenError,
+  PolicyActRefusal,
   RulesetNotSelectedError,
   SeatActRefusal,
   SettlementNotRefusableError,
@@ -28,6 +30,7 @@ import {
   publishOffering,
   readOffering,
   recordFinding,
+  recordPolicy,
   refuseIngestedSettlement,
   resolveDesk,
   revokeSeat,
@@ -45,6 +48,7 @@ import {
   entitiesPath,
   exceptionActPath,
   operatorFrom,
+  policyPath,
   publishPath,
   recordExceptionPath,
   refuseSettlementPath,
@@ -388,13 +392,68 @@ export async function actOnSeats(formData: FormData): Promise<void> {
   redirect(nothingThere || message === null ? seats : `${target}?msg=${message}`);
 }
 
+const policyFields = z.object({
+  slug: z.string().min(1).max(200),
+  assetId: z.string().uuid(),
+  duties: z.string().max(16),
+  reason: z.string().max(1000),
+});
+
 /**
- * THE DUTIES POLICY'S ACT (SPEC-0005 W4, ruling 6.4) — posted from the policy
- * page, answered on the seats page. W4, COMMIT 0: a stub, so its decoys are red.
+ * THE DUTIES POLICY'S ACT (SPEC-0005 W4, ruling 6.4; stop 3) — posted from the
+ * policy page. The operator from the form, proven (`operatorFrom`): the owner
+ * or an admin; anyone else is answered on this asset's seats page with the
+ * owner-only sentence, as the seats' own acts answer them. The recorder is the
+ * session's, never the form's.
+ *
+ * WHERE IT ANSWERS (chore 4's rule): a refusal of the form — a word that is
+ * neither, a blank reason, a version someone recorded a moment ago, a fault —
+ * back to the policy page with its sentence; success to the seats page with
+ * the version recorded, whose banner reads that version's word from the
+ * history (addendum 1, I). Another operator's asset under this slug is nothing
+ * there: the seats page, with nothing said. Every `redirect()` outside a
+ * `try`, or in its `catch` (Framework traps).
  */
 export async function recordAssetPolicy(formData: FormData): Promise<void> {
-  void formData;
-  redirect("/");
+  const session = await getSession();
+  if (!session) redirect("/sign-in");
+
+  const fields = policyFields.safeParse({
+    slug: formData.get("slug") ?? "",
+    assetId: formData.get("assetId") ?? "",
+    duties: formData.get("duties") ?? "",
+    reason: formData.get("reason") ?? "",
+  });
+  // A POST THAT NAMES NO ASSET has nowhere to be answered: it is nobody's form.
+  if (!fields.success) redirect("/");
+  const { assetId, duties, reason } = fields.data;
+
+  // Decided outside any `try`: the refusal is a redirect, and `redirect()` throws.
+  const { desk, slug } = await operatorFrom(formData, session.userId, seatRefused);
+  const at = encodeURIComponent(slug);
+  const seats = seatsPath(at, assetId);
+  const formPage = policyPath(at, assetId);
+
+  const word = z.enum(DUTIES).safeParse(duties);
+  if (!word.success) redirect(`${formPage}?msg=policy_invalid`);
+
+  // LITERAL REDIRECTS, NOT AN INTERPOLATED CODE: `banner-codes` reads codes only as literal text, so each is written
+  // out where it is emitted — each a key of `POLICY_WORDS`, read back on the page it lands on.
+  let recorded: { version: number } | undefined;
+  try {
+    recorded = await recordPolicy(desk, assetId, { duties: word.data, reason, actorUserId: session.userId });
+  } catch (cause) {
+    if (cause instanceof PolicyActRefusal && cause.reason === "reason") redirect(`${formPage}?msg=policy_reason`);
+    if (cause instanceof PolicyActRefusal) redirect(`${formPage}?msg=policy_version`);
+    // ANOTHER OPERATOR'S ASSET, under this one's slug: nothing there — the seats page says so in its own way.
+    if (cause instanceof DeskRefusal) redirect(seats);
+    if (cause instanceof InvalidRequestError) redirect(`${formPage}?msg=policy_invalid`);
+    logDriverError("platform", "recordPolicy", cause);
+    redirect(`${formPage}?msg=policy_failed`);
+  }
+  if (!recorded) redirect(`${formPage}?msg=policy_failed`);
+  // THE VERSION RIDES ALONG, NEVER ITS WORD: the seats page reads the word of that version from the history (addendum 1, I).
+  redirect(`${seats}?msg=policy_recorded&version=${recorded.version}`);
 }
 
 /**

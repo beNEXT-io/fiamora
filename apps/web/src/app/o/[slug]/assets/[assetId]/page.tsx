@@ -13,6 +13,7 @@ import {
   countOrdersForAsset,
   listAssetOfferings,
   listAssetSeats,
+  policyOf,
   listAttestations,
   listMarketplaces,
   listMediationQueue,
@@ -82,6 +83,7 @@ import {
   type OnChainCardView,
   termsCardView,
   type TermsCardView,
+  seatsCardDuties,
   seatsCardLink,
   seatsCardRow,
   supplyCard,
@@ -236,8 +238,10 @@ export default async function AssetPage({
   const [operator, offerings] = await Promise.all([readDeskOperator(desk), listAssetOfferings(desk, asset.assetId)]);
   const { tabs, open } = tabsFor({ roles: asset.roles, holdsOperator }, requested);
 
-  // THE SEATS CARD'S PEOPLE (desk chore 6, §3.1), read only when the Overview is open — the card is the Overview's.
+  // THE SEATS CARD'S PEOPLE (desk chore 6, §3.1), read only when the Overview is open — the card is the Overview's; and
+  // the asset's duties policy beside them (W4, ruling 6.4), whose word the card's aside says.
   const seats = open === "overview" ? await listAssetSeats(desk, asset.assetId) : [];
+  const policy = open === "overview" ? await policyOf(desk.tenantId, asset.assetId) : null;
 
   // THE QUEUE, read only when the Settlements tab is open — its three readers
   // are what open it (desk chore 8c), and `listMediationQueue` asks the same
@@ -463,7 +467,7 @@ export default async function AssetPage({
         </ul>
       </nav>
 
-      {open === "overview" && onChain && terms ? (
+      {open === "overview" && onChain && terms && policy ? (
         <>
           <Banner code={bannerFor(banner, "asset_") ?? pageWide} />
           <OverviewTab
@@ -472,6 +476,7 @@ export default async function AssetPage({
             seats={{
               rows: seats.map((seat) => ({ key: seat.userId, ...seatsCardRow(seat, session.userId) })),
               link: { text: seatsCardLink(holdsOperator), href: seatsPath(operator.slug, asset.assetId) },
+              duties: seatsCardDuties(policy.duties),
             }}
           />
         </>
