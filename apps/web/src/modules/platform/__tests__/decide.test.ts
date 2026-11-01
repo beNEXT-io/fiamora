@@ -49,6 +49,7 @@ import {
   completeDecided,
   decide,
   decidedEventReference,
+  judgeSettlement,
   readCaseFile,
   resolveDesk,
   returnedEventReference,
@@ -951,6 +952,26 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
       expect(await handsOn(s.id)).toEqual([
         { kind: "decision", verdict_id: result.verdictId, until: null, seat_id: await liveSeat(owner, W, "b", "priya", "mediator"), user_id: W.people.priya.id },
       ]);
+    });
+
+    it("the second run is made OVER A BIRTH VERDICT alone — a settlement carrying any other verdict still refuses it, with the option or without; nothing recorded", async () => {
+      // THE GUARD THE CLEARED PATH NARROWED (chain chore 4): `evaluateSettlement` refused every settlement carrying
+      // a verdict, and a cleared case carries its order's own. Staged on `sBeforeW1`, born under its order's INVEST:
+      // the birth verdict without the option, and a person's verdict with it, are each a judgment made.
+      await ready();
+      const s = S.sBeforeW1;
+      const order = D.orders.oBeforeW1;
+      const judgedBefore = await footprint(s.id);
+      await expect(judgeSettlement(H, order.id), "the birth verdict, without the option").rejects.toThrow(/already carries verdict/);
+      try {
+        await owner.query(`update chain_settlements set verdict_id = $2, verdict_allowed = true where id = $1`, [s.id, D.verdicts.vDecideAffirmed.id]);
+        await expect(judgeSettlement(H, order.id, { overBirthVerdict: true }), "another verdict, with the option").rejects.toThrow(
+          `settlement ${s.id} already carries verdict ${D.verdicts.vDecideAffirmed.id} — a second judgment is not this act's to make`,
+        );
+      } finally {
+        await owner.query(`update chain_settlements set verdict_id = $2, verdict_allowed = true where id = $1`, [s.id, order.verdict]);
+      }
+      expect(await footprint(s.id), "nothing recorded").toEqual(judgedBefore);
     });
 
     it("the REFERRED path lays its hands too — one path: sReferred's hold and its decision, each with its datum", async () => {
