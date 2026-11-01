@@ -1192,11 +1192,7 @@ pub enum Hand {
 }
 
 /// A hand's row as the runner reads it: its kind, its until and its verdict.
-type HandRow = (
-    String,
-    Option<chrono::DateTime<chrono::Utc>>,
-    Option<Uuid>,
-);
+type HandRow = (String, Option<chrono::DateTime<chrono::Utc>>, Option<Uuid>);
 
 /// DOES A PERSON'S HAND STAND AGAINST THIS MEDIATE JOB — the runner's yield
 /// (chain chore 4's review; ruling 9.3, a laid hand is final).

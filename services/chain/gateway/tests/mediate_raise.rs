@@ -828,7 +828,8 @@ async fn the_engines_returning_mediate_yields_to_a_decision_and_the_persons_own_
     let birth = w.verdict.expect("planted");
     let persons = w.person_verdict().await;
     let mut on = w.owner.acquire().await.expect("a connection");
-    w.lay_hand(&mut on, Laid::Decision { verdict: persons }).await;
+    w.lay_hand(&mut on, Laid::Decision { verdict: persons })
+        .await;
     drop(on);
     sqlx::query(
         "update chain_settlements set verdict_id = $2, verdict_allowed = true where id = $1",
