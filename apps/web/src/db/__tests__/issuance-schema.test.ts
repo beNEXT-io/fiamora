@@ -7,6 +7,8 @@ import {
   TENANT_A,
   cleanup,
   ownerPool,
+  plantDefaultPolicies,
+  plantDefaultPolicy,
   seedIssuance,
   seedTwoTenants,
 } from "./helpers";
@@ -249,6 +251,8 @@ describe("issuance schema (ADR-0012)", () => {
         );
         const asset = inserted.rows[0];
         if (!asset) throw new Error("the same-tenant asset insert returned no row");
+        // W4 (addendum 1, A): its v1, as every planted asset carries — rolled back with it.
+        await plantDefaultPolicy(client, { tenantId: TENANT_A, assetId: asset.id });
 
         await expect(
           client.query(
@@ -342,7 +346,10 @@ describe("issuance schema (ADR-0012)", () => {
           [TENANT_A, ENTITY_A],
         ),
       ).resolves.toBeTruthy();
+      // W4 (addendum 1, A): its v1, as every planted asset carries — and gone before it.
+      await plantDefaultPolicies(owner, [TENANT_A]);
 
+      await owner.query(`delete from asset_policies where asset_id in (select id from assets where name = 'shape-check-unknown')`);
       await owner.query(`delete from assets where name = 'shape-check-unknown'`);
     });
   });

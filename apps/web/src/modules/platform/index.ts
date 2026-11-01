@@ -8971,7 +8971,7 @@ export interface SeatInvitationMinted {
 }
 
 /** Why the strip refused an act — each the key of its `?msg=` sentence (W3 §4.6). */
-export type SeatActRefusalReason = "pending" | "held" | "reason" | "not-live" | "not-pending";
+export type SeatActRefusalReason = "pending" | "held" | "reason" | "not-live" | "not-pending" | "duties";
 
 /** The strip's refusal: typed, with its reason, so the action maps it to a sentence and never to a fault. */
 export class SeatActRefusal extends Error {
@@ -8986,7 +8986,7 @@ export class SeatActRefusal extends Error {
  * for a token that names no row, which the route answers as no invitation at
  * all, so a guessed token and a missing hop read the same.
  */
-export type SeatRedeemRefusalReason = "address" | "accepted" | "withdrawn" | "expired" | "unknown";
+export type SeatRedeemRefusalReason = "address" | "accepted" | "withdrawn" | "expired" | "unknown" | "duties";
 
 /** The redeem's refusal: one class, its reason a field; nothing is written behind it. */
 export class SeatRedeemRefusal extends Error {
@@ -9516,6 +9516,101 @@ export async function holdsAnySeat(userId: string): Promise<boolean> {
   const person = parse(z.string().uuid(), userId);
   const [held] = await withUser(person, (tx) => tx.select({ id: seats.id }).from(seats).where(eq(seats.userId, person)).limit(1));
   return held !== undefined;
+}
+
+/* ------------------------------------------------------------------ */
+/* SPEC-0005 W4 — the asset's duties policy                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * THE ONE KEY'S TWO WORDS (rulings 6.1, 6.3): `permit` — with warning — or
+ * `forbid`. The database's CHECK says the same (`asset_policies_duties_check`).
+ */
+export const DUTIES = ["permit", "forbid"] as const;
+export type Duties = (typeof DUTIES)[number];
+
+/** One version of an asset's duties policy, as the desk reads it. */
+export interface AssetPolicy {
+  version: number;
+  duties: Duties;
+  /** The first version of the run the current word belongs to — *forbids it since v2* stays v2 after a v3 that forbids again. */
+  since: number;
+  /** Who recorded it, by display name else address; null is the platform (the migration's v1, a fixture's). */
+  author: string | null;
+  reason: string;
+  recordedAt: Date;
+}
+
+/**
+ * AN ASSET WITHOUT A POLICY IS A BROKEN ROW (addendum 1, A) — a fault, never a
+ * refusal: no page catches it, so a page that meets one fails loudly. 0064
+ * wrote v1 for every asset that existed, `createAsset` writes v1 for every new
+ * one, and every planter writes its v1 beside its asset.
+ */
+export class AssetPolicyMissing extends Error {
+  readonly name = "AssetPolicyMissing";
+  constructor(readonly assetId: string) {
+    super(`asset ${assetId} carries no duties policy — every asset has a v1 from its first day (0064)`);
+  }
+}
+
+/** Why the policy page's act refused (W4) — each the key of its `?msg=` sentence. */
+export type PolicyActRefusalReason = "reason" | "version";
+
+/** The policy act's refusal: typed, with its reason, so the action maps it to a sentence and never to a fault. */
+export class PolicyActRefusal extends Error {
+  readonly name = "PolicyActRefusal";
+  constructor(readonly reason: PolicyActRefusalReason) {
+    super(`the policy act was refused: ${reason}`);
+  }
+}
+
+/** One person who holds the issuer and the mediator seats on one asset — the overlap the warning names. */
+export interface DutiesOverlap {
+  userId: string;
+  name: string;
+  /** The reader is this person: *you hold …*. */
+  you: boolean;
+}
+
+/** The warning, where there is one: the policy's word and the version it has held since, and each person in the overlap. */
+export interface DutiesWarning {
+  duties: Duties;
+  since: number;
+  people: DutiesOverlap[];
+}
+
+/** The current policy of an asset: its highest version (W4). W4, COMMIT 0: a stub. */
+export async function policyOf(tenantId: string, assetId: string): Promise<AssetPolicy> {
+  void tenantId;
+  throw new AssetPolicyMissing(assetId);
+}
+
+/** Every version of an asset's policy, newest first (W4). W4, COMMIT 0: a stub. */
+export async function policyHistory(tenantId: string, assetId: string): Promise<AssetPolicy[]> {
+  void tenantId;
+  void assetId;
+  return [];
+}
+
+/** Records the next version of an asset's policy — the owner's or an admin's (W4). W4, COMMIT 0: a stub. */
+export async function recordPolicy(
+  desk: Desk,
+  assetId: string,
+  request: { duties: Duties; reason: string; actorUserId: string },
+): Promise<{ version: number; duties: Duties }> {
+  void desk;
+  void assetId;
+  void request;
+  throw new Error("W4, COMMIT 0: recordPolicy is not built");
+}
+
+/** Who holds the issuer and the mediator seats on this asset, under its policy — or null where nobody does (W4). W4, COMMIT 0: a stub. */
+export function dutiesWarning(policy: AssetPolicy, liveSeats: readonly AssetSeat[], readerUserId: string): DutiesWarning | null {
+  void policy;
+  void liveSeats;
+  void readerUserId;
+  return null;
 }
 
 /** One row of the Inbox: the Mediate tab's row, with the asset it belongs to (W3 §4.9). */

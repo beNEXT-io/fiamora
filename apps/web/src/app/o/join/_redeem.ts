@@ -33,6 +33,10 @@ const KEYS: Record<SeatRedeemRefusal["reason"], RedeemMessage> = {
   // A TOKEN THAT NAMES NOTHING is no invitation being redeemed: a guess and a
   // missing hop read the same, so the redeem is no oracle either.
   unknown: "seat_none",
+  // W4 (ruling 6.3; addendum 1, F): THE POLICY AT ACCEPTANCE forbids one person
+  // holding the issuer and mediator seats — the chooser's sentence, which names
+  // no asset; the invitation stays pending for the owner to withdraw or expire.
+  duties: "seat_forbidden",
 };
 
 /** Where an accepted or a refused seat invitation lands: an address on this origin. */

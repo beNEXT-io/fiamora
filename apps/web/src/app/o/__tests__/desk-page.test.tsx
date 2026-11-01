@@ -68,7 +68,7 @@ import type { Pool } from "pg";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicies } from "@/db/__tests__/helpers";
 import { awaitingInOrder, inboxFor, listIngestedForRefusal, resolveDesk } from "@/modules/platform";
 import { mediationWorld, plantDeskWorld, plantInboxWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
 import {
@@ -171,7 +171,7 @@ async function pulse(pool: Pool, haltHoursAgo: number | null = null): Promise<vo
 let owner: Pool;
 
 async function sweep(): Promise<void> {
-  for (const table of ["chain_assets", "seats", "assets", "legal_entities", "memberships"]) {
+  for (const table of ["chain_assets", "seats", "asset_policies", "assets", "legal_entities", "memberships"]) {
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [TENANTS]);
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [TENANTS]);
@@ -239,6 +239,8 @@ describe("/o/[slug]/desk — the header, the sentence, the cards (SPEC-0005 C1a,
               ($4, $5, $6, 'Desk Page Elsewhere Notes', 'bond_note', 1000)`,
       [ASSET.here, TENANT.here, ENTITY.here, ASSET.elsewhere, TENANT.elsewhere, ENTITY.elsewhere],
     );
+    // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicies(owner, [TENANT.here, TENANT.elsewhere]);
     // The asset here is on the chain; the one elsewhere is not.
     await owner.query(
       `insert into chain_assets (id, tenant_id, asset_id, on_chain_asset_id, code, decimals, supply, burst_state)

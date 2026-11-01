@@ -449,6 +449,13 @@
       "when": 1793490839372,
       "tag": "0063_a_persons_hand_on_a_settlement",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1793570954890,
+      "tag": "0064_the_assets_duties_policy",
+      "breakpoints": true
     }
   ]
 }

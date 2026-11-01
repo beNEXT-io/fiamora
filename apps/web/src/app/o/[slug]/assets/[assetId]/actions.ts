@@ -389,6 +389,15 @@ export async function actOnSeats(formData: FormData): Promise<void> {
 }
 
 /**
+ * THE DUTIES POLICY'S ACT (SPEC-0005 W4, ruling 6.4) — posted from the policy
+ * page, answered on the seats page. W4, COMMIT 0: a stub, so its decoys are red.
+ */
+export async function recordAssetPolicy(formData: FormData): Promise<void> {
+  void formData;
+  redirect("/");
+}
+
+/**
  * THE ISSUANCE PAGE'S THREE ACTS ON AN ASSET, MOVED TO ITS TABS (desk chore
  * 4, §3): Tokenize on the Overview — on a page of its own since desk chore 7
  * (§3.4) — Publish on the Offerings tab, the refusal of a settlement others

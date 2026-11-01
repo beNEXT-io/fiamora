@@ -166,6 +166,9 @@ export const revokeSeatPath = (slug: string, assetId: string, seatId: string): s
 export const withdrawInvitationPath = (slug: string, assetId: string, invitationId: string): string =>
   `${seatsPath(slug, assetId)}/invitations/${invitationId}/withdraw`;
 
+/** THE DUTIES POLICY'S FORM (SPEC-0005 W4, ruling 6.4), a page of its own beneath its asset's seats page. */
+export const policyPath = (slug: string, assetId: string): string => `${seatsPath(slug, assetId)}/policy`;
+
 /** The ruleset library. */
 export const rulesetsPath = (slug: string): string => `${operatorPath(slug)}/rulesets`;
 
@@ -208,6 +211,23 @@ export async function operatorFrom(
   }
   if (desk === null) redirect(refused(slug, formData));
   return { desk, slug };
+}
+
+/**
+ * THE ISSUER SEAT'S OWN WRITES (SPEC-0005 W4, ruling 6.5) — the desk the posted
+ * form names, for its owner or an admin OR A LIVE ISSUER SEAT ON THE ASSET the
+ * form's hidden field names, proved against the page's address as
+ * `operatorFrom` proves the slug — or a redirect to `refused(slug, formData)`.
+ * W4, COMMIT 0: a stub — the operator's gate alone, so the seat's decoys are red.
+ */
+export async function issuerOrAdminFrom(
+  formData: FormData,
+  userId: string,
+  assetId: string,
+  refused: (slug: string, formData: FormData) => string,
+): Promise<{ desk: Desk; slug: string }> {
+  void assetId;
+  return operatorFrom(formData, userId, refused);
 }
 
 /**

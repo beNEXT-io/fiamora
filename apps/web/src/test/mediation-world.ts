@@ -138,6 +138,7 @@
 import type { Pool } from "pg";
 import { moneyFromMinorUnits, multiplyMoney, post } from "@/modules/ledger";
 import { decidedEventReference, decidedReference, orderRefusedReference, returnedEventReference } from "@/modules/platform";
+import { plantDefaultPolicy } from "@/db/__tests__/helpers";
 import { UNDER_GATE } from "@/test/gate";
 
 /** One test file's marks (rule 27). */
@@ -1005,6 +1006,8 @@ const TENANT_TABLES = [
   // W3 (0060): a seat invitation names its asset and the seat it became.
   "seat_invitations",
   "seats",
+  // W4 (0064): a policy names its asset.
+  "asset_policies",
   "assets",
   "legal_entities",
   "memberships",
@@ -1061,6 +1064,8 @@ export async function plantMediationWorld(owner: Pool, w: MediationWorld, option
        values ($1, $2, $3, $4, $5, $6, $7)`,
       [asset.id, tenant, entities[asset.entity].id, asset.name, asset.kind, asset.supply.toString(), at(0)],
     );
+    // W4 (addendum 1, A): the asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicy(owner, { tenantId: tenant, assetId: asset.id, createdAt: at(0) });
     // NO ON-CHAIN ID unless asked, under the gate (R-6). The chain's own
     // supply, where the readback ran (C3's supply check), beside it.
     const reported = w.chainReported[key as keyof typeof assets];

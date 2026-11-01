@@ -45,6 +45,16 @@ import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, Au
 import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, tabsFor } from "@/modules/platform";
 import { truncate } from "../_components/shared";
 import {
+  DUTIES_WORDS,
+  POLICY_COLUMNS,
+  POLICY_WORDS,
+  caseDutiesLine,
+  dutiesWarningLines,
+  policyCells,
+  policyHead,
+  policyMessageOf,
+  policyRecordedBanner,
+  seatsCardDuties,
   ACT_MESSAGES,
   ACTS_BY_STATUS,
   DESK_WORDS,
@@ -2863,5 +2873,97 @@ describe("chain chore 4 — the refusals, the cleared case's sentence, the Verdi
     ],
   ] as const)("verdictCell — a cleared case: %s", (_, row, reader, text, tone) => {
     expect(verdictCell(row, reader)).toEqual({ text, tone });
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * SPEC-0005 W4 — THE DUTIES POLICY'S WORDS, BY NAME (the order's stops 3–6;
+ * rulings 6.2, 6.4; addendum 1, E, F, G, I). Spelled here, the contract.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("W4 — the duties policy's words, by name: the card, the page, the banner, the warning on three surfaces, the two refusals", () => {
+  const v1 = { version: 1, duties: "permit" as const, since: 1, author: null, reason: "the default, written by migration 0064", recordedAt: utc(2026, 11, 1, 22, 0) };
+  const v2 = { version: 2, duties: "forbid" as const, since: 2, author: "Martin H.", reason: "two firms now share this asset", recordedAt: utc(2026, 10, 27, 9, 12) };
+
+  it("the one key's two words, and the card's and the page's words", () => {
+    expect(DUTIES_WORDS).toEqual({ permit: "permit with warning", forbid: "forbid" });
+    expect(POLICY_WORDS).toMatchObject({
+      card: "Duties",
+      change: "Change the policy",
+      theDefault: "the default",
+      thePlatform: "the platform",
+      heading: "Change the duties policy",
+      permitSentence: "permit with warning: one person may hold the issuer and mediator seats on this asset; the desk says so wherever it matters",
+      forbidSentence: "forbid: no person may hold both; an invitation or acceptance that would make it so is refused",
+      reason: "Reason",
+      button: "Record policy",
+      cancel: "Cancel",
+    });
+    expect(POLICY_COLUMNS).toEqual(["Version", "Duties", "By", "Reason", "Recorded"]);
+  });
+
+  it("the policy page's four refusals, each by its key — never the case acts' map", () => {
+    expect(POLICY_WORDS).toMatchObject({
+      policy_reason: "a reason is required — nothing was recorded",
+      policy_version: "someone recorded a policy a moment ago — read it and try again",
+      policy_invalid: "the form was not understood — choose permit with warning or forbid; nothing was recorded",
+      policy_failed: "the policy could not be recorded — nothing was recorded; try again",
+    });
+    expect(["policy_reason", "policy_version", "policy_invalid", "policy_failed"].map((key) => policyMessageOf(key))).toEqual([
+      "policy_reason",
+      "policy_version",
+      "policy_invalid",
+      "policy_failed",
+    ]);
+    expect(policyMessageOf("seat_held"), "a seat key is the seats page's").toBeNull();
+    expect(policyMessageOf("constructor"), "an own key, never the prototype").toBeNull();
+  });
+
+  it("the Duties card's head and history: *the default* for v1, the recorder after it; the reason in quotes; the clock the seats' tables'", () => {
+    expect(policyHead(v1)).toBe("permit with warning · v1 · the default");
+    expect(policyHead(v2)).toBe("forbid · v2 · Martin H.");
+    expect(policyCells(v1)).toEqual(["v1", "permit with warning", "the platform", '"the default, written by migration 0064"', clock(v1.recordedAt)]);
+    expect(policyCells(v2)).toEqual(["v2", "forbid", "Martin H.", '"two firms now share this asset"', "27 Oct 2026, 09:12 UTC"]);
+  });
+
+  it("the banner after the act, and the Seats card's aside", () => {
+    expect(policyRecordedBanner(2, "forbid")).toBe("Policy recorded — v2, forbid.");
+    expect(policyRecordedBanner(3, "permit")).toBe("Policy recorded — v3, permit with warning.");
+    expect(seatsCardDuties("permit")).toBe("duties: permit with warning");
+    expect(seatsCardDuties("forbid")).toBe("duties: forbid");
+  });
+
+  it("the warning: one line per person in the overlap — *you hold …* to that person — under permit and under forbid since its version; none where none", () => {
+    const martin = { userId: "u-m", name: "Martin H.", you: false };
+    expect(dutiesWarningLines(null)).toEqual([]);
+    expect(dutiesWarningLines({ duties: "permit", since: 1, people: [{ ...martin, you: true }] })).toEqual([
+      "you hold the issuer and mediator seats on this asset — this operator permits it; a real operator would not",
+    ]);
+    expect(dutiesWarningLines({ duties: "permit", since: 1, people: [martin, { userId: "u-k", name: "Kai K.", you: false }] })).toEqual([
+      "Martin H. holds the issuer and mediator seats on this asset — this operator permits it; a real operator would not",
+      "Kai K. holds the issuer and mediator seats on this asset — this operator permits it; a real operator would not",
+    ]);
+    expect(dutiesWarningLines({ duties: "forbid", since: 2, people: [martin] })).toEqual([
+      "Martin H. holds the issuer and mediator seats on this asset — the policy forbids it since v2; revoke one",
+    ]);
+  });
+
+  it("the refusals' two sentences: the invite form's, word for word the order's; the chooser's, naming no asset", () => {
+    expect(SEAT_WORDS.seat_duties).toBe("The policy forbids one person holding the issuer and mediator seats on this asset.");
+    expect(SEAT_WORDS.seat_forbidden).toBe("this invitation cannot be accepted — the asset's policy forbids one person holding its issuer and mediator seats");
+  });
+
+  it("the case page's *duties* row: amber, the decision card's second — under permit, under forbid (addendum 1, E) — and only for the reader whose act is open and who issues", () => {
+    const PERMIT = "you hold the issuer seat on this asset — the operator's policy permits you to decide; a real operator would not";
+    const FORBID = "you hold the issuer seat on this asset — the policy forbids it since v2, and the decision is still yours until the operator revokes one of the two";
+    expect(caseDutiesLine({ issues: true, duties: "permit", since: 1 })).toEqual({ text: PERMIT, tone: "amber" });
+    expect(caseDutiesLine({ issues: true, duties: "forbid", since: 2 })).toEqual({ text: FORBID, tone: "amber" });
+    // THE ROW ITSELF, in its place: second, beneath the decision.
+    expect(decisionCardRows(caseFile(), { issues: true, duties: "permit", since: 1 }).map((row) => row.key)).toEqual(["decision", "duties", "holds", "exceptions"]);
+    expect(decisionCardRows(caseFile(), { issues: true, duties: "permit", since: 1 })[1]).toEqual({ key: "duties", lines: [{ text: PERMIT, tone: "amber" }] });
+    // NOT THE ISSUER: no row. NO POLICY HANDED: no row. A CLOSED ACT: no row.
+    expect(decisionCardRows(caseFile(), { issues: false, duties: "permit", since: 1 }).map((row) => row.key)).not.toContain("duties");
+    expect(decisionCardRows(caseFile()).map((row) => row.key)).not.toContain("duties");
+    expect(decisionCardRows(caseFile({ act: { kind: "closed", refusal: "decided" } }), { issues: true, duties: "permit", since: 1 }).map((row) => row.key)).not.toContain("duties");
+    expect(decisionCardRows(caseFile({ act: { kind: "complete" } }), { issues: true, duties: "permit", since: 1 }).map((row) => row.key)).not.toContain("duties");
   });
 });

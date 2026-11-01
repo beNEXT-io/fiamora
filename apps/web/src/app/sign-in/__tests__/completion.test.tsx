@@ -53,7 +53,7 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicies } from "@/db/__tests__/helpers";
 
 interface StoodIn {
   session: { userId: string; email: string } | null;
@@ -180,7 +180,7 @@ async function sweep(): Promise<void> {
   );
   const provisioned = owned.map((row: { tenant_id: string }) => row.tenant_id);
   const all = [...TENANTS, ...provisioned];
-  for (const table of ["events", "seat_invitations", "seats", "participations", "invitations", "marketplaces", "assets", "legal_entities", "memberships"]) {
+  for (const table of ["events", "seat_invitations", "seats", "participations", "invitations", "marketplaces", "asset_policies", "assets", "legal_entities", "memberships"]) {
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [all]);
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [all]);
@@ -285,6 +285,8 @@ describe("sign-in's completion — the no-tenant rule and the landing (SPEC-0005
               ($4, $5, $6, 'Cinecity Fund units', 'fund_unit', 100000)`,
       [ASSET.walkthrough, TENANT.halford, ENTITY.halford, ASSET.cinecity, TENANT.abc, ENTITY.abc],
     );
+    // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicies(owner, [TENANT.halford, TENANT.abc]);
     // Priya: seats at both operators and no membership anywhere — the person
     // today's fork hands a tenant to.
     await owner.query(

@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { plantDefaultPolicy } from "../_default-policy.mjs";
 
 /**
  * SPEC-0005 W1, ADDENDUM 3 #2 — THE HAND DOES NOT ACT ON A CASE REFERRED TO A
@@ -68,6 +69,7 @@ describe("the hand scripts refuse a settlement referred to a person (addendum 3,
       "participations",
       "invitations",
       "marketplaces",
+      "asset_policies",
       "assets",
       "legal_entities",
       "tenants",
@@ -94,6 +96,8 @@ describe("the hand scripts refuse a settlement referred to a person (addendum 3,
        values ($1, $2, 'Hand Referred Notes', 'bond_note', 1000) returning id`,
       [T, e.id],
     );
+    // W4 (addendum 1, A): its v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicy(owner, { tenantId: T, assetId: a.id });
     const [m] = await q(`insert into marketplaces (tenant_id, name, slug) values ($1, 'Hand', 'hand-referred-venue') returning id`, [T]);
     const [u] = await q(`insert into users (email) values ('investor@hand-referred.invalid') returning id`);
     const [inv] = await q(

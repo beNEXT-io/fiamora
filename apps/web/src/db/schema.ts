@@ -956,6 +956,68 @@ export const seats = pgTable(
   ],
 );
 
+/**
+ * AN ASSET'S DUTIES POLICY — one version of it (SPEC-0005 W4, migration 0064;
+ * decision 5: separation of duties is a per-asset policy, not code).
+ *
+ * ONE KEY TODAY, `duties`: *permit* — one person may hold the issuer and the
+ * mediator seats on this asset, and the desk says so wherever it matters — or
+ * *forbid* — no person may hold both; an invitation or an acceptance that would
+ * make it so is refused with the policy's sentence. An overlap already in place
+ * when *forbid* is recorded is reported, never revoked: a revocation is a
+ * person's act with a reason on its own page.
+ *
+ * EVERY VERSION KEPT, NONE EVER EDITED (I-16): the current policy is the
+ * highest version, and a change of mind is the next version beside the last.
+ * The app holds SELECT and INSERT and nothing else (0064), as `verdicts` and
+ * every table born since; the version's uniqueness is the referee when two
+ * people record at once — the second is refused by the key, never a silent
+ * overwrite.
+ *
+ * EVERY ASSET HAS ONE FROM ITS FIRST DAY: 0064 wrote v1 for every asset that
+ * existed, `createAsset` writes v1 in the asset's own transaction, and every
+ * planter of an asset writes its v1 beside it. An asset without one is a broken
+ * row (`AssetPolicyMissing`), never a quiet *permit*.
+ *
+ * `author_user_id` null is the platform — the migration's v1, and a fixture's.
+ */
+export const assetPolicies = pgTable(
+  "asset_policies",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    /** Composite FK below: a policy is on an asset of its OWN tenant. */
+    assetId: uuid("asset_id").notNull(),
+    /** From 1; the current policy is the highest. */
+    version: integer("version").notNull(),
+    duties: text("duties", { enum: ["permit", "forbid"] }).notNull(),
+    /** Who recorded it — null is the platform (the migration's v1, a fixture's). */
+    authorUserId: uuid("author_user_id").references(() => users.id),
+    /** Why, in the recorder's words; required by the act, trimmed, never blank. */
+    reason: text("reason").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("asset_policies_tenant_idx").on(t.tenantId),
+    /**
+     * SAME-TENANT (ADR-0015), `seats_tenant_asset_fk`'s shape: under another
+     * tenant's context the policy admits a row naming that tenant, whatever
+     * asset it names; this is what refuses a policy on somebody else's asset.
+     * NO ACTION, never cascade — a cascade runs as the owner and would delete
+     * append-only rows behind the app's want of DELETE.
+     */
+    foreignKey({
+      columns: [t.tenantId, t.assetId],
+      foreignColumns: [assets.tenantId, assets.id],
+      name: "asset_policies_tenant_asset_fk",
+    }),
+    check("asset_policies_duties_check", sql`${t.duties} in ('permit', 'forbid')`),
+    check("asset_policies_version_positive", sql`${t.version} >= 1`),
+    /** One row per version per asset — the referee of two people recording at once. */
+    unique("asset_policies_version_key").on(t.tenantId, t.assetId, t.version),
+  ],
+);
+
 /* ------------------------------------------------------------------ */
 /* ledger module (future Financial Core)                               */
 /* ------------------------------------------------------------------ */

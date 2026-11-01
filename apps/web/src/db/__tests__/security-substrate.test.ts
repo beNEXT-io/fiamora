@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Pool, PoolClient } from "pg";
 import { holdCursor } from "@/test/interpreter-cursor";
-import { appPool, ownerPool } from "./helpers";
+import { appPool, ownerPool, plantDefaultPolicy } from "./helpers";
 
 /**
  * SPEC-0001 A15/A16 and the drift guard — properties of the substrate itself.
@@ -86,6 +86,8 @@ describe("security substrate", () => {
        values ($1, $2, $3, 'equity_share', 1000000) returning id`,
       [base.tenantId, (e.rows[0] as { id: string }).id, `a8-${tag} Shares`],
     );
+    // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicy(client, { tenantId: base.tenantId, assetId: (a.rows[0] as { id: string }).id });
     return { ...base, assetId: (a.rows[0] as { id: string }).id };
   }
 
@@ -159,6 +161,9 @@ describe("security substrate", () => {
     // hand is final (ruling 9.3) — a lapsed hold is still a hand, and a later
     // decision is a second row beside it, never an edit of the first.
     "chain_mediation_hands",
+    // SPEC-0005 W4 (0064): an asset's duties policy. Every version kept, none
+    // edited (I-16): a change of mind is the next version beside the last.
+    "asset_policies",
   ] as const;
 
   describe("A11: append-only is enforced by grant, not convention", () => {
@@ -300,6 +305,58 @@ describe("security substrate", () => {
       expect(rows.map((r) => r.def)).toEqual([
         "chain_mediation_hands_datum_matches_kind: CHECK ((((kind = 'hold'::text) AND (until IS NOT NULL) AND (verdict_id IS NULL)) OR ((kind = 'decision'::text) AND (verdict_id IS NOT NULL) AND (until IS NULL))))",
         "chain_mediation_hands_kind_check: CHECK ((kind = ANY (ARRAY['hold'::text, 'decision'::text])))",
+      ]);
+    });
+  });
+
+  /**
+   * SPEC-0005 W4 — AN ASSET'S DUTIES POLICY (migration 0064; rulings 6.1, 6.3).
+   *
+   * Asked of the catalogue, never attempted (rule 3). The app holds SELECT and
+   * INSERT and nothing else — the policy page records the next version, and no
+   * version is ever revised (I-16); the chain role holds NOTHING: the gateway
+   * reads no table of the desk's. Forced under RLS with the house's tenant
+   * policy (the census pins it), its asset same-tenant (the edge census pins
+   * it). The CHECKs in full: the one key's two words, and a version from 1.
+   * The version's uniqueness pinned beside them — the referee when two people
+   * record at once (`recordPolicy` reads it by name).
+   */
+  describe("W4 (0064): asset_policies — the app SELECT and INSERT, the chain role nothing, RLS forced", () => {
+    const POLICIES = "asset_policies";
+
+    it("the grant matrix on the policies, both roles", async () => {
+      const { rows } = await owner.query<{ grantee: string; privs: string }>(
+        `select grantee, string_agg(privilege_type, ',' order by privilege_type) as privs
+           from information_schema.role_table_grants
+          where table_schema = 'public' and table_name = $1 and grantee in ('fiamora_app', 'fiamora_chain')
+          group by grantee
+          order by grantee`,
+        [POLICIES],
+      );
+      expect(rows).toEqual([{ grantee: "fiamora_app", privs: "INSERT,SELECT" }]);
+    });
+
+    it("exists, under RLS enabled AND forced — the owner's bypass closed", async () => {
+      const { rows } = await owner.query<{ relname: string; enabled: boolean; forced: boolean }>(
+        `select relname, relrowsecurity as enabled, relforcerowsecurity as forced
+           from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and relname = $1`,
+        [POLICIES],
+      );
+      expect(rows).toEqual([{ relname: POLICIES, enabled: true, forced: true }]);
+    });
+
+    it("pins every CHECK on the policies, in full — the one key's two words, a version from 1 — and the version's key", async () => {
+      const { rows } = await owner.query<{ def: string }>(
+        `select con.conname || ': ' || pg_get_constraintdef(con.oid) as def
+           from pg_constraint con join pg_class c on c.oid = con.conrelid
+          where con.contype in ('c', 'u') and c.relnamespace = 'public'::regnamespace and c.relname = $1
+          order by 1`,
+        [POLICIES],
+      );
+      expect(rows.map((r) => r.def)).toEqual([
+        "asset_policies_duties_check: CHECK ((duties = ANY (ARRAY['permit'::text, 'forbid'::text])))",
+        "asset_policies_version_key: UNIQUE (tenant_id, asset_id, version)",
+        "asset_policies_version_positive: CHECK ((version >= 1))",
       ]);
     });
   });
@@ -992,6 +1049,17 @@ describe("security substrate", () => {
           checkExpr: r.check_expr,
         })),
       ).toEqual([
+      {
+        // SPEC-0005 W4 (0064) — the house's tenant policy, 0026's form, and
+        // nothing role-scoped: a policy is read under its asset's tenant alone.
+        tbl: "asset_policies",
+        polname: "asset_policies_tenant_isolation",
+        cmd: "*",
+        permissive: true,
+        roles: "PUBLIC",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
       {
         tbl: "assets",
         polname: "assets_participant_read",
@@ -1945,6 +2013,10 @@ describe("security substrate", () => {
           order by 1`,
       );
       expect(rows.map((r) => r.def)).toEqual([
+        // SPEC-0005 W4 (0064): a duties policy names an asset of its own
+        // tenant, `seats_tenant_asset_fk`'s shape — a policy on somebody else's
+        // asset refused by the key, not by an `if`.
+        "asset_policies: FOREIGN KEY (tenant_id, asset_id) REFERENCES assets(tenant_id, id)",
         "assets: FOREIGN KEY (tenant_id, legal_entity_id) REFERENCES legal_entities(tenant_id, id)",
         // SPEC-0005 W2 (0059): the auditor's rows name this tenant's asset and
         // their seat WITH ITS PERSON, as W1's do; an exception's settlement is

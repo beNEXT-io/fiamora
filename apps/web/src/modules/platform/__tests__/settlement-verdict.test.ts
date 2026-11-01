@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { PoolClient } from "pg";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicy } from "@/db/__tests__/helpers";
 import { RULESET_JUDGED_ACTIONS, isGrantAction, isUnjudgedAction } from "@/modules/compliance";
 import { listJudgedExternal } from "@/modules/platform";
 import { SRC, code } from "@/test/source-scan";
@@ -302,6 +302,8 @@ describe("judgeSettlement — the second run of the verdict (P55)", () => {
        values ($1,$2,'Judge Ordinaries','equity_share',1000) returning id`,
       [T, e.id],
     );
+    // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicy(owner, { tenantId: T, assetId: a.id });
     const [m] = await q(
       `insert into marketplaces (tenant_id,name,slug) values ($1,'V',$2) returning id`,
       [T, `judge-venue-${tag}`],
@@ -375,6 +377,7 @@ describe("judgeSettlement — the second run of the verdict (P55)", () => {
       "participations",
       "invitations",
       "marketplaces",
+      "asset_policies",
       "assets",
       "legal_entities",
       "tenants",
@@ -519,7 +522,7 @@ describe("listJudgedExternal — the grounds through compliance's door (9a)", ()
   const T = "9a9a9a9a-9a9a-49a9-8a9a-9a9a9a9a9a9a";
 
   async function teardown(owner: ReturnType<typeof ownerPool>) {
-    for (const t of ["chain_settlement_legs", "chain_jobs", "chain_settlements", "chain_assets", "verdicts", "assets", "legal_entities"]) {
+    for (const t of ["chain_settlement_legs", "chain_jobs", "chain_settlements", "chain_assets", "verdicts", "asset_policies", "assets", "legal_entities"]) {
       await owner.query(`delete from ${t} where tenant_id = $1`, [T]);
     }
     await owner.query(`delete from tenants where id = $1`, [T]);
@@ -541,6 +544,8 @@ describe("listJudgedExternal — the grounds through compliance's door (9a)", ()
          values ($1,$2,'Probe Ordinaries','equity_share',1000) returning id`,
         [T, e.id],
       );
+      // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+      await plantDefaultPolicy(owner, { tenantId: T, assetId: a.id });
       const [ca] = await q(
         `insert into chain_assets (tenant_id,asset_id,code,supply,burst_state,on_chain_asset_id)
          values ($1,$2,'ZZPROBE9A0',1000,'complete',9138) returning id`,

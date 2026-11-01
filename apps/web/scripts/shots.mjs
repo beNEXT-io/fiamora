@@ -244,6 +244,7 @@ import { webkit } from "@playwright/test";
 import pg from "pg";
 import { holdCursor, holdStatus } from "./_gateway-live.mjs";
 
+import { FIXTURE_DEFAULT_REASON, plantDefaultPolicy } from "./_default-policy.mjs";
 import { databaseName } from "./_gate-target.mjs";
 import { deskFixture } from "./fixture-desk.mjs";
 import { assert, createHarness } from "./_harness.mjs";
@@ -631,6 +632,8 @@ async function plantQuiet() {
       `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply) values ($1, $2, $3, $4, $5, $6)`,
       [QUIET.id, rows[0].tenant_id, rows[0].entity_id, QUIET.name, QUIET.instrument, QUIET.supply],
     );
+    // W4 (addendum 1, A): its v1, as every planted asset carries — `permit`, the platform's.
+    await plantDefaultPolicy(client, { tenantId: rows[0].tenant_id, assetId: QUIET.id, reason: FIXTURE_DEFAULT_REASON });
   });
   log(`planted ${QUIET.name} beneath ${WALKTHROUGH}, for its one picture`);
 }
@@ -638,6 +641,8 @@ async function plantQuiet() {
 /** Deletes the planted asset by its id, then asks for it by its id OR its name — broader than the delete. Returns the rows the delete took. */
 async function unplantQuiet() {
   return withDatabase(async (client) => {
+    // ITS POLICY FIRST (W4, 0064): a policy names its asset.
+    await client.query(`delete from asset_policies where asset_id = $1`, [QUIET.id]);
     const { rowCount } = await client.query(`delete from assets where id = $1`, [QUIET.id]);
     const { rows } = await client.query(`select id from assets where id = $1 or lower(name) = lower($2)`, [QUIET.id, QUIET.name]);
     assert(rows.length === 0, `${QUIET.name} outlived its picture: ${rows.length} asset(s) by its id or its name`);

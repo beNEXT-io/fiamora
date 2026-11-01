@@ -43,7 +43,7 @@ import type { Pool } from "pg";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicy } from "@/db/__tests__/helpers";
 import { cellText, hrefsOf, tableOf } from "@/test/markup";
 import { EVIDENCE_WORDS, ISSUER_WORDS, ON_CHAIN_WORDS } from "../_components/words";
 
@@ -231,6 +231,7 @@ async function sweep(): Promise<void> {
     "chain_issuer_accounts",
     "chain_assets",
     "seats",
+    "asset_policies",
     "assets",
     "legal_entities",
     "memberships",
@@ -292,6 +293,8 @@ describe("desk chore 7 — the evidence page: the gate, the head, the burst, the
         `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply) values ($1, $2, $3, $4, 'equity_share', $5)`,
         [assetId, tenantId, entityId, name, supply],
       );
+      // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+      await plantDefaultPolicy(owner, { tenantId, assetId });
     }
     await owner.query(
       `insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'mediator', $4), ($1, $5, $6, 'auditor', $4)`,

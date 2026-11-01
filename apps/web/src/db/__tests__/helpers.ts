@@ -1,4 +1,14 @@
 import { Pool } from "pg";
+import { plantDefaultPolicies, plantDefaultPolicy } from "../../../scripts/_default-policy.mjs";
+
+/**
+ * EVERY PLANTED ASSET CARRIES ITS V1 (SPEC-0005 W4, addendum 1, A): the one
+ * helper, here for the suite — its text is `scripts/_default-policy.mjs`, which
+ * the fixture and the shots call too, so there is one text and not one per
+ * planter (rule 9). `policyOf` answers an asset without a row with
+ * `AssetPolicyMissing`; a planter that skipped this would plant a fault.
+ */
+export { plantDefaultPolicies, plantDefaultPolicy };
 
 /**
  * Test connections. Two roles, mirroring ADR-0010:
@@ -88,6 +98,8 @@ export async function seedIssuance(owner: Pool): Promise<void> {
             ($4,$5,$6,'B Ordinaries','equity_share',2000000)`,
     [ASSET_A, TENANT_A, ENTITY_A, ASSET_B, TENANT_B, ENTITY_B],
   );
+  // W4: each asset's v1, as 0064 would have written it (addendum 1, A).
+  await plantDefaultPolicies(owner, [TENANT_A, TENANT_B]);
 }
 
 /**
@@ -135,12 +147,14 @@ async function deleteChain(owner: Pool): Promise<void> {
   }
 }
 
-/** FK order: chain_* → offerings → orders → assets → legal_entities. */
+/** FK order: chain_* → offerings → orders → asset_policies → assets → legal_entities. */
 async function deleteIssuance(owner: Pool): Promise<void> {
   const tenants = [[TENANT_A, TENANT_B]];
   await deleteChain(owner);
   await owner.query(`delete from orders where tenant_id = any($1::uuid[])`, tenants);
   await owner.query(`delete from offerings where tenant_id = any($1::uuid[])`, tenants);
+  // W4 (0064): a policy names its asset, so it goes first — the owner's DELETE; the app holds none.
+  await owner.query(`delete from asset_policies where tenant_id = any($1::uuid[])`, tenants);
   await owner.query(`delete from assets where tenant_id = any($1::uuid[])`, tenants);
   await owner.query(`delete from legal_entities where tenant_id = any($1::uuid[])`, tenants);
 }

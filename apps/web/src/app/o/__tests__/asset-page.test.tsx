@@ -91,10 +91,11 @@
 import type { Pool } from "pg";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicies } from "@/db/__tests__/helpers";
 import { assertCurrency, formatMoney } from "@/modules/ledger";
 import type { ChainPanelView, ServiceObservation } from "@/modules/chain";
 import { cellText, tableOf } from "@/test/markup";
+import { type W4Asset, type W4Person, leftOfW4World, plantW4World, recordAsOwner, resetPolicies, sweepW4World, w4World } from "@/test/w4-world";
 import { OnChainCard } from "../_components/on-chain-card";
 import { BANNERS } from "../_components/shared";
 import { ASSET_WORDS, ISSUER_WORDS, ON_CHAIN_WORDS, SEAT_WORDS, TABLE_WORDS, TERMS_WORDS, onChainCardView } from "../_components/words";
@@ -322,7 +323,7 @@ let owner: Pool;
 
 async function sweep(): Promise<void> {
   // EVENTS FIRST (desk chore 4): a regressed act — a publish that should have been refused — writes one, and must leave nothing behind (rule 10).
-  for (const table of ["events", "chain_assets", "seats", "offerings", "rulesets", "marketplaces", "assets", "legal_entities", "memberships"]) {
+  for (const table of ["events", "chain_assets", "seats", "offerings", "rulesets", "marketplaces", "asset_policies", "assets", "legal_entities", "memberships"]) {
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [TENANTS]);
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [TENANTS]);
@@ -443,6 +444,8 @@ describe("/o/[slug]/assets/[assetId] — the head, the strip, the six tabs by st
         ASSET.d, ASSET_NAME.d, at(3),
       ],
     );
+    // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicies(owner, [TENANT.halford, TENANT.abc]);
     // B is on the chain; C's burst is in flight (a row, no id — R-6: nothing a gateway could read); A has none.
     await owner.query(
       `insert into chain_assets (id, tenant_id, asset_id, on_chain_asset_id, code, decimals, supply, burst_state)
@@ -1133,5 +1136,102 @@ describe("desk chore 7 — the On chain card speaks only when something needs a 
       `${ON_CHAIN_WORDS.title} as of block 26,419,601 · 2 jobs failing in the operator's queue · no pulse for 3 min — is chain-gateway serve running? · the replica root does not match the chain's — the service refuses to prove · the account root is 2 h past its window`,
     );
     expect(parts(html).row(ON_CHAIN_WORDS.keys.supply)).toContain(AMBER);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * SPEC-0005 W4 — THE SEATS CARD'S ASIDE AND ITS WARNING; THE ISSUER SEAT'S
+ * THREE ACTS DRAWN (the order's stops 4, 5, 7; addendum 1, G and K). The
+ * duties world under this file's prefix, `d07e4a03` (rule 27): Martin issuer
+ * and mediator on A, Nadia B's issuer and nothing else. Asked of the markup.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("W4 — the Overview's Seats card says the policy's word and the overlap; the issuer seat's Tokenize, Publish and New offering are drawn for it", () => {
+  const W = w4World("d07e4a03");
+  let w4owner: Pool;
+  const slug = W.tenants.halford.slug;
+  const url = (asset: W4Asset) => `/o/${slug}/assets/${W.assets[asset].id}`;
+
+  async function openW(person: W4Person, asset: W4Asset, query: Record<string, string> = {}): Promise<string> {
+    who.userId = W.people[person].id;
+    who.email = W.people[person].email;
+    return renderToStaticMarkup(await AssetPage({ params: Promise.resolve({ slug, assetId: W.assets[asset].id }), searchParams: Promise.resolve(query) }));
+  }
+
+  /** The Seats card's head — its aside, word by word — and the lines beneath its rows, each with its markup. */
+  function seatsCardW(html: string): { aside: string; beneath: string[]; amber: string[] } {
+    const start = html.indexOf('<section aria-label="Seats"');
+    expect(start, "the Seats card").toBeGreaterThan(-1);
+    const card = html.slice(start, html.indexOf("</section>", start));
+    const head = card.slice(card.indexOf("</h2>") + "</h2>".length, card.indexOf("<table"));
+    const after = card.slice(card.indexOf("</table>") + "</table>".length);
+    return {
+      aside: words(head).join(" "),
+      beneath: words(after),
+      amber: [...after.matchAll(/<[a-z]+ class="[^"]*text-amber-800[^"]*"[^>]*>([^<]*)</g)].map((m) => (m[1] ?? "").replaceAll("&#x27;", "'")),
+    };
+  }
+
+  const PERMIT_YOU = "you hold the issuer and mediator seats on this asset — this operator permits it; a real operator would not";
+  const PERMIT_MARTIN = "Martin H. holds the issuer and mediator seats on this asset — this operator permits it; a real operator would not";
+  const FORBID_MARTIN = "Martin H. holds the issuer and mediator seats on this asset — the policy forbids it since v2; revoke one";
+
+  beforeAll(async () => {
+    w4owner = ownerPool();
+    await plantW4World(w4owner, W);
+  });
+
+  afterAll(async () => {
+    try {
+      await sweepW4World(w4owner, W);
+      expect(await leftOfW4World(w4owner, W)).toEqual({ tenants: 0, users: 0, policies: 0 });
+    } finally {
+      await w4owner.end();
+    }
+  });
+
+  it("the aside reads the policy's word, then the link — *Manage seats* for the owner, *All seats* for Tom and Priya (stop 4; addendum 1, G)", async () => {
+    expect(seatsCardW(await openW("martin", "a")).aside).toBe("duties: permit with warning · Manage seats");
+    for (const person of ["tom", "priya"] as const) {
+      expect(seatsCardW(await openW(person, "a")).aside, person).toBe("duties: permit with warning · All seats");
+    }
+  });
+
+  it("beneath the rows on A, the overlap in amber — *you hold …* to Martin, *Martin H. holds …* to Tom and Priya; nothing on B (stop 5)", async () => {
+    const martin = seatsCardW(await openW("martin", "a"));
+    expect(martin.amber).toEqual([PERMIT_YOU]);
+    for (const person of ["tom", "priya"] as const) {
+      expect(seatsCardW(await openW(person, "a")).amber, person).toEqual([PERMIT_MARTIN]);
+    }
+    const onB = await openW("martin", "b");
+    expect(seatsCardW(onB).amber).toEqual([]);
+    expect(words(onB).some((line) => line.includes("the issuer and mediator seats")), "no overlap on B, no sentence").toBe(false);
+    expect(seatsCardW(onB).aside).toBe("duties: permit with warning · Manage seats");
+  });
+
+  it("under forbid with the overlap in place, the card says so — the version it has held since, and *revoke one* — and the aside the word", async () => {
+    await recordAsOwner(w4owner, W, "a", "forbid", "two firms now share this asset");
+    try {
+      const tom = seatsCardW(await openW("tom", "a"));
+      expect(tom.amber).toEqual([FORBID_MARTIN]);
+      expect(tom.aside).toBe("duties: forbid · All seats");
+    } finally {
+      await resetPolicies(w4owner, W);
+    }
+  });
+
+  it("Nadia, B's issuer seat and nothing else: Tokenize on the Overview, *Publish* on B's draft and *New offering* on the Offerings tab — and A is no page of hers (stop 7)", async () => {
+    const overviewB = await openW("nadia", "b");
+    expect(onChainCard(overviewB).asideLinks).toEqual([[`${url("b")}/tokenize`, ON_CHAIN_WORDS.tokenize]]);
+    const offeringsB = await openW("nadia", "b", { tab: "offerings" });
+    const links = anchors(body(offeringsB));
+    expect(links).toContainEqual([`${url("b")}/offerings/${W.drafts.b.id}/publish`, TABLE_WORDS.publish]);
+    expect(links).toContainEqual([`${url("b")}/offerings/new`, ISSUER_WORDS.newOffering]);
+    await expect(openW("nadia", "a")).rejects.toThrow("NEXT_NOT_FOUND");
+  });
+
+  it("Priya, B's mediator and auditor: no Tokenize, no *Publish*, no *New offering* — the issuer seat's acts are the issuer's", async () => {
+    expect(onChainCard(await openW("priya", "b")).asideLinks).toEqual([]);
+    const links = anchors(await openW("priya", "b", { tab: "offerings" }));
+    expect(links.some(([href]) => href.endsWith("/publish") || href.endsWith("/offerings/new"))).toBe(false);
   });
 });

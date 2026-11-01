@@ -50,9 +50,10 @@ import type { Pool } from "pg";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicies } from "@/db/__tests__/helpers";
 import { SEAT_ACCEPTED_NOTE } from "@/modules/platform";
 import { cellText, hrefsOf, tableOf } from "@/test/markup";
+import { type W4Asset, type W4Person, leftOfW4World, plantW4World, recordAsOwner, resetPolicies, sweepW4World, w4World } from "@/test/w4-world";
 import { ISSUER_WORDS, SEAT_COLUMNS, SEAT_WORDS, clock } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "", jar: new Map<string, string>() }));
@@ -265,7 +266,7 @@ async function invitationsFor(email: string) {
 
 async function sweep(): Promise<void> {
   const tenants = Object.values(TENANT);
-  for (const table of ["events", "seat_invitations", "seats", "assets", "legal_entities", "memberships"]) {
+  for (const table of ["events", "seat_invitations", "seats", "asset_policies", "assets", "legal_entities", "memberships"]) {
     const { rows } = await owner.query<{ present: boolean }>(`select to_regclass($1) is not null as present`, [`public.${table}`]);
     if (!rows[0]?.present) continue;
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenants]);
@@ -298,6 +299,8 @@ describe("desk chore 6 — the seats page and its two act pages: read, and the t
               ($11, $2, $3, $12, 'equity_share', 300)`,
       [ASSET.a, TENANT.halford, ENTITY.halford, ASSET_NAME.a, ASSET.b, ASSET_NAME.b, ASSET.c, TENANT.abc, ENTITY.abc, ASSET_NAME.c, ASSET.d, ASSET_NAME.d],
     );
+    // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicies(owner, Object.values(TENANT));
     // THE SEATS. B's live three are granted oldest first; Nina's came from an invitation; Sam's was revoked with a reason.
     for (const [seatId, tenantId, assetId, userId, role, by, hours, note] of [
       [SEAT.irisA, TENANT.halford, ASSET.a, PERSON.iris, "issuer", PERSON.martin, 0.75, null],
@@ -678,5 +681,152 @@ describe("desk chore 6 — the seats page and its two act pages: read, and the t
       `${seatsUrl(SLUG.halford, ASSET.a)}?msg=seat_not_pending`,
     );
     await expect(openWithdraw("rae", SLUG.halford, ASSET.a, INVITATION.toWithdraw)).rejects.toThrow("NEXT_NOT_FOUND");
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * SPEC-0005 W4 — THE DUTIES CARD, THE WARNING BENEATH THE LIVE SEATS, THE
+ * BANNER AFTER THE ACT, AND THE INVITATION REFUSED UNDER FORBID (the order's
+ * stops 3, 5, 6; addendum 1, F, I). The duties world under this file's prefix,
+ * `d07e4a02` (rule 27). Asked of the markup a person sees.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("W4 — the seats page: the Duties card for the owner or an admin, the overlap said beneath the live seats, the policy's banner and its sentence", () => {
+  const W = w4World("d07e4a02");
+  let w4owner: Pool;
+  const slug = W.tenants.halford.slug;
+  const seatsAt = (asset: W4Asset) => `/o/${slug}/assets/${W.assets[asset].id}/seats`;
+
+  async function openW(person: W4Person, asset: W4Asset, query: Query = {}): Promise<string> {
+    who.userId = W.people[person].id;
+    who.email = W.people[person].email;
+    return render(SeatsPage({ params: Promise.resolve({ slug, assetId: W.assets[asset].id }), searchParams: Promise.resolve(query) }));
+  }
+
+  async function postW(person: W4Person, carried: Record<string, string>, typed: Record<string, string>): Promise<string> {
+    who.userId = W.people[person].id;
+    who.email = W.people[person].email;
+    const body = new FormData();
+    for (const [name, value] of Object.entries({ ...carried, ...typed })) body.set(name, value);
+    try {
+      await actOnSeats(body);
+    } catch (cause) {
+      const match = /^NEXT_REDIRECT (.+)$/.exec(cause instanceof Error ? cause.message : String(cause));
+      if (match) return match[1] as string;
+      throw cause;
+    }
+    throw new Error("the action returned instead of redirecting");
+  }
+
+  /** The amber lines of a markup, as a reader reads them. */
+  const amberIn = (markup: string): string[] =>
+    [...markup.matchAll(/<[a-z]+ class="[^"]*text-amber-800[^"]*"[^>]*>([^<]*)</g)].map((m) => (m[1] ?? "").replaceAll("&#x27;", "'"));
+
+  /** A card's head — its aside after the title — word by word, and its anchors. */
+  function headOf(markup: string): { words: string; links: [string, string][] } {
+    const head = markup.slice(markup.indexOf("</h2>") + "</h2>".length, markup.indexOf("</div>", markup.indexOf("</h2>")));
+    return { words: words(head).join(" "), links: anchors(head) };
+  }
+
+  const PERMIT_YOU = "you hold the issuer and mediator seats on this asset — this operator permits it; a real operator would not";
+  const PERMIT_MARTIN = "Martin H. holds the issuer and mediator seats on this asset — this operator permits it; a real operator would not";
+  const FORBID_YOU = "you hold the issuer and mediator seats on this asset — the policy forbids it since v2; revoke one";
+
+  beforeAll(async () => {
+    w4owner = ownerPool();
+    await plantW4World(w4owner, W);
+  });
+
+  afterAll(async () => {
+    await sweepW4World(w4owner, W);
+    expect(await leftOfW4World(w4owner, W)).toEqual({ tenants: 0, users: 0, policies: 0 });
+    await w4owner.end();
+  });
+
+  it("(stop 3) the owner reads a fifth card, *Duties*, between Live seats and the invite form — its head the policy and *Change the policy*, its body the history; an admin the same", async () => {
+    for (const person of ["martin", "rae"] as const) {
+      const html = await openW(person, "a");
+      const duties = card(html, "Duties");
+      expect(duties, `${person}: the Duties card`).not.toBeNull();
+      expect(html.indexOf('<section aria-label="Live seats"'), "Live seats first").toBeLessThan(html.indexOf('<section aria-label="Duties"'));
+      expect(html.indexOf('<section aria-label="Duties"'), "then Duties, then the invite form").toBeLessThan(html.indexOf('<section aria-label="Invite to a seat"'));
+      const head = headOf(duties as string);
+      expect(head.words).toBe("permit with warning · v1 · the default · Change the policy");
+      expect(head.links).toEqual([[`${seatsAt("a")}/policy`, "Change the policy"]]);
+      const history = tableIn(html, "Duties");
+      expect(history.heads).toEqual(["Version", "Duties", "By", "Reason", "Recorded"]);
+      expect(history.rows.map((row) => row.cells.slice(0, 4))).toEqual([["v1", "permit with warning", "the platform", '"the default, written by a test"']]);
+      expect(history.rows[0]?.cells[4]).toMatch(new RegExp(`^${CLOCK}$`));
+    }
+  });
+
+  it("(stop 3) the history newest first, each version with its recorder and its reason in quotes; the head the current version and its recorder", async () => {
+    await recordAsOwner(w4owner, W, "a", "forbid", "two firms now share this asset");
+    try {
+      const html = await openW("martin", "a");
+      expect(headOf(card(html, "Duties") as string).words).toBe("forbid · v2 · Martin H. · Change the policy");
+      expect(tableIn(html, "Duties").rows.map((row) => row.cells.slice(0, 4))).toEqual([
+        ["v2", "forbid", "Martin H.", '"two firms now share this asset"'],
+        ["v1", "permit with warning", "the platform", '"the default, written by a test"'],
+      ]);
+    } finally {
+      await resetPolicies(w4owner, W);
+    }
+  });
+
+  it("(stop 3) a seat holder reaches the seats page and reads no Duties card and no way to the policy — Priya, Tom, Nadia", async () => {
+    for (const [person, asset] of [["priya", "a"], ["tom", "a"], ["nadia", "b"]] as const) {
+      const html = await openW(person, asset);
+      expect(card(html, "Duties"), person).toBeNull();
+      expect(anchors(html).some(([href]) => href.endsWith("/seats/policy")), `${person}: no link to the policy page`).toBe(false);
+    }
+  });
+
+  it("(stop 5) beneath the live seats on A, the overlap in amber — *you hold …* to Martin, *Martin H. holds …* to Priya and Tom; on B, nothing", async () => {
+    expect(amberIn(card(await openW("martin", "a"), "Live seats") as string)).toEqual([PERMIT_YOU]);
+    for (const person of ["priya", "tom"] as const) {
+      expect(amberIn(card(await openW(person, "a"), "Live seats") as string), person).toEqual([PERMIT_MARTIN]);
+    }
+    const onB = await openW("martin", "b");
+    expect(amberIn(onB)).toEqual([]);
+    expect(words(onB).some((line) => line.includes("the issuer and mediator seats")), "no overlap on B, no sentence").toBe(false);
+  });
+
+  it("(stop 5) under forbid with the overlap in place: *the policy forbids it since v2; revoke one* — reported, and no seat revoked", async () => {
+    await recordAsOwner(w4owner, W, "a", "forbid", "two firms now share this asset");
+    try {
+      const html = await openW("martin", "a");
+      expect(amberIn(card(html, "Live seats") as string)).toEqual([FORBID_YOU]);
+      const { rows } = await w4owner.query(`select count(*)::int as n from seats where asset_id = $1 and revoked_at is null`, [W.assets.a.id]);
+      expect(rows, "the flip writes nothing to seats").toEqual([{ n: 4 }]);
+    } finally {
+      await resetPolicies(w4owner, W);
+    }
+  });
+
+  it("(stop 3; addendum 1, I) the banner after the act reads the version from the history — *Policy recorded — v2, forbid.* — and a version that is not there prints nothing", async () => {
+    await recordAsOwner(w4owner, W, "a", "forbid", "two firms now share this asset");
+    try {
+      expect(words(await openW("martin", "a", { msg: "policy_recorded", version: "2" }))).toContain("Policy recorded — v2, forbid.");
+      for (const version of ["9", "0", "two", ""]) {
+        expect(words(await openW("martin", "a", { msg: "policy_recorded", version })).some((line) => line.startsWith("Policy recorded")), `version ${JSON.stringify(version)}`).toBe(false);
+      }
+    } finally {
+      await resetPolicies(w4owner, W);
+    }
+  });
+
+  it("(stop 6) under forbid, inviting A's mediator to A's issuer seat is refused beneath the form with the policy's sentence — and nothing is written", async () => {
+    await recordAsOwner(w4owner, W, "a", "forbid", "two firms now share this asset");
+    try {
+      const page = await openW("martin", "a");
+      const carried = formWith(page, { act: "invite" });
+      expect(await postW("martin", carried, { email: W.people.priya.email, role: "issuer" })).toBe(`${seatsAt("a")}?msg=seat_duties`);
+      const answered = card(await openW("martin", "a", { msg: "seat_duties" }), "Invite to a seat") as string;
+      expect(words(answered)).toContain("The policy forbids one person holding the issuer and mediator seats on this asset.");
+      const { rows } = await w4owner.query(`select count(*)::int as n from seat_invitations where email = $1`, [W.people.priya.email]);
+      expect(rows).toEqual([{ n: 0 }]);
+    } finally {
+      await resetPolicies(w4owner, W);
+    }
   });
 });

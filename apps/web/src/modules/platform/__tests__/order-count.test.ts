@@ -20,7 +20,7 @@
  */
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicy } from "@/db/__tests__/helpers";
 import { countOrdersForAsset } from "../index";
 
 const id = (n: string) => `dc5c0de5-0000-4000-8000-0000000000${n}`;
@@ -47,7 +47,7 @@ describe("countOrdersForAsset", () => {
 
   async function sweep() {
     const tenants = [TENANT.ours, TENANT.stranger];
-    for (const table of ["orders", "verdicts", "participations", "invitations", "offerings", "assets", "legal_entities", "marketplaces"]) {
+    for (const table of ["orders", "verdicts", "participations", "invitations", "offerings", "asset_policies", "assets", "legal_entities", "marketplaces"]) {
       await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenants]);
     }
     await owner.query(`delete from tenants where id = any($1::uuid[])`, [tenants]);
@@ -94,6 +94,8 @@ describe("countOrdersForAsset", () => {
          values ($1, $2, $3, $4, 'equity_share', 1000, 'GBP')`,
         [asset, TENANT[side], ENTITY[side], `DC5 Count asset ${asset.slice(-2)}`],
       );
+      // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+      await plantDefaultPolicy(owner, { tenantId: TENANT[side], assetId: asset });
     }
     const offerings: [string, string, "ours" | "stranger"][] = [
       [OFFERING.first, ASSET.counted, "ours"],

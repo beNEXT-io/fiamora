@@ -1,17 +1,43 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0063 (64 files), branch chain/the-interpreters-refusals at commit 0 (SPEC-0005 chain chore 4), snapshot 0063_snapshot.json sha256 62554bed6fd6fe52c93d855ad32151c8a18666a20548514137d634e7b9808d20
-// Snapshot id b804a392-5d0a-4b56-9f77-1288e75cba30 (prev d2c17e19-2e79-456c-878f-ab4a2ef787c2); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0064 (65 files), branch spec-0005/w4 at commit 0 (SPEC-0005 W4), snapshot 0064_snapshot.json sha256 9d82c0e388d99313f115891f6605d07b7883fce686a92082d31066901e60624b
+// Snapshot id f9f60a35-90c0-4b29-a413-165ab838508e (prev b804a392-5d0a-4b56-9f77-1288e75cba30); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0063 (64 files), branch chain/the-interpreters-refusals at commit 0 (SPEC-0005 chain chore 4), snapshot 0063_snapshot.json sha256 62554bed6fd6fe52c93d855ad32151c8a18666a20548514137d634e7b9808d20.
-  37 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
+  Fiamora schema as built — migrations 0000–0064 (65 files), branch spec-0005/w4 at commit 0 (SPEC-0005 W4), snapshot 0064_snapshot.json sha256 9d82c0e388d99313f115891f6605d07b7883fce686a92082d31066901e60624b.
+  38 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
   Append-only by grant (SELECT, INSERT only): events, verdicts, ledger_entries, chain_evidence, chain_holdings_events, chain_events.
+  '''
+}
+
+Table asset_policies {
+  id uuid [pk, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  asset_id uuid [not null]
+  version integer [not null]
+  duties text [not null]
+  author_user_id uuid
+  reason text [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  Indexes {
+    (tenant_id, asset_id, version) [unique, name: 'asset_policies_version_key']
+    tenant_id [name: 'asset_policies_tenant_idx']
+  }
+
+  Note: '''
+  Created: migration 0064.
+  CHECK constraints:
+    - asset_policies_duties_check: "asset_policies"."duties" in ('permit', 'forbid')
+    - asset_policies_version_positive: "asset_policies"."version" >= 1
+  RLS: E+F (0064).
+  Policies: asset_policies_tenant_isolation.
+  Grants — fiamora_app: S I (0064) — append-only by grant: every version kept, none edited (I-16); the current policy the highest version; v1 for every asset written by 0064; fiamora_chain: — (the gateway reads no table of the desk's).
   '''
 }
 
@@ -1063,6 +1089,9 @@ Table chain_watcher_cursor {
 }
 
 // ---- foreign keys (composite where the target is (tenant_id, id): same-tenant by key, ADR-0015) ----
+Ref asset_policies_tenant_id_tenants_id_fk: asset_policies.tenant_id > tenants.id
+Ref asset_policies_author_user_id_users_id_fk: asset_policies.author_user_id > users.id
+Ref asset_policies_tenant_asset_fk: asset_policies.(tenant_id, asset_id) > assets.(tenant_id, id)
 Ref assets_tenant_id_tenants_id_fk: assets.tenant_id > tenants.id
 Ref assets_tenant_legal_entity_fk: assets.(tenant_id, legal_entity_id) > legal_entities.(tenant_id, id)
 Ref attestations_tenant_id_tenants_id_fk: attestations.tenant_id > tenants.id

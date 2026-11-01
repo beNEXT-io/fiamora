@@ -58,6 +58,7 @@ describe("offerings", () => {
     const tenants = [[TENANT_ONE, TENANT_TWO]];
     await owner.query(`delete from events where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from offerings where tenant_id = any($1::uuid[])`, tenants);
+    await owner.query(`delete from asset_policies where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from assets where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from legal_entities where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from rulesets where tenant_id = any($1::uuid[])`, tenants);

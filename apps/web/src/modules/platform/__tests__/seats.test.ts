@@ -48,16 +48,33 @@ import { sql } from "drizzle-orm";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { withTenant, withUser } from "@/db";
-import { appPool, ownerPool } from "@/db/__tests__/helpers";
+import { appPool, ownerPool, plantDefaultPolicies } from "@/db/__tests__/helpers";
 import { REPO_ROOT, code, trackedSourceFiles } from "@/test/source-scan";
 import {
+  type AssetSeat,
   type Desk,
+  AssetPolicyMissing,
   DeskRefusal,
+  InvalidRequestError,
+  PolicyActRefusal,
+  SeatActRefusal,
+  SeatRedeemRefusal,
+  createAsset,
+  createOffering,
   deskSentence,
+  dutiesWarning,
+  inviteToSeat,
+  listAssetSeats,
   listDeskLines,
+  policyHistory,
+  policyOf,
+  publishOffering,
   readSeatStrip,
+  recordPolicy,
+  redeemSeatInvitation,
   resolveDesk,
 } from "../index";
+import { type W4Asset, type W4Person, leftOfW4World, plantW4World, recordAsOwner, resetPolicies, sweepW4World, w4World } from "@/test/w4-world";
 
 const id = (group: string, n: string) => `5ea75ea7-${group}-4000-8000-0000000000${n}`;
 
@@ -201,6 +218,7 @@ async function sweep(): Promise<void> {
     "participations",
     "invitations",
     "marketplaces",
+    "asset_policies",
     "assets",
     "legal_entities",
     "memberships",
@@ -291,6 +309,8 @@ beforeAll(async () => {
       at(2),
     ],
   );
+  // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+  await plantDefaultPolicies(owner, [TENANT.halford, TENANT.abc]);
 
   // Tom's standing on ABC's marketplace — test 6's decoy: the same person, a
   // row of his own inside ABC's tenant, and not a seat.
@@ -816,5 +836,355 @@ describe("the sweep", () => {
                    or user_id::text like '5ea75ea7-%' or granted_by::text like '5ea75ea7-%')::int as seats`,
     );
     expect(rows).toEqual([{ tenants: 0, marketplaces: 0, users: 0, seats: 0 }]);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * SPEC-0005 W4 — THE ASSET'S DUTIES POLICY, ITS WARNING, THE REFUSAL UNDER
+ * FORBID AND THE ISSUER SEAT'S OWN WRITES (the order's stops 1, 2, 5, 6, 7;
+ * addendum 1). The duties world (`@/test/w4-world`) under this file's prefix,
+ * `d07e4a01` (rule 27): the fixture's seats — Martin issuer and mediator on A,
+ * Nadia issuer on B and nothing else.
+ * ══════════════════════════════════════════════════════════════════════════ */
+
+const W4 = w4World("d07e4a01");
+const W4_TENANT = W4.tenants.halford.id;
+const assetOf = (asset: W4Asset) => W4.assets[asset].id;
+const tenantOf = (asset: W4Asset) => W4.tenants[W4.assets[asset].tenant].id;
+let w4owner: Pool;
+
+/** The desk of a W4 person at Halford — the resolver's, never built by hand. */
+const deskOf = (person: W4Person, slug = W4.tenants.halford.slug): Promise<Desk> => resolveDesk(W4.people[person].id, slug);
+
+/** The events a policy act wrote on an asset's stream. */
+async function policyEvents(asset: W4Asset): Promise<{ type: string; payload: Record<string, unknown> }[]> {
+  const { rows } = await w4owner.query(
+    `select type, payload from events where tenant_id = $1 and stream = $2 and type = 'AssetPolicyRecorded' order by created_at, id`,
+    [tenantOf(asset), `asset:${assetOf(asset)}`],
+  );
+  return rows;
+}
+
+/** How many versions an asset holds. */
+async function versionsOf(asset: W4Asset): Promise<number[]> {
+  const { rows } = await w4owner.query<{ version: number }>(
+    `select version from asset_policies where tenant_id = $1 and asset_id = $2 order by version`,
+    [tenantOf(asset), assetOf(asset)],
+  );
+  return rows.map((row) => row.version);
+}
+
+describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolicy (stops 1 and 2)", () => {
+  beforeAll(async () => {
+    w4owner = ownerPool();
+    await plantW4World(w4owner, W4);
+  });
+
+  beforeEach(async () => {
+    await resetPolicies(w4owner, W4);
+    await w4owner.query(`delete from events where tenant_id = any($1::uuid[]) and type = 'AssetPolicyRecorded'`, [Object.values(W4.tenants).map((t) => t.id)]);
+  });
+
+  it("every planted asset answers v1 permit — the platform's, in its planter's words — and its history is that one row", async () => {
+    for (const asset of ["a", "b", "c"] as const) {
+      expect(await policyOf(tenantOf(asset), assetOf(asset)), `${asset}'s policy`).toEqual({
+        version: 1,
+        duties: "permit",
+        since: 1,
+        author: null,
+        reason: "the default, written by a test",
+        recordedAt: expect.any(Date),
+      });
+      expect((await policyHistory(tenantOf(asset), assetOf(asset))).map((p) => p.version), `${asset}'s history`).toEqual([1]);
+    }
+  });
+
+  it("an asset with no row is a broken row — AssetPolicyMissing, never a quiet permit (addendum 1, A)", async () => {
+    const bare = W4.id("0004", "0f");
+    await w4owner.query(
+      `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply) values ($1, $2, $3, $4, 'equity_share', 10)`,
+      [bare, W4_TENANT, W4.entities.walkthrough.id, `W4 ${W4.nn} Bare Shares`],
+    );
+    try {
+      await expect(policyOf(W4_TENANT, bare)).rejects.toBeInstanceOf(AssetPolicyMissing);
+    } finally {
+      await w4owner.query(`delete from assets where id = $1`, [bare]);
+    }
+  });
+
+  it("records the next version with its author and its reason, trimmed; the history newest first; `since` the run's first version; the event on the asset's stream", async () => {
+    const desk = await deskOf("martin");
+    expect(await recordPolicy(desk, assetOf("a"), { duties: "forbid", reason: "  two firms now share this asset  ", actorUserId: W4.people.martin.id })).toEqual({
+      version: 2,
+      duties: "forbid",
+    });
+    expect(await policyOf(W4_TENANT, assetOf("a"))).toMatchObject({ version: 2, duties: "forbid", since: 2, author: "Martin H.", reason: "two firms now share this asset" });
+    // A second forbid is v3 — and it forbids SINCE v2: the run began there.
+    await recordPolicy(desk, assetOf("a"), { duties: "forbid", reason: "the auditor asked again", actorUserId: W4.people.martin.id });
+    expect(await policyOf(W4_TENANT, assetOf("a"))).toMatchObject({ version: 3, duties: "forbid", since: 2 });
+    // An admin records too; permit again starts a run of its own.
+    await recordPolicy(await deskOf("rae"), assetOf("a"), { duties: "permit", reason: "back to the demo's posture", actorUserId: W4.people.rae.id });
+    expect(await policyOf(W4_TENANT, assetOf("a"))).toMatchObject({ version: 4, duties: "permit", since: 4, author: "Rae R." });
+    expect((await policyHistory(W4_TENANT, assetOf("a"))).map((p) => [p.version, p.duties, p.author])).toEqual([
+      [4, "permit", "Rae R."],
+      [3, "forbid", "Martin H."],
+      [2, "forbid", "Martin H."],
+      [1, "permit", null],
+    ]);
+    // ONE EVENT PER ACT, on `asset:<id>`, carrying the version, the word, the author and the reason.
+    expect(await policyEvents("a")).toEqual([
+      { type: "AssetPolicyRecorded", payload: { version: 2, duties: "forbid", authorUserId: W4.people.martin.id, reason: "two firms now share this asset" } },
+      { type: "AssetPolicyRecorded", payload: { version: 3, duties: "forbid", authorUserId: W4.people.martin.id, reason: "the auditor asked again" } },
+      { type: "AssetPolicyRecorded", payload: { version: 4, duties: "permit", authorUserId: W4.people.rae.id, reason: "back to the demo's posture" } },
+    ]);
+    // B is untouched: a policy is one asset's.
+    expect(await versionsOf("b")).toEqual([1]);
+  });
+
+  it("refuses a blank reason — PolicyActRefusal('reason') — and writes nothing", async () => {
+    const desk = await deskOf("martin");
+    for (const reason of ["", "   "]) {
+      await expect(recordPolicy(desk, assetOf("a"), { duties: "forbid", reason, actorUserId: W4.people.martin.id })).rejects.toMatchObject({
+        name: "PolicyActRefusal",
+        reason: "reason",
+      });
+    }
+    expect(await versionsOf("a")).toEqual([1]);
+    expect(await policyEvents("a")).toEqual([]);
+  });
+
+  it("refuses an asset that is not this desk's — another operator's, nobody's, not an id — with the one DeskRefusal, and writes nothing", async () => {
+    const desk = await deskOf("martin");
+    for (const assetId of [assetOf("c"), W4.id("0004", "ee"), "not-an-id"]) {
+      await expect(recordPolicy(desk, assetId, { duties: "forbid", reason: "a reason", actorUserId: W4.people.martin.id }), assetId).rejects.toBeInstanceOf(DeskRefusal);
+    }
+    expect(await versionsOf("c")).toEqual([1]);
+  });
+
+  it("refuses everyone who is not the owner or an admin — a mediator, the issuer seat, an auditor, a plain member — with the one DeskRefusal", async () => {
+    for (const person of ["priya", "nadia", "tom", "lee"] as const) {
+      const desk = await deskOf(person);
+      await expect(recordPolicy(desk, assetOf(person === "nadia" ? "b" : "a"), { duties: "forbid", reason: "a reason", actorUserId: W4.people[person].id }), person).rejects.toBeInstanceOf(
+        DeskRefusal,
+      );
+    }
+    expect(await versionsOf("a")).toEqual([1]);
+    expect(await versionsOf("b")).toEqual([1]);
+  });
+
+  it("two people recording at once: the version's key referees — the second is refused by name, never a silent overwrite", async () => {
+    // RACE MADE DETERMINISTIC: the owner holds v2 uncommitted, so the act reads v1 as the highest and its insert of
+    // v2 WAITS on the key; it is let go only once the database shows it waiting, and then the key refuses it.
+    const held = await w4owner.connect();
+    try {
+      await held.query("begin");
+      await held.query(
+        `insert into asset_policies (tenant_id, asset_id, version, duties, author_user_id, reason) values ($1, $2, 2, 'forbid', $3, 'the first to press')`,
+        [W4_TENANT, assetOf("a"), W4.people.rae.id],
+      );
+      const act = recordPolicy(await deskOf("martin"), assetOf("a"), { duties: "permit", reason: "the second to press", actorUserId: W4.people.martin.id });
+      const outcome = act.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      for (let tries = 0; ; tries++) {
+        const { rows } = await w4owner.query<{ n: number }>(
+          `select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query ilike '%asset_policies%' and pid <> pg_backend_pid()`,
+        );
+        if ((rows[0]?.n ?? 0) > 0) break;
+        // BOUNDED INSIDE THE TEST'S OWN TIMEOUT: a regression that never waits fails here, and `finally` rolls back.
+        if (tries > 40) throw new Error("the act never waited on the version's key");
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      await held.query("commit");
+      const settled = await outcome;
+      expect("error" in settled ? settled.error : settled.value).toMatchObject({ name: "PolicyActRefusal", reason: "version" });
+    } finally {
+      await held.query("rollback").catch(() => {});
+      held.release();
+    }
+    expect((await policyHistory(W4_TENANT, assetOf("a"))).map((p) => [p.version, p.reason])).toEqual([
+      [2, "the first to press"],
+      [1, "the default, written by a test"],
+    ]);
+    expect(await policyEvents("a")).toEqual([]);
+  }, 15_000);
+
+  it("createAsset writes v1 in the asset's own transaction — permit, the recorder, the default (stop 1)", async () => {
+    const { assetId } = await createAsset({
+      tenantId: W4_TENANT,
+      actorUserId: W4.people.martin.id,
+      legalEntityId: W4.entities.walkthrough.id,
+      name: `W4 ${W4.nn} Created Shares`,
+      instrumentType: "equity_share",
+      totalSupply: 10n,
+    });
+    try {
+      expect(await policyOf(W4_TENANT, assetId)).toMatchObject({ version: 1, duties: "permit", since: 1, author: "Martin H.", reason: "the default" });
+    } finally {
+      await w4owner.query(`delete from asset_policies where asset_id = $1`, [assetId]);
+      await w4owner.query(`delete from events where tenant_id = $1 and stream = $2`, [W4_TENANT, `asset:${assetId}`]);
+      await w4owner.query(`delete from assets where id = $1`, [assetId]);
+    }
+  });
+});
+
+describe("W4 — the warning's one function: dutiesWarning (stop 5)", () => {
+  const permit = { version: 1, duties: "permit" as const, since: 1, author: null, reason: "the default", recordedAt: new Date(0) };
+  const forbid = { version: 3, duties: "forbid" as const, since: 2, author: "Martin H.", reason: "two firms", recordedAt: new Date(0) };
+
+  it("names each person holding the issuer and mediator seats on the asset, under the policy's word — the reader as `you`", async () => {
+    const seatsOnA = await listAssetSeats(await deskOf("martin"), assetOf("a"));
+    expect(dutiesWarning(permit, seatsOnA, W4.people.martin.id)).toEqual({
+      duties: "permit",
+      since: 1,
+      people: [{ userId: W4.people.martin.id, name: "Martin H.", you: true }],
+    });
+    expect(dutiesWarning(forbid, seatsOnA, W4.people.priya.id)).toEqual({
+      duties: "forbid",
+      since: 2,
+      people: [{ userId: W4.people.martin.id, name: "Martin H.", you: false }],
+    });
+  });
+
+  it("is null where no one holds both — B, whose issuer is Nadia and whose mediators are others; an auditor's seat conflicts with nothing", async () => {
+    const seatsOnB = await listAssetSeats(await deskOf("martin"), assetOf("b"));
+    expect(dutiesWarning(permit, seatsOnB, W4.people.martin.id)).toBeNull();
+    expect(dutiesWarning(forbid, seatsOnB, W4.people.martin.id)).toBeNull();
+    const issuerAndAuditor: AssetSeat[] = [{ userId: "u-1", name: "Ivy I.", roles: ["issuer", "auditor"] }];
+    expect(dutiesWarning(permit, issuerAndAuditor, "u-1")).toBeNull();
+  });
+
+  it("one entry per person where two overlap, in the seats' order", () => {
+    const two: AssetSeat[] = [
+      { userId: "u-1", name: "Ivy I.", roles: ["issuer", "mediator"] },
+      { userId: "u-2", name: "Jo J.", roles: ["mediator"] },
+      { userId: "u-3", name: "Kai K.", roles: ["issuer", "mediator", "auditor"] },
+    ];
+    expect(dutiesWarning(permit, two, "u-3")?.people).toEqual([
+      { userId: "u-1", name: "Ivy I.", you: false },
+      { userId: "u-3", name: "Kai K.", you: true },
+    ]);
+  });
+});
+
+describe("W4 — under forbid, an invitation or an acceptance that would make one person issuer and mediator is refused (stop 6)", () => {
+  beforeEach(async () => {
+    await resetPolicies(w4owner, W4);
+    await w4owner.query(`delete from seat_invitations where tenant_id = any($1::uuid[])`, [Object.values(W4.tenants).map((t) => t.id)]);
+    // ONLY THE WORLD'S NINE SEATS: an acceptance a regression admitted leaves none behind for the next test (rule 10).
+    await w4owner.query(`delete from seats where tenant_id = any($1::uuid[]) and not (id = any($2::uuid[]))`, [
+      Object.values(W4.tenants).map((t) => t.id),
+      Object.values(W4.seatIds),
+    ]);
+  });
+
+  const invite = async (asset: W4Asset, email: string, role: "issuer" | "mediator" | "auditor") =>
+    inviteToSeat(await deskOf("martin"), { actorUserId: W4.people.martin.id, assetId: assetOf(asset), email, role });
+
+  const pendingFor = async (email: string) =>
+    (await w4owner.query(`select role, state from seat_invitations where email = $1 order by invited_at`, [email])).rows;
+
+  it("admits both directions under permit — A's mediator to A's issuer seat, B's issuer to B's mediator seat", async () => {
+    await expect(invite("a", W4.people.priya.email, "issuer")).resolves.toMatchObject({ invitationId: expect.any(String) });
+    await expect(invite("b", W4.people.nadia.email, "mediator")).resolves.toMatchObject({ invitationId: expect.any(String) });
+  });
+
+  it("refuses both directions under forbid, by the policy's reason — the mediator invited to issue, the issuer invited to mediate — and writes nothing", async () => {
+    await recordAsOwner(w4owner, W4, "a", "forbid", "a real operator's posture");
+    await recordAsOwner(w4owner, W4, "b", "forbid", "a real operator's posture");
+    await expect(invite("a", W4.people.priya.email, "issuer")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "duties" });
+    await expect(invite("b", W4.people.nadia.email, "mediator")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "duties" });
+    // The address decides, as `held` decides it: the invitee's case is not the act's to guess.
+    await expect(invite("b", W4.people.priya.email.toUpperCase(), "issuer")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "duties" });
+    expect(await pendingFor(W4.people.priya.email)).toEqual([]);
+    expect(await pendingFor(W4.people.nadia.email)).toEqual([]);
+  });
+
+  it("never refuses an auditor's seat, and never a person with no counterpart seat — under forbid", async () => {
+    await recordAsOwner(w4owner, W4, "a", "forbid", "a real operator's posture");
+    // Martin holds both on A already: the auditor's seat conflicts with nothing.
+    await expect(invite("a", W4.people.martin.email, "auditor")).resolves.toMatchObject({ invitationId: expect.any(String) });
+    // Tom audits A and holds nothing else: the mediator's seat makes no overlap.
+    await expect(invite("a", W4.people.tom.email, "mediator")).resolves.toMatchObject({ invitationId: expect.any(String) });
+    // Somebody new.
+    await expect(invite("a", `newcomer@${W4.domain}`, "issuer")).resolves.toMatchObject({ invitationId: expect.any(String) });
+  });
+
+  it("refuses the acceptance with the policy as it stands THEN — minted under permit, forbid recorded between the mint and the redeem — and leaves the invitation pending", async () => {
+    const minted = await invite("b", W4.people.priya.email, "issuer");
+    await recordAsOwner(w4owner, W4, "b", "forbid", "recorded after the mint");
+    try {
+      await expect(
+        redeemSeatInvitation({ token: minted.token, userId: W4.people.priya.id, email: W4.people.priya.email }),
+      ).rejects.toMatchObject({ name: "SeatRedeemRefusal", reason: "duties" });
+      expect(await pendingFor(W4.people.priya.email)).toEqual([{ role: "issuer", state: "pending" }]);
+      const { rows } = await w4owner.query(`select count(*)::int as n from seats where user_id = $1 and asset_id = $2 and role = 'issuer'`, [W4.people.priya.id, assetOf("b")]);
+      expect(rows).toEqual([{ n: 0 }]);
+    } finally {
+      // RULE 10: A REGRESSION HERE WRITES A SEAT — whatever the act did, the world leaves this test as it entered it:
+      // the invitation first, which names the seat it became; then the seat.
+      await w4owner.query(`delete from seat_invitations where id = $1`, [minted.invitationId]);
+      await w4owner.query(`delete from seats where user_id = $1 and asset_id = $2 and role = 'issuer'`, [W4.people.priya.id, assetOf("b")]);
+    }
+  });
+
+  it("admits the acceptance under permit — the control: the same invitation, the same person, a seat written", async () => {
+    const minted = await invite("b", W4.people.priya.email, "issuer");
+    try {
+      await expect(redeemSeatInvitation({ token: minted.token, userId: W4.people.priya.id, email: W4.people.priya.email })).resolves.toMatchObject({ created: true });
+    } finally {
+      await w4owner.query(`delete from seat_invitations where id = $1`, [minted.invitationId]);
+      await w4owner.query(`delete from seats where user_id = $1 and asset_id = $2 and role = 'issuer'`, [W4.people.priya.id, assetOf("b")]);
+    }
+  });
+
+  it("the classes are the seats' own — SeatActRefusal and SeatRedeemRefusal, whose reasons the pages map", () => {
+    expect(new SeatActRefusal("duties").reason).toBe("duties");
+    expect(new SeatRedeemRefusal("duties").reason).toBe("duties");
+    expect(new PolicyActRefusal("version").reason).toBe("version");
+  });
+});
+
+describe("W4 — the issuer seat's own writes, the platform's half: a membership OR a live issuer seat on the asset (stop 7; addendum 1, B)", () => {
+  const draft = (asset: "a" | "b") => ({
+    tenantId: W4_TENANT,
+    actorUserId: "",
+    assetId: assetOf(asset),
+    marketplaceId: W4.venue.id,
+    name: `W4 ${W4.nn} ${asset.toUpperCase()} by the seat`,
+    pricePerToken: "1.00",
+    tokensOffered: 10n,
+  });
+
+  afterAll(async () => {
+    await w4owner.query(`delete from events where tenant_id = $1 and stream like 'offering:%'`, [W4_TENANT]);
+    await w4owner.query(`delete from offerings where tenant_id = $1 and name like '% by the seat'`, [W4_TENANT]);
+  });
+
+  it("admits the issuer seat with no membership to draft on its own asset — and refuses it on another, and refuses a mediator's seat", async () => {
+    await expect(createOffering({ ...draft("b"), actorUserId: W4.people.nadia.id })).resolves.toMatchObject({ offeringId: expect.any(String) });
+    await expect(createOffering({ ...draft("a"), actorUserId: W4.people.nadia.id, name: `W4 ${W4.nn} A wrong by the seat` })).rejects.toBeInstanceOf(InvalidRequestError);
+    await expect(createOffering({ ...draft("b"), actorUserId: W4.people.priya.id, name: `W4 ${W4.nn} B mediator by the seat` })).rejects.toBeInstanceOf(InvalidRequestError);
+  });
+
+  it("admits the issuer seat to publish its own asset's draft — and refuses a mediator's seat; the owner's membership as ever", async () => {
+    await expect(
+      publishOffering({ tenantId: W4_TENANT, actorUserId: W4.people.priya.id, offeringId: W4.drafts.b.id, rulesetVersion: W4.ruleset.version, mediatorRequired: true, mediatorRequirementReason: "review every subscription" }),
+    ).rejects.toBeInstanceOf(InvalidRequestError);
+    await expect(
+      publishOffering({ tenantId: W4_TENANT, actorUserId: W4.people.nadia.id, offeringId: W4.drafts.a.id, rulesetVersion: W4.ruleset.version, mediatorRequired: true, mediatorRequirementReason: "review every subscription" }),
+    ).rejects.toBeInstanceOf(InvalidRequestError);
+    await expect(
+      publishOffering({ tenantId: W4_TENANT, actorUserId: W4.people.nadia.id, offeringId: W4.drafts.b.id, rulesetVersion: W4.ruleset.version, mediatorRequired: true, mediatorRequirementReason: "review every subscription" }),
+    ).resolves.toMatchObject({ offeringId: W4.drafts.b.id, rulesetVersion: W4.ruleset.version });
+  });
+});
+
+describe("W4 — the sweep", () => {
+  it("leaves nothing of the duties world behind — a check broader than the delete (rule 10)", async () => {
+    await sweepW4World(w4owner, W4);
+    expect(await leftOfW4World(w4owner, W4)).toEqual({ tenants: 0, users: 0, policies: 0 });
+    await w4owner.end();
   });
 });

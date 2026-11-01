@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
 import { withUser } from "@/db";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicies } from "@/db/__tests__/helpers";
 import { orders } from "@/db/schema";
 import { readVerdict } from "@/modules/compliance";
 import { InvalidAmountError, readPostingGroup, readStream } from "@/modules/ledger";
@@ -46,6 +46,7 @@ describe("audit surface", () => {
       "participations",
       "invitations",
       "offerings",
+      "asset_policies",
       "assets",
       "legal_entities",
       "rulesets",
@@ -88,6 +89,8 @@ describe("audit surface", () => {
        values ('8888f002-8888-4888-8888-888888888888',$1,'8888f001-8888-4888-8888-888888888888','A','equity_share',1000,'GBP')`,
       [TENANT_A],
     );
+    // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicies(owner, [TENANT_A]);
     await owner.query(
       `insert into offerings (id, tenant_id, marketplace_id, asset_id, name, status, ruleset_version, price_per_token_minor, currency, tokens_offered)
        values ('8888f003-8888-4888-8888-888888888888',$1,$2,'8888f002-8888-4888-8888-888888888888','Tranche','live','v1',100,'GBP',500)`,
