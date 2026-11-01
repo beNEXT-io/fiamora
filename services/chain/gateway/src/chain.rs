@@ -1503,6 +1503,9 @@ pub enum JobOutcome {
     Done,
     /// A precondition was not met; the job is back in the queue for a later drain.
     Deferred,
+    /// The job yielded to a person's hand and will never run (chain chore 4's
+    /// review, ruling 9.3): failed, with no retry scheduled, the line its record.
+    Yielded(String),
 }
 
 /// Dispatches one claimed job to its runner.
@@ -1610,6 +1613,12 @@ pub async fn claim_and_run_with(
         // ran as complete, which is what the first draft did.
         Ok(JobOutcome::Deferred) => {
             println!("  job deferred — waiting for a precondition");
+        }
+        // NEITHER DONE NOR FAILING: the engine's job yielded to a person's hand, and
+        // ends — `failed` with no retry, so `requeue_due` never brings it back.
+        Ok(JobOutcome::Yielded(line)) => {
+            crate::jobs::yielded(db, &job, line.trim()).await?;
+            println!("{line}");
         }
         Err(e) => {
             let why = format!("{e:#}");
@@ -3512,6 +3521,19 @@ async fn run_mediate_job(
     // what stops that authorship being taken on trust.
     let outcome =
         VerdictOutcome::parse(crate::jobs::string_param(job.params.as_ref(), "outcome")?)?;
+
+    // A PERSON'S HAND FIRST — chain chore 4's review (ruling 9.3: a laid hand is
+    // final). The interpreter yields at the raise; a job raised before the hand
+    // and failed comes back by `requeue_due`, and linking its verdict now would
+    // overwrite the person's and sign — the engine resuming. Under the
+    // settlement's lock: a job that is the person's own decision runs; any other
+    // yields, links nothing, signs nothing, and is never retried.
+    if let Some(hand) =
+        crate::interpret::hand_against(db, job.tenant_id, settlement_id, verdict_id).await?
+    {
+        let line = crate::interpret::runner_yield_line(job.id, settlement_id, verdict_id, &hand);
+        return Ok(JobOutcome::Yielded(line));
+    }
 
     // THE GATE, BEFORE ANYTHING ELSE. Nothing below this line may run without a
     // persisted verdict that SAID THIS, and nothing below builds a proof until

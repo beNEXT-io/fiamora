@@ -204,6 +204,19 @@ describe("SPEC-0004: the seam's reads", () => {
       expect(health.oldestQueuedAgeSeconds).toBeGreaterThanOrEqual(0);
     });
 
+    it("counts as failing a failed job with a retry scheduled, and NOT one that yielded to a person's hand — failed with none (chain chore 4's review)", async () => {
+      // THE PAIR THAT DIVERGES (rule 20): both rows read `failed`; only the retry tells them apart. The gateway's
+      // `failed` always schedules one; its `yielded` ends the job with none, and `requeue_due` never brings it back.
+      await owner.query(
+        `insert into chain_jobs (tenant_id, kind, domain_ref, state, attempts, last_error, next_attempt_at)
+         values ($1, 'provision_investor_account', 'cc4-failing', 'failed', 1, 'the node answered 1010', now() + interval '30 seconds'),
+                ($1, 'provision_investor_account', 'cc4-yielded', 'failed', 1, 'mediate job yields — a person''s hand', null)`,
+        [TENANT_A],
+      );
+      const health = await seam.serviceHealth(TENANT_A);
+      expect(health.failed, "one failing, one ended").toBe(1);
+    });
+
     it("reports NULL when no worker has ever written a report (#108)", async () => {
       // NOT RECORDED and STOPPED are different facts. This is the first: no row
       // at all, which the panel renders as "no worker has ever reported".

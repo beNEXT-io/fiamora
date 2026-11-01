@@ -210,6 +210,10 @@ from the desk (a hold, lapsed or not, or a decision: `chain_mediation_hands`),
 when it raises nothing and says once, at the event, `mediation yields at
 <block>:<index> — a person's hand on settlement <id> (hold until <time> |
 decision <verdict>)`, both sides taking the settlement's advisory lock first.
+And the mediate runner yields too: an engine job raised before the hand and
+returned by `requeue_due` links nothing, signs nothing and ends — failed with
+no retry, `mediate job … yields — a person's hand on settlement …` its record —
+unless the hand is the decision that job is for.
 
 ## Gating against a scratch database
 

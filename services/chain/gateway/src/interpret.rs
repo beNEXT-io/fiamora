@@ -1191,6 +1191,87 @@ pub enum Hand {
     },
 }
 
+/// A hand's row as the runner reads it: its kind, its until and its verdict.
+type HandRow = (
+    String,
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<Uuid>,
+);
+
+/// DOES A PERSON'S HAND STAND AGAINST THIS MEDIATE JOB — the runner's yield
+/// (chain chore 4's review; ruling 9.3, a laid hand is final).
+///
+/// The interpreter yields at the raise, but an engine `mediate` raised BEFORE a
+/// hand can come back: the desk admits a person over a `failed` engine job
+/// (addendum 1, I), and `requeue_due` returns every failed job to the queue once
+/// its backoff has passed. Re-run, it would link its verdict over the person's
+/// and sign — the engine resuming a settlement a person has taken. So the
+/// runner asks too, under the settlement's lock, before it links anything.
+///
+/// `None` — no hand stands, or a DECISION hand names this job's verdict (the
+/// job is that person's decision, and runs). `Some(hand)` — the earliest hand,
+/// and the job is not that person's: it yields.
+pub async fn hand_against(
+    db: &crate::db::ChainDb,
+    tenant: Uuid,
+    settlement: Uuid,
+    verdict: Uuid,
+) -> Result<Option<Hand>> {
+    db.with_tenant(tenant, move |tx| {
+        Box::pin(async move {
+            sqlx::query("select pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+                .bind(settlement)
+                .execute(&mut **tx)
+                .await
+                .context("take the settlement's lock")?;
+            let hands: Vec<HandRow> = sqlx::query_as(
+                "select kind, until, verdict_id from chain_mediation_hands
+                  where settlement_id = $1
+                  order by laid_at, id",
+            )
+            .bind(settlement)
+            .fetch_all(&mut **tx)
+            .await
+            .context("read the hands on the settlement")?;
+            if hands
+                .iter()
+                .any(|(kind, _, laid)| kind == "decision" && *laid == Some(verdict))
+            {
+                return Ok(None);
+            }
+            match hands.into_iter().next() {
+                None => Ok(None),
+                Some((kind, until, laid)) => match (kind.as_str(), until, laid) {
+                    ("hold", Some(until), None) => Ok(Some(Hand::Hold { until })),
+                    ("decision", None, Some(verdict)) => Ok(Some(Hand::Decision { verdict })),
+                    _ => anyhow::bail!(
+                        "settlement {settlement} carries a hand of kind {kind:?} whose datum does \
+                         not match it — chain_mediation_hands_datum_matches_kind should have \
+                         refused the row; nothing linked"
+                    ),
+                },
+            }
+        })
+    })
+    .await
+}
+
+/// THE RUNNER'S YIELD, in words — the job, the settlement, the verdict it would
+/// have linked, and the hand it yields to.
+pub fn runner_yield_line(job: Uuid, settlement: Uuid, verdict: Uuid, hand: &Hand) -> String {
+    let datum = match hand {
+        Hand::Hold { until } => format!(
+            "hold until {}",
+            until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        ),
+        Hand::Decision { verdict } => format!("decision {verdict}"),
+    };
+    format!(
+        "  mediate job {job} yields — a person's hand on settlement {settlement} ({datum}); \
+         verdict {verdict} not linked, nothing signed, never retried"
+    )
+}
+
 /// THE YIELD'S LINE — chain chore 4, ruling 9.3: said once, at the event,
 /// where the raise would otherwise have happened. Pure, so its words have a
 /// test without a database (the shape of `watcher::halt_line`); the time in

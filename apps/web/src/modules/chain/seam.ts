@@ -1565,7 +1565,10 @@ export class ChainSeam {
       const [counts] = await tx
         .select({
           queued: sql<string>`count(*) filter (where ${chainJobs.state} = 'queued')`,
-          failed: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed')`,
+          // FAILING IS FAILED WITH A RETRY SCHEDULED (chain chore 4's review): the gateway's `failed` always
+          // schedules one, and a job that yielded to a person's hand is failed with none — it ended, it is not
+          // failing, and the Desk's line and the evidence page's jobs row would otherwise say so for ever.
+          failed: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`,
         })
         .from(chainJobs);
 

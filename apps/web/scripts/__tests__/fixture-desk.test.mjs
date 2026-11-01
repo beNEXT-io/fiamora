@@ -1366,8 +1366,9 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       // A REVERTED SIDE WAS AN AFFIRMED ONE (addendum 2, ruling 6): the reverted external expects Tom's affirmation too.
       // W1's four cases carry every step they imply: 18 of 18.
       // W3's FLOOR (R-24): the settled 200 — its legs still affirmed — expects its claim and its counter: 29 → 31.
-      // CHAIN CHORE 4's TWO CLEARED CASES carry every step they imply, three each, and owe none: 31 → 37, 24 → 30.
-      expect(audit.evidence).toMatchObject({ settlements: 10, expected: 37, present: 30 });
+      // CHAIN CHORE 4's TWO CLEARED CASES carry every step they imply and owe none — `cleared` two (the receiver's
+      // affirmation not yet in), `cleared-engine` three: 31 → 36, 24 → 29.
+      expect(audit.evidence).toMatchObject({ settlements: 10, expected: 36, present: 29 });
       const [pending, settled, rejected, reverted] = ["01", "02", "03", "04"].map((n) => c1dId("0015", n));
       expect(
         audit.exceptions.map((x) => [
@@ -1487,9 +1488,10 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     // AND DESK CHORE 7's (addendum 1, A1 (i)): B's burst, four evidence rows
     // anchored to its chain row — 24 of the settlements' and 4 of the burst's.
     // AND CHAIN CHORE 4's (addendum 1, F): Series 3 and its account, two cleared
-    // cases — 2 settlements and legs, 6 evidence rows, 3 jobs (two settles, the
-    // engine's mediate), 2 orders, 2 INVEST verdicts, 2 referrals, 4 ledger legs
-    // — and NO HAND: the layer plants none, and no person acted here.
+    // cases — 2 settlements and legs, 5 evidence rows (two and three), 3 jobs
+    // (two settles, the engine's mediate), 2 orders, 2 INVEST verdicts, 2
+    // referrals, 4 ledger legs — and NO HAND: the layer plants none, and no
+    // person acted here.
     expect(swept.removed).toEqual({
       exceptions: 1,
       attestations: 1,
@@ -1499,7 +1501,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
       referrals: 6,
       ledger_entries: 14,
       ledger_accounts: 2,
-      chain_evidence: 34,
+      chain_evidence: 33,
       // DESK CHORE 9 (the order §0.8): B's register — two claims, two deltas each.
       chain_holdings_events: 4,
       chain_jobs: 20,
@@ -1670,7 +1672,7 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     expect(Object.fromEntries(statuses.map((o) => [o.id === refused.order_id ? "refused" : "affirmed", o.status]))).toEqual({ affirmed: "accepted", refused: "returned" });
   });
 
-  it("10b · chain chore 4 — B gains a third offering at NOT REQUIRED, and its two cleared cases: born with the order's INVEST verdict, both parties affirmed, the mediator pending; one with no mediate job, one with the engine's queued under S:V0; no hand on either (addendum 1, F)", async () => {
+  it("10b · chain chore 4 — B gains a third offering at NOT REQUIRED, and its two cleared cases: born with the order's INVEST verdict, the mediator pending; one between the two affirmations with no mediate job, one with both and the engine's queued under S:V0; no hand on either (addendum 1, F)", async () => {
     await setUp();
     await c1dRun("plant");
 
@@ -1703,13 +1705,18 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
         [offerings[0].id],
       )
     ).rows;
+    // `cleared` BETWEEN THE TWO AFFIRMATIONS (the receiver's not yet in — a person's to take before the engine);
+    // `cleared-engine` with both in and the engine's job raised.
     expect(cases.map(({ id, ...rest }) => [id, rest])).toEqual(
-      [c1dId("001b", "05"), c1dId("001b", "06")].map((id) => [
+      [
+        [c1dId("001b", "05"), "pending"],
+        [c1dId("001b", "06"), "affirmed"],
+      ].map(([id, receiver]) => [
         id,
         {
           domain_state: "pending", births_with_the_orders: true, verdict_allowed: true, action: "INVEST", order_status: "accepted",
           outcome: "cleared", required: "false", referral_names_it: true,
-          sender_status: "affirmed", receiver_status: "affirmed", mediator_status: "pending",
+          sender_status: "affirmed", receiver_status: receiver, mediator_status: "pending",
         },
       ]),
     );

@@ -170,4 +170,42 @@ describe.runIf(UNDER_GATE)("ChainSeam.layHand — a person's hand, laid under th
       holder.release();
     }
   });
+
+  /**
+   * …AND READS WHAT THE HOLDER COMMITTED (chain chore 4's review). Waiting is half the lock; the other half is
+   * that every read the seam makes comes AFTER the wait. The holder here is the interpreter's side: under the
+   * lock it raises the engine's `mediate` and commits. A seam that read the outbox before taking the lock would
+   * have seen no job, waited, and laid a hand beside the engine's affirmation; this one refuses it.
+   */
+  it("THE LOCK, READ AFTER THE WAIT: the engine's mediate raised under the lock while layHand waits is the one it refuses — no hand laid", async () => {
+    await ready();
+    const s = S.sClearedPreW1;
+    const birth = D.orders.oClearedPreW1.verdict;
+    const hand = await priyas({ kind: "hold", until: new Date(Date.now() + 3_600_000) });
+    const handsBefore = await handsOn(s.id);
+    const holder = await owner.connect();
+    try {
+      await holder.query("begin");
+      await holder.query("select pg_advisory_xact_lock(hashtextextended($1::text, 0))", [s.id]);
+      let finished = false;
+      const laying = lay("sClearedPreW1", hand).finally(() => {
+        finished = true;
+      });
+      laying.catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(finished, "layHand waits on the settlement's lock").toBe(false);
+      await holder.query(
+        `insert into chain_jobs (tenant_id, kind, domain_ref, params, state, settlement_id, attempts)
+         values ($1, 'mediate', $2, $3::jsonb, 'queued', $4, 0)`,
+        [H, `${s.id}:${birth}`, JSON.stringify({ verdictId: birth, outcome: "approved" }), s.id],
+      );
+      await holder.query("commit");
+      const laid = await laying;
+      expect(laid.outcome === "refused" && laid.code, "the engine's job, committed during the wait, is the one it reads").toBe("EngineMediating");
+      expect(await handsOn(s.id), "no hand beside the engine's affirmation").toEqual(handsBefore);
+    } finally {
+      await holder.query("rollback").catch(() => {});
+      holder.release();
+    }
+  });
 });

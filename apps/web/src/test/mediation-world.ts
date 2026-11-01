@@ -1234,9 +1234,12 @@ async function plantSettlement(
   for (const job of s.jobs ?? []) {
     // A `mediate` keys on its settlement and its verdict (`seam.mediate`); a revert or an affirm on its side.
     const domainRef = job.verdict ? `${s.id}:${job.verdict}` : job.side === null ? s.id : `${s.id}:${job.side}`;
+    // A FAILED JOB AS THE GATEWAY LEAVES ONE (chain chore 4's review): `jobs::failed` always schedules its retry, and a
+    // failed row with none is one that ended — a yield — which the count of failing jobs leaves out.
     await owner.query(
-      `insert into chain_jobs (id, tenant_id, kind, domain_ref, params, state, settlement_id, attempts, last_error, created_at, last_attempt_at)
-       values (coalesce($1::uuid, gen_random_uuid()), $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $10)`,
+      `insert into chain_jobs (id, tenant_id, kind, domain_ref, params, state, settlement_id, attempts, last_error, created_at, last_attempt_at, next_attempt_at)
+       values (coalesce($1::uuid, gen_random_uuid()), $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $10,
+               case when $6 = 'failed' then $10::timestamptz + interval '30 seconds' end)`,
       [job.id ?? null, tenant, job.kind, domainRef, job.params ? JSON.stringify(job.params) : null, job.state, s.id, job.attempts, job.lastError, job.createdAt],
     );
   }

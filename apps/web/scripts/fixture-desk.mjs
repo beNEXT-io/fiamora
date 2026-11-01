@@ -195,11 +195,12 @@
  * reads as published before W1) — pinned to the same ruleset, and two of Tom's
  * orders under it, each referral
  * `cleared` and each settlement born with its order's INVEST verdict — the
- * verdict `raiseChainWork` passes for a cleared order. Both parties affirmed,
- * the mediator pending: `cleared`, with no mediate job, is a case a person may
- * still take (a hold, a refusal, an affirmation); `cleared-engine`, with the
- * engine's mediate job queued under `S:V0`, is one a person may not — the
- * engine's affirmation is in flight. The layer plants no hand on either; a
+ * verdict `raiseChainWork` passes for a cleared order, the mediator pending.
+ * `cleared` stands between the two affirmations — the sender's in, the
+ * receiver's not yet, no mediate job — a case a person may still take (a hold,
+ * a refusal, an affirmation) before the engine affirms it; `cleared-engine`,
+ * both affirmed and the engine's mediate job queued under `S:V0`, is one a
+ * person may not — the engine's affirmation is in flight. The layer plants no hand on either; a
  * person's act lays one. B reads *Offerings · 3*, *Orders · 8*.
  *
  * What prints at the end is READ BACK from the database, not recited from the
@@ -648,10 +649,13 @@ export function deskFixture({
       // CHAIN CHORE 4 (the order §0.10; addendum 1, F) — TWO CLEARED CASES, under
       // B's third offering, which requires no mediator: the referral `cleared`,
       // the settlement born with the order's INVEST verdict as `raiseChainWork`
-      // passes it (`verdict_id` the invest verdict, `verdict_allowed` true), both
-      // parties affirmed, the mediator pending. `cleared` has no mediate job — a
-      // person may still take it; `cleared-engine` has the engine's, queued and
-      // keyed `S:V0` — the engine's affirmation in flight, so a person may not.
+      // passes it (`verdict_id` the invest verdict, `verdict_allowed` true), the
+      // mediator pending. `cleared` stands between the two affirmations — the
+      // sender's in, the receiver's not yet — the moment a person may take it
+      // before the engine affirms (both affirmed with no hand, the interpreter
+      // would already have raised its job: a state the system no longer reaches,
+      // the review's catch); `cleared-engine` has both and the engine's job,
+      // queued and keyed `S:V0` — the engine's affirmation in flight.
       {
         key: "cleared",
         cleared: true,
@@ -661,10 +665,11 @@ export function deskFixture({
         order: { id: orderId("a5", "001a", "05"), tokens: "40", clientRef: `${tokenLabel}-b-w1-5`, createdAt: at(170) },
         investVerdict: { id: id("001c", "09"), createdAt: at(170) },
         referral: { id: id("001f", "05") },
-        leg: { sender: "affirmed", receiver: "affirmed", mediator: "pending" },
+        // THE SENDER'S AFFIRMATION IN, THE RECEIVER'S NOT YET — and its two steps evidenced.
+        leg: { sender: "affirmed", receiver: "pending", mediator: "pending" },
         createdAt: at(171),
         jobs: [{ id: id("001d", "09"), kind: "settle", state: "done", attempts: 1, createdAt: at(170), lastAttemptAt: at(171) }],
-        evidence: affirmedSteps(5, 1025, at(172)),
+        evidence: affirmedSteps(5, 1025, at(172)).slice(0, 2),
       },
       {
         key: "cleared-engine",
@@ -1788,9 +1793,12 @@ export async function plantChainLayer(client, fixture) {
       const queued = await one(`select id from chain_jobs where kind = $1 and domain_ref = $2`, [job.kind, domainRef]);
       if (settle(job, queued, `job ${job.kind} on the ${name} settlement — ${job.state}${job.lastError ? ` after ${job.attempts} attempts: "${job.lastError}"` : ""}`)) {
         await client.query(
+          // A FAILED JOB AS THE GATEWAY LEAVES ONE (chain chore 4's review): its retry scheduled, as `jobs::failed`
+          // always schedules it — a failed row with none is one that ended, and the count of failing jobs leaves it out.
           `insert into chain_jobs
-             (id, tenant_id, kind, domain_ref, params, settlement_id, state, attempts, last_attempt_at, last_error, created_at)
-           values ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11)`,
+             (id, tenant_id, kind, domain_ref, params, settlement_id, state, attempts, last_attempt_at, last_error, created_at, next_attempt_at)
+           values ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11,
+                   case when $7 = 'failed' then $9::timestamptz + interval '8 minutes' end)`,
           [job.id, halford.id, job.kind, domainRef, params === null ? null : JSON.stringify(params), s.id, job.state, job.attempts, job.lastAttemptAt, job.lastError ?? null, job.createdAt],
         );
       }
@@ -2356,11 +2364,11 @@ function attestationRecord(fixture) {
       },
     ],
     // W3's FLOOR (R-24): the settled 200 — its legs still affirmed — expects its claim and its counter: 29 → 31.
-    // CHAIN CHORE 4's TWO CLEARED CASES carry every step they imply, three each: 31 → 37, 24 → 30.
+    // CHAIN CHORE 4's TWO CLEARED CASES carry every step they imply — `cleared` two, `cleared-engine` three: 31 → 36, 24 → 29.
     evidence: {
       settlements: 10,
-      expected: 37,
-      present: 30,
+      expected: 36,
+      present: 29,
       missing: [
         { settlementRef: hex(s.pending.ref), steps: ["sender_affirmation"] },
         { settlementRef: hex(s.settled.ref), steps: ["sender_affirmation", "receiver_affirmation", "receiver_claim", "sender_update_counter"] },
@@ -2427,7 +2435,7 @@ function attestationRecord(fixture) {
     "",
     "## Evidence completeness",
     "",
-    "10 settlements · 37 steps expected · 30 present with block hashes",
+    "10 settlements · 36 steps expected · 29 present with block hashes",
     "the six steps: create · sender · receiver · mediator · claim · counter",
     `${short(s.pending.ref)} · missing sender_affirmation`,
     `${short(s.settled.ref)} · missing sender_affirmation`,
