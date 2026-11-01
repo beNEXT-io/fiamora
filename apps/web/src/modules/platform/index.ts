@@ -7277,6 +7277,11 @@ async function raiseChainWork(
    *
    * NULL FOR A REFERRED ORDER (SPEC-0005 W1): the intent then carries no
    * verdict, and the settlement is born without one.
+   *
+   * ALWAYS ALLOWING WHERE IT RIDES: this runs for an accepted order alone, so
+   * the letter mapped below is `approved`. The seam now refuses a `rejected`
+   * one (`RefusingVerdict`, chain chore 4, R-14), and the gateway too — what a
+   * caller might one day pass is refused at both doors, not trusted here.
    */
   verdict: { verdictId: string; allowed: boolean } | null,
 ): Promise<ChainRaiseOutcome> {

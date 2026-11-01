@@ -8,7 +8,7 @@ boundaries are enforced now so extraction later is mechanical.
 | `platform/`   | Platform App (TS)         | tenants, users, memberships, marketplaces, legal_entities, assets, offerings, invitations, participations, orders, seats, referrals, decisions, holds, exceptions, attestations, seat_invitations |
 | `ledger/`     | Financial Core (Rust)     | events, ledger_accounts, ledger_entries        |
 | `compliance/` | Compliance Engine (Rust)  | rulesets, verdicts, kyc_cases                  |
-| `chain/`      | Custody & Chain Gateway   | chain_assets, chain_issuer_accounts, chain_investor_accounts, chain_settlements, chain_settlement_legs, chain_holdings_events, chain_jobs, chain_evidence, chain_asset_seats, chain_service_status, chain_watcher_cursor |
+| `chain/`      | Custody & Chain Gateway   | chain_assets, chain_issuer_accounts, chain_investor_accounts, chain_settlements, chain_settlement_legs, chain_holdings_events, chain_jobs, chain_evidence, chain_asset_seats, chain_service_status, chain_watcher_cursor, chain_mediation_hands |
 
 The table lists what EXISTS, not what is planned. ADR-0014 dropped the seven
 tables nothing wrote to — `orders`, `verdicts`, `kyc_cases`,
