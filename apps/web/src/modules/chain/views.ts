@@ -424,7 +424,10 @@ export interface IngestedSettlementView {
   readonly raisedAt: Date | null;
   readonly legs: readonly IngestedLegView[];
   /**
-   * True when EVERY party on EVERY leg resolves to an account we provisioned.
+   * True when EVERY party on EVERY leg resolves to an account we provisioned —
+   * an investor's or an issuer's: known by `partyOf`, the leg's `sender` and
+   * `receiver` refs, never by the participation ids, which name no issuer
+   * (R-48, chain chore 4, ruling 9.6). False for a settlement with no legs read.
    *
    * False is R2's default-refuse trigger — an unknown counterparty — but it is
    * a FACT here rather than a decision: the refusal is `platform`'s to make and

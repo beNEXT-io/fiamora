@@ -1054,6 +1054,8 @@ export class ChainSeam {
 
         const sender = known.get(row.senderKey?.toString("hex") ?? "") ?? null;
         const receiver = known.get(row.receiverKey?.toString("hex") ?? "") ?? null;
+        const senderRef = partyOf(row.senderKey);
+        const receiverRef = partyOf(row.receiverKey);
         bySettlement.set(row.id, {
           ...view,
           legs: [
@@ -1063,8 +1065,8 @@ export class ChainSeam {
               amount: row.amount ?? 0n,
               senderParticipationId: sender,
               receiverParticipationId: receiver,
-              sender: partyOf(row.senderKey),
-              receiver: partyOf(row.receiverKey),
+              sender: senderRef,
+              receiver: receiverRef,
             },
           ],
           // A LEGLESS SETTLEMENT IS NOT "ALL PARTIES KNOWN". Folding from `true`
@@ -1072,8 +1074,13 @@ export class ChainSeam {
           // checks out" for a settlement whose parties have not been read yet —
           // the most dangerous possible default for a gate that refuses
           // strangers. It starts false and every leg must earn it.
+          //
+          // KNOWN BY THE ONE RESOLVER — R-48 (chain chore 4, ruling 9.6): a party
+          // is known where `partyOf` names it, so an issuer's account of ours is
+          // as known as an investor's. The participation ids stay on the leg for
+          // the record; they were the fold's input, and named no issuer.
           allPartiesKnown:
-            (view.legs.length === 0 || view.allPartiesKnown) && sender !== null && receiver !== null,
+            (view.legs.length === 0 || view.allPartiesKnown) && senderRef.kind !== "unknown" && receiverRef.kind !== "unknown",
         });
       }
       return [...bySettlement.values()];

@@ -190,8 +190,10 @@
  * A CLEARED CASE NEEDS AN OFFERING THAT DOES NOT REFER: every subscription
  * under Series 2 is referred, because its issuer requires a mediator, so a
  * cleared case under it would be a row the platform could not write. So B
- * gains *Riverside Loan Notes — Series 3*, live, requiring no mediator, pinned
- * to the same ruleset, and two of Tom's orders under it, each referral
+ * gains *Riverside Loan Notes — Series 3*, live, requiring no mediator — with
+ * its reason, as publication requires one either way (an offering with none
+ * reads as published before W1) — pinned to the same ruleset, and two of Tom's
+ * orders under it, each referral
  * `cleared` and each settlement born with its order's INVEST verdict — the
  * verdict `raiseChainWork` passes for a cleared order. Both parties affirmed,
  * the mediator pending: `cleared`, with no mediate job, is a case a person may
@@ -549,6 +551,7 @@ export function deskFixture({
       tokensOffered: "400",
       pricePerTokenMinor: "100",
       currency: "GBP",
+      required: true,
       reason: "this offering's regime requires a review of every subscription",
       createdAt: at(99),
     },
@@ -687,6 +690,7 @@ export function deskFixture({
   // cleared case needs an offering that does not refer: every subscription
   // under Series 2 is referred, because its issuer requires a mediator. Pinned
   // to the same ruleset; the two cleared cases' orders are Tom's under it.
+  // ITS REASON, as publication requires one either way: an offering with none reads as published before W1.
   chain.w1.clearedOffering = {
     id: id("0019", "02"),
     asset: "B",
@@ -694,6 +698,8 @@ export function deskFixture({
     tokensOffered: "100",
     pricePerTokenMinor: "100",
     currency: "GBP",
+    required: false,
+    reason: "this offering's regime asks for no review of a subscription",
     createdAt: at(165),
   };
   // DESK CHORE 9 — B'S REGISTER (the order §0.8; addendum 1, D, K): a claim's two deltas for each settlement of
@@ -1891,20 +1897,20 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
   // a mediator for every subscription, with its reason; Series 3's none (chain
   // chore 4), so its orders clear.
   for (const offering of [w1.offering, w1.clearedOffering]) {
-    const required = offering.reason !== undefined;
+    const required = offering.required;
     const published = ours(
       await one(`select id from offerings where tenant_id = $1 and asset_id = $2 and lower(name) = lower($3)`, [halford.id, asset.id, offering.name]),
       offering,
       `an offering named ${offering.name} on ${asset.name}`,
     );
-    const requirement = required ? `a mediator required: "${offering.reason}"` : "no mediator required";
+    const requirement = `${required ? "a mediator required" : "no mediator required"}: "${offering.reason}"`;
     if (settle(offering, published, `offering ${offering.name} — live, ${offering.tokensOffered} at ${offering.pricePerTokenMinor} ${offering.currency} minor units, ruleset ${ruleset.version}, ${requirement}`)) {
       await client.query(
         `insert into offerings
            (id, tenant_id, asset_id, marketplace_id, name, status, price_per_token_minor, currency, tokens_offered, ruleset_version,
             mediator_required, mediator_requirement_reason, created_at)
          values ($1, $2, $3, $4, $5, 'live', $6, $7, $8, $9, $10, $11, $12)`,
-        [offering.id, halford.id, asset.id, venue.id, offering.name, offering.pricePerTokenMinor, offering.currency, offering.tokensOffered, ruleset.version, required, required ? offering.reason : null, offering.createdAt],
+        [offering.id, halford.id, asset.id, venue.id, offering.name, offering.pricePerTokenMinor, offering.currency, offering.tokensOffered, ruleset.version, required, offering.reason, offering.createdAt],
       );
     }
   }
@@ -1986,7 +1992,7 @@ async function plantW1Cases(client, fixture, { report, one, settle, ours, verdic
         `insert into referrals (id, tenant_id, order_id, offering_id, outcome, detail, created_at) values ($1, $2, $3, $4, $5, $6::jsonb, $7)`,
         [
           c.referral.id, halford.id, c.order.id, offering.id, outcome,
-          JSON.stringify({ mediatorRequired: !c.cleared, mediatorRequirementReason: c.cleared ? null : offering.reason, verdictId: invest }),
+          JSON.stringify({ mediatorRequired: offering.required, mediatorRequirementReason: offering.reason, verdictId: invest }),
           c.order.createdAt,
         ],
       );

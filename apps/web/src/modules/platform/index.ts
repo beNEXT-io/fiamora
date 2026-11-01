@@ -8905,11 +8905,15 @@ export async function refuseIngestedSettlement(input: {
       settlementRef: settlement.settlementRef,
       assetId: settlement.assetId,
       allPartiesKnown: settlement.allPartiesKnown,
+      // EACH LEG'S PARTIES AS THE PAGE PRINTS THEM (R-48, chain chore 4): the seam's refs — an issuer by its entity,
+      // an investor by participation, a stranger unknown — beside the participation ids, which name no issuer.
       legs: settlement.legs.map((l) => ({
         legId: l.legId,
         amount: l.amount.toString(),
         senderParticipationId: l.senderParticipationId,
         receiverParticipationId: l.receiverParticipationId,
+        sender: l.sender,
+        receiver: l.receiver,
       })),
     },
     reference: refusalReference(settlement.id),

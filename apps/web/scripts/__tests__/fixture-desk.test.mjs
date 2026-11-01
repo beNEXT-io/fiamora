@@ -1674,7 +1674,8 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
     await setUp();
     await c1dRun("plant");
 
-    // THE OFFERING: live, the same ruleset, no mediator required and so no reason.
+    // THE OFFERING: live, the same ruleset, no mediator required — and its reason, as publication requires one either
+    // way: a requirement with none reads as published before W1 (the case page's referral line).
     const offerings = (
       await c1dOwner.query(
         `select id, status, ruleset_version, mediator_required, mediator_requirement_reason as reason
@@ -1682,7 +1683,9 @@ describe.runIf(UNDER_GATE)("C1d — the chain layer, on the gate's database only
         [C1D_ASSET.B, "Riverside Loan Notes — Series 3"],
       )
     ).rows;
-    expect(offerings).toEqual([{ id: c1dId("0019", "02"), status: "live", ruleset_version: VERSION, mediator_required: false, reason: null }]);
+    expect(offerings).toEqual([
+      { id: c1dId("0019", "02"), status: "live", ruleset_version: VERSION, mediator_required: false, reason: "this offering's regime asks for no review of a subscription" },
+    ]);
 
     // ITS CASES, OLDEST FIRST: each referral cleared, each settlement born with its order's own verdict.
     const cases = (

@@ -940,13 +940,19 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
           message: ENGINE,
         });
       }
+      // THE CASE PAGE READS THE SAME GATE, on its own — the seam's refusal stands behind the act, never behind the page:
+      // the forms appear exactly where the act is admitted.
+      const actOf = async () => (await readCaseFile(await deskOf("priya"), B, s.id, W.people.priya.id))?.act;
+      expect(await actOf(), "queued: the page closes the act").toEqual({ kind: "closed", refusal: "engine-mediating" });
       // DONE: its affirmation has landed, and the settlement's state follows the watcher (addendum 1, I).
       await owner.query(`update chain_jobs set state = 'done', attempts = 1 where id = $1`, [job[0]!.id]);
       await expect(act("priya", s.id, { act: "hold", reasonCode: REASON.hold }), "done").rejects.toMatchObject({ key: "engine-mediating", message: ENGINE });
+      expect(await actOf(), "done: the page closes the act").toEqual({ kind: "closed", refusal: "engine-mediating" });
       expect(await footprint(s.id), "nothing written while the engine had it").toEqual(before);
 
       // FAILED: the engine's answer was no answer, and a person's hand is right there.
       await owner.query(`update chain_jobs set state = 'failed', attempts = 3, last_error = 'the node answered 1010' where id = $1`, [job[0]!.id]);
+      expect(await actOf(), "failed: the page opens the act").toEqual({ kind: "open", acts: ["affirm", "refuse", "hold"] });
       const result = await act("priya", s.id, { act: "refuse", reasonCode: REASON.refuse });
       expect(result.act).toBe("refuse");
       expect(await handsOn(s.id)).toEqual([
