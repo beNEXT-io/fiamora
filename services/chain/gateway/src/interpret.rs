@@ -1103,7 +1103,12 @@ enum MediationDue {
 }
 
 /// The due read's row: the settlement's verdict, and the earliest hand's kind, until and verdict.
-type DueRow = (Uuid, Option<String>, Option<chrono::DateTime<chrono::Utc>>, Option<Uuid>);
+type DueRow = (
+    Uuid,
+    Option<String>,
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<Uuid>,
+);
 
 /// IS THE MEDIATOR'S AFFIRMATION DUE — R-10 (chain chore 1). The verdict to
 /// sign against, the hand it yields to, or nothing.
