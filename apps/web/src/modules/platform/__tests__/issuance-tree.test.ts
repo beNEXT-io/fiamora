@@ -31,7 +31,7 @@
  */
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicies } from "@/db/__tests__/helpers";
 import { DeskRefusal, listAssetCards, listInvitations, listOfferingsByRuleset, resolveDesk } from "../index";
 
 const id = (group: string, n: string) => `dc4a11ee-${group}-4000-8000-0000000000${n}`;
@@ -92,7 +92,7 @@ const PEOPLE = Object.values(PERSON);
 let owner: Pool;
 
 async function sweep(): Promise<void> {
-  for (const table of ["chain_assets", "seats", "invitations", "offerings", "marketplaces", "assets", "legal_entities", "memberships"]) {
+  for (const table of ["chain_assets", "seats", "invitations", "offerings", "marketplaces", "asset_policies", "assets", "legal_entities", "memberships"]) {
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [TENANTS]);
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [TENANTS]);
@@ -138,6 +138,8 @@ beforeAll(async () => {
       ASSET.elsewhere, TENANT.elsewhere, ENTITY.elsewhere, ASSET_NAME.elsewhere, at(-1),
     ],
   );
+  // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+  await plantDefaultPolicies(owner, [TENANT.here, TENANT.elsewhere]);
   // B'S BURST IN FLIGHT: a chain row, no on-chain id yet (R-6 — nothing a gateway's catalogue could read).
   await owner.query(
     `insert into chain_assets (id, tenant_id, asset_id, on_chain_asset_id, code, decimals, supply, burst_state)

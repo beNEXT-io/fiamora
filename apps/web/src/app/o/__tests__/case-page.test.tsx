@@ -489,6 +489,25 @@ describe.runIf(UNDER_GATE)("desk chore 8a — the case, a page of its own: the g
     // RULE 2: the link, never a form.
     expect(await open("martin", H, B, DS.sExternal.id)).not.toMatch(/<form\b/);
   });
+
+  it("W4 (stop 5; addendum 1, H): the *duties* row is the decision card's second, beneath the decision, for the reader whose act is open and who issues — on a referred case and a cleared one; Priya's card as before", async () => {
+    const B = K.assets.b.id;
+    const keys = (html: string) => recordOf(cardOf(html, "The decision")).map(([key]) => key);
+    // PRIYA: B's mediator, no issuer seat — the card's rows as chain chore 4 left them.
+    expect(keys(await open("priya", H, B, DS.sReferred.id))).toEqual(["decision", "holds", "exceptions"]);
+    expect(keys(await open("priya", H, B, DS.sCleared.id))).toEqual(["decision", "holds", "exceptions", "act"]);
+    // MARTIN: B's issuer, given B's mediator seat here and relieved of it by its id after.
+    const { rows } = await owner.query<{ id: string }>(
+      `insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'mediator', $3) returning id`,
+      [K.tenants.halford.id, B, K.people.martin.id],
+    );
+    try {
+      expect(keys(await open("martin", H, B, DS.sReferred.id))).toEqual(["decision", "duties", "holds", "exceptions"]);
+      expect(keys(await open("martin", H, B, DS.sCleared.id))).toEqual(["decision", "duties", "holds", "exceptions", "act"]);
+    } finally {
+      await owner.query(`delete from seats where id = $1`, [rows[0]!.id]);
+    }
+  });
 });
 
 /**

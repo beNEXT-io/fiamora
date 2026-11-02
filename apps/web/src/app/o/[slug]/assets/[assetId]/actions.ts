@@ -10,12 +10,15 @@ import { ChainSeam, isRefusal } from "@/modules/chain";
 import { RulesetNotSelectableError, UnknownRulesetError } from "@/modules/compliance";
 import {
   AuditRefusal,
+  DUTIES,
   DecideRefusal,
   DeskRefusal,
   type FindingSubject,
   InvalidRequestError,
+  IssuerSeatRequiresMediatorError,
   OfferingCurrencyMismatchError,
   OfferingNameTakenError,
+  PolicyActRefusal,
   RulesetNotSelectedError,
   SeatActRefusal,
   SettlementNotRefusableError,
@@ -28,6 +31,7 @@ import {
   publishOffering,
   readOffering,
   recordFinding,
+  recordPolicy,
   refuseIngestedSettlement,
   resolveDesk,
   revokeSeat,
@@ -44,7 +48,9 @@ import {
   casePath,
   entitiesPath,
   exceptionActPath,
+  issuerOrAdminFrom,
   operatorFrom,
+  policyPath,
   publishPath,
   recordExceptionPath,
   refuseSettlementPath,
@@ -388,6 +394,73 @@ export async function actOnSeats(formData: FormData): Promise<void> {
   redirect(nothingThere || message === null ? seats : `${target}?msg=${message}`);
 }
 
+const policyFields = z.object({
+  slug: z.string().min(1).max(200),
+  assetId: z.string().uuid(),
+  duties: z.string().max(16),
+  reason: z.string().max(1000),
+});
+
+/**
+ * THE DUTIES POLICY'S ACT (SPEC-0005 W4, ruling 6.4; stop 3) — posted from the
+ * policy page. The operator from the form, proven (`operatorFrom`): the owner
+ * or an admin; anyone else is answered on this asset's seats page with the
+ * owner-only sentence, as the seats' own acts answer them. The recorder is the
+ * session's, never the form's.
+ *
+ * WHERE IT ANSWERS (chore 4's rule): a refusal of the form — a word that is
+ * neither, a blank reason, a version someone recorded a moment ago, a fault —
+ * back to the policy page with its sentence; success to the seats page with
+ * the version recorded, whose banner reads that version's word from the
+ * history (addendum 1, I). Another operator's asset under this slug is nothing
+ * there: the seats page, with nothing said. Every `redirect()` outside a
+ * `try`, or in its `catch` (Framework traps).
+ */
+export async function recordAssetPolicy(formData: FormData): Promise<void> {
+  const session = await getSession();
+  if (!session) redirect("/sign-in");
+
+  const fields = policyFields.safeParse({
+    slug: formData.get("slug") ?? "",
+    assetId: formData.get("assetId") ?? "",
+    duties: formData.get("duties") ?? "",
+    reason: formData.get("reason") ?? "",
+  });
+  // A POST THAT NAMES NO ASSET has nowhere to be answered: it is nobody's form.
+  if (!fields.success) redirect("/");
+  const { assetId, duties, reason } = fields.data;
+
+  // Decided outside any `try`: the refusal is a redirect, and `redirect()` throws.
+  const { desk, slug } = await operatorFrom(formData, session.userId, seatRefused);
+  const at = encodeURIComponent(slug);
+  const seats = seatsPath(at, assetId);
+  const formPage = policyPath(at, assetId);
+
+  const word = z.enum(DUTIES).safeParse(duties);
+  if (!word.success) redirect(`${formPage}?msg=policy_invalid`);
+  // THE VERSION THE PAGE SHOWED (W4's review): the act refuses a form drawn before someone else recorded.
+  const basedOn = z.coerce.number().int().min(1).safeParse(formData.get("basedOn") ?? "");
+  if (!basedOn.success) redirect(`${formPage}?msg=policy_invalid`);
+
+  // LITERAL REDIRECTS, NOT AN INTERPOLATED CODE: `banner-codes` reads codes only as literal text, so each is written
+  // out where it is emitted — each a key of `POLICY_WORDS`, read back on the page it lands on.
+  let recorded: { version: number } | undefined;
+  try {
+    recorded = await recordPolicy(desk, assetId, { duties: word.data, reason, actorUserId: session.userId, basedOn: basedOn.data });
+  } catch (cause) {
+    if (cause instanceof PolicyActRefusal && cause.reason === "reason") redirect(`${formPage}?msg=policy_reason`);
+    if (cause instanceof PolicyActRefusal) redirect(`${formPage}?msg=policy_version`);
+    // ANOTHER OPERATOR'S ASSET, under this one's slug: nothing there — the seats page says so in its own way.
+    if (cause instanceof DeskRefusal) redirect(seats);
+    if (cause instanceof InvalidRequestError) redirect(`${formPage}?msg=policy_invalid`);
+    logDriverError("platform", "recordPolicy", cause);
+    redirect(`${formPage}?msg=policy_failed`);
+  }
+  if (!recorded) redirect(`${formPage}?msg=policy_failed`);
+  // THE VERSION RIDES ALONG, NEVER ITS WORD: the seats page reads the word of that version from the history (addendum 1, I).
+  redirect(`${seats}?msg=policy_recorded&version=${recorded.version}`);
+}
+
 /**
  * THE ISSUANCE PAGE'S THREE ACTS ON AN ASSET, MOVED TO ITS TABS (desk chore
  * 4, §3): Tokenize on the Overview — on a page of its own since desk chore 7
@@ -438,7 +511,8 @@ export async function tokenizeAsset(formData: FormData): Promise<void> {
   // A POST THAT NAMES NO ASSET has nowhere to be answered: it is nobody's form.
   if (!posted.success) redirect("/");
   const assetId = posted.data;
-  const { desk, slug } = await operatorFrom(formData, session.userId, tabRefused(assetId, "overview"));
+  // W4 (ruling 6.5): THE ISSUER SEAT TOKENISES ITS OWN ASSET, beside the owner or an admin.
+  const { desk, slug } = await issuerOrAdminFrom(formData, session.userId, assetId, tabRefused(assetId, "overview"));
   const overview = assetPath(slug, assetId, "overview");
 
   const asset = (await listAssets(desk.tenantId)).find((row) => row.id === assetId);
@@ -487,7 +561,8 @@ export async function publishDraft(formData: FormData): Promise<void> {
   const fields = assetFormFields.safeParse({ slug: formData.get("slug") ?? "", assetId: formData.get("assetId") ?? "" });
   if (!fields.success) redirect("/");
   const { assetId } = fields.data;
-  const { desk, slug } = await operatorFrom(formData, session.userId, tabRefused(assetId, "offerings"));
+  // W4 (ruling 6.5): THE ISSUER SEAT PUBLISHES ITS OWN ASSET'S DRAFT, beside the owner or an admin.
+  const { desk, slug } = await issuerOrAdminFrom(formData, session.userId, assetId, tabRefused(assetId, "offerings"));
   const offeringsTab = assetPath(slug, assetId, "offerings");
 
   // THE OFFERING IS THIS ASSET'S, read under the desk — FIRST (desk chore 5): another asset's, another operator's
@@ -526,6 +601,11 @@ export async function publishDraft(formData: FormData): Promise<void> {
     if (cause instanceof SupplyExceededError) redirect(await refusedAt(`${formPage}?msg=offering_supply`, `${offeringsTab}&msg=offering_supply`));
     // P42 — a decision about a name, not a supply problem and not a fault.
     if (cause instanceof OfferingNameTakenError) redirect(await refusedAt(`${formPage}?msg=offering_name_taken`, `${offeringsTab}&msg=offering_name_taken`));
+    // R-55, RULED (W4, addendum 2, C): a crafted *not required* from the issuer seat is refused by name, never read as
+    // *required* — the seat's own page offers it no such choice.
+    if (cause instanceof IssuerSeatRequiresMediatorError) {
+      redirect(await refusedAt(`${formPage}?msg=offering_requires_mediator`, `${offeringsTab}&msg=offering_requires_mediator`));
+    }
     if (cause instanceof InvalidRequestError) redirect(await refusedAt(`${formPage}?msg=offering_invalid`, `${offeringsTab}&msg=offering_invalid`));
     // ADR-0012 invariant 4: a DECISION, logged as a refusal with its own
     // fields — never through `logServerError`, whose sentinel the smoke fails

@@ -413,6 +413,52 @@ describe.runIf(UNDER_GATE)("the desk's first writes, in words — the requiremen
     expect(decisionLine(await decisionCard("priya")), "the hold removed: the engine's line again").toEqual([LEVEL_1]);
   });
 
+  it("W4 (stop 5; addendum 1, E, H): the decision card's *duties* row where the reader whose act is open holds the issuer seat too — amber, on a referred case and on a cleared one; none for Priya, none on a closed act; under forbid the policy's own sentence", async () => {
+    await ready();
+    const PERMIT = "you hold the issuer seat on this asset — the operator's policy permits you to decide; a real operator would not";
+    const FORBID = "you hold the issuer seat on this asset — the policy forbids it since v2, and the decision is still yours until the operator revokes one of the two";
+    const dutiesOf = (html: string) => lineOf(html, "The decision", "duties");
+    // PRIYA — B's mediator, no issuer seat: her act is open and no row is drawn.
+    for (const key of ["sReferred", "sCleared"] as const) {
+      const html = await casePage("priya", S[key].id);
+      expect(actLinks(html), `${key}: Priya's act`).toEqual(["Affirm", "Refuse", "Hold"]);
+      expect(dutiesOf(html), key).toEqual([]);
+    }
+    // MARTIN — B's issuer, no membership in this world — WITHOUT B's mediator seat: the case is no page of his.
+    await expect(casePage("martin", S.sReferred.id), "no mediator seat: not a reader of B's cases").rejects.toThrow("NEXT_NOT_FOUND");
+    // …WITH IT, planted here and removed by its id (the cleared case is b's; the world is left as found).
+    const { rows } = await owner.query<{ id: string }>(
+      `insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'mediator', $3) returning id`,
+      [W.tenants.halford.id, B, W.people.martin.id],
+    );
+    const seat = rows[0]!.id;
+    try {
+      for (const key of ["sReferred", "sCleared"] as const) {
+        const html = await casePage("martin", S[key].id);
+        expect(actLinks(html), `${key}: Martin's act is open`).toEqual(["Affirm", "Refuse", "Hold"]);
+        expect(dutiesOf(html), key).toEqual([PERMIT]);
+        // AS THE MARKUP CARRIES IT: React escapes the apostrophe in "operator's".
+        expect(cardOf(html, "The decision"), `${key}: amber, A1's tone for the reader whose act it is`).toContain(
+          `<span class="text-amber-800">${PERMIT.replaceAll("'", "&#x27;")}</span>`,
+        );
+      }
+      // A CLOSED ACT, NEVER: the decided case.
+      expect(dutiesOf(await casePage("martin", S.sAffirmed.id)), "decided").toEqual([]);
+      // UNDER FORBID WITH THE OVERLAP IN PLACE: the row says so, and the act stays his (ruling 6.3; I-6 untouched).
+      await owner.query(
+        `insert into asset_policies (tenant_id, asset_id, version, duties, author_user_id, reason) values ($1, $2, 2, 'forbid', $3, 'two firms now share this asset')`,
+        [W.tenants.halford.id, B, W.people.martin.id],
+      );
+      const forbidden = await casePage("martin", S.sReferred.id);
+      expect(dutiesOf(forbidden)).toEqual([FORBID]);
+      expect(actLinks(forbidden), "never a refusal").toEqual(["Affirm", "Refuse", "Hold"]);
+    } finally {
+      await owner.query(`delete from asset_policies where tenant_id = $1 and asset_id = $2 and version > 1`, [W.tenants.halford.id, B]);
+      await owner.query(`delete from seats where id = $1`, [seat]);
+    }
+    await expect(casePage("martin", S.sReferred.id), "the seat gone: the case is no page of his again").rejects.toThrow("NEXT_NOT_FOUND");
+  });
+
   it("what a decision still owes, in words: its mediate job found by its reference — the live row the job, a failed one its history — and a refusal's money, posted or owed (addendum 2)", async () => {
     await ready();
     const decisionOf = async (key: keyof typeof S) => lineOf(await casePage("priya", S[key].id), "The decision", "decision");

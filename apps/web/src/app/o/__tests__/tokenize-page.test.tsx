@@ -43,8 +43,9 @@ import type { Pool } from "pg";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicy } from "@/db/__tests__/helpers";
 import { cellText } from "@/test/markup";
+import { type W4Asset, type W4Person, leftOfW4World, plantW4World, sweepW4World, w4World } from "@/test/w4-world";
 import { BANNERS } from "../_components/shared";
 import { ISSUER_WORDS, TOKENIZE_WORDS } from "../_components/words";
 
@@ -185,7 +186,7 @@ async function written(assetId: string): Promise<{ rows: { burst_state: string }
 
 async function sweep(): Promise<void> {
   const tenants = Object.values(TENANT);
-  for (const table of ["chain_jobs", "chain_assets", "seats", "assets", "legal_entities", "memberships"]) {
+  for (const table of ["chain_jobs", "chain_assets", "seats", "asset_policies", "assets", "legal_entities", "memberships"]) {
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenants]);
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [tenants]);
@@ -235,6 +236,8 @@ describe("desk chore 7 — the Tokenize page: the gate, the record, the act post
          values ($1, $2, $3, $4, 'bond_note', $5, $6)`,
         [assetId, tenantId, entityId, name, supply, currency],
       );
+      // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+      await plantDefaultPolicy(owner, { tenantId, assetId });
     }
     await owner.query(`insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'issuer', $4)`, [
       TENANT.halford,
@@ -309,9 +312,13 @@ describe("desk chore 7 — the Tokenize page: the gate, the record, the act post
     expect(words(html)).toContain("Tokenize 250 tokens");
   });
 
-  it("the gate — a seat holder, a stranger, another operator's owner, another operator's asset, an asset on chain and one in flight: each the one 404, the operator's own pages' sentence", async () => {
+  it("the gate — the issuer seat on another asset, a stranger, another operator's owner, another operator's asset, an asset on chain and one in flight: each the one 404, the operator's own pages' sentence", async () => {
+    // W4 (ruling 6.5): THE ISSUER SEAT'S OWN WRITE — Priya, A's issuer seat and no membership, reads A's Tokenize page,
+    // its crumb the asset alone (the seat's way in is the menu's); on E, where she holds nothing, the one 404.
+    const seat = await open("priya", SLUG.halford, ASSET.a);
+    expect(crumbOf(seat)).toEqual([[assetUrl(SLUG.halford, ASSET.a), ASSET_NAME.a]]);
     for (const [person, slug, assetId, why] of [
-      ["priya", SLUG.halford, ASSET.a, "the issuer seat on this asset — the act is the operator's"],
+      ["priya", SLUG.halford, ASSET.e, "the issuer seat on another asset"],
       ["stranger", SLUG.halford, ASSET.a, "a stranger"],
       ["ade", SLUG.halford, ASSET.a, "another operator's owner, at this operator's address"],
       ["martin", SLUG.halford, ASSET.d, "another operator's asset, at this operator's address"],
@@ -361,5 +368,64 @@ describe("desk chore 7 — the Tokenize page: the gate, the record, the act post
     }
     // ANOTHER FORM'S KEY IS NOT THIS PAGE'S: said nowhere here.
     expect(words(await open("martin", SLUG.halford, ASSET.e, { msg: "offering_currency_mismatch" }))).not.toContain(BANNERS.offering_currency_mismatch.text);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * SPEC-0005 W4 — TOKENISE, THE ISSUER SEAT'S OWN WRITE (the order's stop 7;
+ * ruling 6.5; addendum 1, K): through `issuerOrAdminFrom`. The duties world
+ * under this file's prefix, `d07e4a07` (rule 27): Nadia B's issuer seat and
+ * nothing else; Priya A's mediator; Lee a plain member.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("W4 — Tokenize for the issuer seat on its own asset: Nadia admitted on B and refused on A; a mediator's seat and a plain member refused", () => {
+  const W = w4World("d07e4a07");
+  let w4owner: Pool;
+  const slug = W.tenants.halford.slug;
+  const overview = (asset: W4Asset) => `/o/${slug}/assets/${W.assets[asset].id}?tab=overview`;
+
+  async function postW(person: W4Person, asset: W4Asset): Promise<string> {
+    who.userId = W.people[person].id;
+    who.email = W.people[person].email;
+    const body = new FormData();
+    body.set("slug", slug);
+    body.set("tokenizeAssetId", W.assets[asset].id);
+    try {
+      await tokenizeAsset(body);
+    } catch (cause) {
+      const match = /^NEXT_REDIRECT (.+)$/.exec(cause instanceof Error ? cause.message : String(cause));
+      if (match) return match[1] as string;
+      throw cause;
+    }
+    throw new Error("the act returned instead of redirecting");
+  }
+
+  const jobsOn = async (asset: W4Asset) =>
+    (await w4owner.query<{ n: number }>(`select count(*)::int as n from chain_jobs where kind = 'tokenize' and domain_ref = $1`, [W.assets[asset].id])).rows[0]!.n;
+
+  beforeAll(async () => {
+    w4owner = ownerPool();
+    await plantW4World(w4owner, W);
+  });
+
+  afterAll(async () => {
+    try {
+      await sweepW4World(w4owner, W);
+      expect(await leftOfW4World(w4owner, W)).toEqual({ tenants: 0, users: 0, policies: 0 });
+    } finally {
+      await w4owner.end();
+    }
+  });
+
+  it("refuses A for Nadia, and B for B's mediator and for a plain member — each answered on the Overview, nothing queued", async () => {
+    expect(await postW("nadia", "a")).toBe(`${overview("a")}&msg=no_tenant`);
+    expect(await postW("priya", "b")).toBe(`${overview("b")}&msg=no_tenant`);
+    expect(await postW("lee", "b")).toBe(`${overview("b")}&msg=no_tenant`);
+    expect(await jobsOn("a")).toBe(0);
+    expect(await jobsOn("b")).toBe(0);
+  });
+
+  it("admits Nadia on B: the burst queued, one job, the answer on the Overview — the owner's act, by the seat that is the asset's own", async () => {
+    expect(await postW("nadia", "b")).toBe(`${overview("b")}&msg=asset_tokenize_queued`);
+    expect(await jobsOn("b")).toBe(1);
   });
 });

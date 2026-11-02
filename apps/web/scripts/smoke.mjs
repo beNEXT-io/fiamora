@@ -226,6 +226,31 @@ const SEAT = {
   address: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}seat_address: "([^"]+)",$/m),
   ownerOnly: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}seat_owner_only: "([^"]+)",$/m),
 };
+/**
+ * W4'S WORDS — the duties policy's card, its banner, the warning and the refusal — read from their home (rule 30),
+ * the composed lines put together from the pieces the words file composes them from.
+ */
+const DUTIES = (() => {
+  const words = "../src/app/o/_components/words.ts";
+  const permit = sentenceFrom(words, /DUTIES_WORDS: Record<Duties, string> = \{ permit: "([^"]+)", forbid: "[^"]+" \};/);
+  const forbid = sentenceFrom(words, /DUTIES_WORDS: Record<Duties, string> = \{ permit: "[^"]+", forbid: "([^"]+)" \};/);
+  const overlap = sentenceFrom(words, /`\$\{person\.you \? "you hold" : `\$\{person\.name\} holds`\}( the issuer and mediator seats on this asset — )\$\{tail\}`/);
+  const permitTail = sentenceFrom(words, /warning\.duties === "permit" \? "([^"]+)"/);
+  return {
+    permit,
+    forbid,
+    card: sentenceFrom(words, /^ {2}card: "([^"]+)",$/m),
+    change: sentenceFrom(words, /^ {2}change: "([^"]+)",$/m),
+    theDefault: sentenceFrom(words, /^ {2}theDefault: "([^"]+)",$/m),
+    recorded: sentenceFrom(words, /^ {2}policy_recorded: "([^"]+)",$/m),
+    refusal: sentenceFrom(words, /^ {2}seat_duties: "([^"]+)",$/m),
+    aside: `${sentenceFrom(words, /return `(duties: )\$\{DUTIES_WORDS\[duties\]\}`;/)}${permit}`,
+    warningYou: `you hold${overlap}${permitTail}`,
+    caseRow: sentenceFrom(words, /duties\.duties === "permit"\n\s+\? "([^"]+)"/),
+  };
+})();
+/** R-55's sentence (W4, addendum 2, C, E), read from the offerings' map: the issuer seat's publish page draws it, and its crafted *not required* is answered by its code. */
+const REQUIRES_MEDIATOR = sentenceFrom("../src/app/o/_components/shared.tsx", /^ {2}offering_requires_mediator: \{ tone: "refusal", text: "([^"]+)" \},$/m);
 
 /** A string as a regular expression matches it, literally. */
 const literally = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -2912,6 +2937,30 @@ try {
     assertActionsUnbound(caseHtml, caseUrl);
     // THE CASE AWAITS ITS MEDIATOR, the run's owner: the menu counts it — Desk · 1 — as on every page.
     assertShell(caseHtml, caseUrl, tenantSlug, null, { awaiting: 1, back: [MENU.entities, entityName, assetName] });
+    // W4 (stop 5; addendum 1, C): THE *DUTIES* ROW ON THIS RUN'S REFERRED CASE, while its act is open — the run's owner,
+    // its mediator just above, given the issuer seat beside it for this one read and relieved of it by its id after, so
+    // the rest of the run reads the seats it always did. Asked of the markup a person sees (gate chore 3): amber, the
+    // decision card's second row; and gone with the seat.
+    assert(!says(caseHtml, DUTIES.caseRow), "the case says the duties row to a mediator who holds no issuer seat");
+    {
+      const [issuerSeat] = await sql(
+        `insert into seats (tenant_id, asset_id, user_id, role, granted_by)
+         select a.tenant_id, a.id, u.id, 'issuer', u.id from assets a, users u where a.id = $1 and u.email = $2
+         returning id`,
+        [assetId, email],
+      );
+      try {
+        const withDuties = markupOf(await readPage(caseUrl));
+        assert(
+          withDuties.includes(`>duties</dt><dd><div><span class="text-amber-800">${asMarkup(DUTIES.caseRow)}</span>`),
+          "the referred case's decision card draws no amber duties row for its mediator who holds the issuer seat too",
+        );
+      } finally {
+        await sql(`delete from seats where id = $1`, [issuerSeat.id]);
+      }
+      assert(!says(await readPage(caseUrl), DUTIES.caseRow), "the duties row outlived the issuer seat");
+      log("✓ the referred case's decision card says the duties row, amber, to its mediator who holds the issuer seat too — and only then (W4)");
+    }
     // THE ACT ITSELF, not merely the file: a file that rendered and offered no
     // act would keep the action out of the guard's reach — the plant's reason.
     // The case offers it as a link; its form is the act's own page's.
@@ -3489,6 +3538,170 @@ try {
     );
   }
   log("completing a sign-in on a browser holding another session writes exactly one");
+
+  // ─── SPEC-0005 W4 — the duties policy: recorded, refused, restored; the warning; the issuer seat's own writes ───
+  //
+  // ON THIS RUN'S ASSET, its owner the operator and — since W1 above — its mediator (the order §0.9; addendum 1, C, L):
+  // the Duties card at v1 (`createAsset`'s, the owner's default); forbid recorded through the policy page's form, its
+  // banner read back; the owner, A's mediator, invited to the issuer seat under forbid and refused by the policy's
+  // sentence; permit again (v3), the same invitation admitted and accepted through the link; the warning on the seats
+  // page and the Overview's Seats card. Then THE ISSUER SEAT'S OWN WRITES: a per-run person invited to the issuer seat
+  // and nothing else, through the real link — the fixture's Nadia's part — who drafts an offering on the asset and
+  // publishes it with a mediator required, a crafted *not required* refused by R-55's code (addendum 2, E), and is
+  // refused New asset and the seats page's acts. LAST BEFORE SIGNING OUT, so the owner's issuer
+  // seat touches no earlier section's reading. Every check asks the markup a person sees (gate chore 3).
+  if (smokeChainAsset) {
+    const w4Cursor = output.length;
+    const seatsUrl = `${assetUrl}/seats`;
+    const policyUrl = `${seatsUrl}/policy`;
+    const pageAs = async (url, jar) => {
+      const response = await fetch(`${ORIGIN}${url}`, { headers: { cookie: jar } });
+      assert(response.status === 200, `${url} answered ${response.status}`);
+      const html = await response.text();
+      assertActionsUnbound(html, url);
+      return html;
+    };
+    const mainOf = (html) => html.slice(html.indexOf("<main"), html.indexOf("</main>") + "</main>".length);
+    const tokenOf = (jar) => decodeURIComponent(jar.slice(jar.indexOf("=") + 1)).split(":")[1] ?? "";
+    const hopFor = async (token) =>
+      cookieNamed((await fetch(`${ORIGIN}/o/join?invite=${token}`, { redirect: "manual" })).headers.getSetCookie(), "fiamora_seat_hop").split(";")[0];
+    const amber = (html, text) => markupOf(html).includes(`<span class="text-amber-800">${asMarkup(text)}</span>`);
+    try {
+      // 1 · THE DUTIES CARD AT v1, between Live seats and the invite form, its link to the policy page.
+      const atV1 = await readPage(seatsUrl);
+      assert(atV1.includes(`<section aria-label="${DUTIES.card}"`), `${seatsUrl} draws no ${DUTIES.card} card for the owner`);
+      assert(atV1.indexOf(`<section aria-label="${DUTIES.card}"`) < atV1.indexOf(`<section aria-label="${SEAT.inviteTitle}"`), "the Duties card is not above the invite form");
+      assert(says(atV1, `${DUTIES.permit} · v1 · ${DUTIES.theDefault}`), "the Duties card's head does not say the policy in force at v1");
+      assert(atV1.includes(`href="${policyUrl}"`) && says(atV1, DUTIES.change), "the Duties card offers no way to the policy page");
+      log("the seats page's Duties card: permit with warning · v1 · the default, and Change the policy (W4)");
+
+      // 2 · FORBID, through the policy page's own form — the radios and the reason the page's, the banner read back.
+      const policyForm = await readPage(policyUrl);
+      // ORDER-FREE: React writes `checked=""` before `value="…"` on an input.
+      assert(/<input(?=[^>]*type="radio")(?=[^>]*value="permit")(?=[^>]*checked="")[^>]*>/.test(markupOf(policyForm)), "the policy page does not check the word in force");
+      const forbidDone = await submitForm(policyForm, cookie, { duties: "forbid", reason: "the smoke's own: forbid, then refused, then permit" }, policyUrl);
+      assert(forbidDone.location === `${seatsUrl}?msg=policy_recorded&version=2`, `recording forbid redirected to ${forbidDone.location}`);
+      const atV2 = await readPage(forbidDone.location);
+      assert(says(atV2, `${DUTIES.recorded} — v2, ${DUTIES.forbid}.`), "the seats page does not say the policy recorded, v2, forbid");
+      log("forbid recorded through the policy page; the seats page says Policy recorded — v2, forbid. (W4)");
+
+      // 3 · UNDER FORBID, THE OWNER — this asset's mediator — INVITED TO ITS ISSUER SEAT: refused by the policy's sentence.
+      const refused = await submitForm(atV2, cookie, { email, role: "issuer" }, seatsUrl, { near: 'name="email"' });
+      assert(refused.location === `${seatsUrl}?msg=seat_duties`, `the forbidden invitation redirected to ${refused.location}`);
+      assert(says(await readPage(refused.location), DUTIES.refusal), "the seats page does not say the policy's refusal");
+      const [{ n: forbiddenRows }] = await sql(`select count(*)::int as n from seat_invitations where asset_id = $1 and email = $2 and role = 'issuer'`, [assetId, email]);
+      assert(forbiddenRows === 0, "a forbidden invitation wrote a row");
+      log("under forbid, the mediator invited to the issuer seat is refused by the policy's sentence — nothing written (W4)");
+
+      // 4 · PERMIT AGAIN (v3) — and the same invitation admitted, and accepted through the link by the owner's session.
+      const permitDone = await submitForm(await readPage(policyUrl), cookie, { duties: "permit", reason: "back to the demo's posture" }, policyUrl);
+      assert(permitDone.location === `${seatsUrl}?msg=policy_recorded&version=3`, `recording permit again redirected to ${permitDone.location}`);
+      const admitted = await submitForm(await readPage(seatsUrl), cookie, { email, role: "issuer" }, seatsUrl, { near: 'name="email"' });
+      assert(admitted.location === seatsUrl, `the invitation under permit redirected to ${admitted.location}`);
+      const ownerToken = tokenOf((cookieNamed(admitted.cookies, "fiamora_seat_link") ?? "").split(";")[0]);
+      const accepted = await fetch(`${ORIGIN}/o/join/redeem`, { headers: { cookie: `${cookie}; ${await hopFor(ownerToken)}` }, redirect: "manual" });
+      assert((accepted.headers.get("location") ?? "").endsWith(assetUrl), `the owner's acceptance under permit redirected to ${accepted.headers.get("location")}`);
+      log("permit again (v3): the same invitation admitted and accepted — the owner holds the issuer and mediator seats (W4)");
+
+      // 5 · THE WARNING, where the overlap is read: beneath the live seats, and on the Overview's Seats card with its aside.
+      assert(amber(await readPage(seatsUrl), DUTIES.warningYou), "the seats page does not say the overlap, amber, to the person who holds both");
+      const ownerOverview = await readPage(assetUrl);
+      assert(amber(ownerOverview, DUTIES.warningYou), "the Overview's Seats card does not say the overlap, amber");
+      assert(says(ownerOverview, DUTIES.aside), "the Overview's Seats card's aside does not say the policy's word");
+      log("the warning on the seats page and the Seats card, amber, and the card's aside says duties: permit with warning (W4)");
+
+      // 6 · THE ISSUER SEAT AND NOTHING ELSE — Nadia's part: invited, the link opened cold, signed in for the seat.
+      const nadiaEmail = `smoke-nadia-${runId.toLowerCase()}@example.com`;
+      const nadiaInvited = await submitForm(await readPage(seatsUrl), cookie, { email: nadiaEmail, role: "issuer" }, seatsUrl, { near: 'name="email"' });
+      const nadiaHop = await hopFor(tokenOf((cookieNamed(nadiaInvited.cookies, "fiamora_seat_link") ?? "").split(";")[0]));
+      const nadiaCursor = output.length;
+      const nadiaAsked = await submitForm(await (await fetch(`${ORIGIN}/sign-in?flow=seat`)).text(), nadiaHop, { email: nadiaEmail });
+      const nadiaPending = cookieNamed(nadiaAsked.cookies, "fiamora_pending").split(";")[0];
+      const nadiaCode = await waitForCode(nadiaCursor);
+      const nadiaCodePage = await (await fetch(`${ORIGIN}${nadiaAsked.location}`, { headers: { cookie: `${nadiaPending}; ${nadiaHop}` } })).text();
+      const nadiaDone = await submitForm(nadiaCodePage, `${nadiaPending}; ${nadiaHop}`, { code: nadiaCode });
+      assert(nadiaDone.location === assetUrl, `the issuer seat's sign-in ended at ${nadiaDone.location}, not the asset`);
+      const nadia = cookieNamed(nadiaDone.cookies, "fiamora_session").split(";")[0];
+      const nadiaDesk = await pageAs(`/o/${tenantSlug}/desk`, nadia);
+      assert(says(nadiaDesk, assetName) && says(nadiaDesk, "issuer"), "the issuer seat's Desk does not list the asset as its issuer");
+      log("the issuer seat — nobody's member — signs in through the link and reads its Desk: the asset, issuer (W4)");
+
+      // 7 · ITS OWN WRITES: a draft through the New offering form, published through its own page — the Offerings tab draws both.
+      const nadiaTab = await pageAs(offeringsUrl, nadia);
+      assert(nadiaTab.includes(`href="${newOfferingUrl}"`), "the Offerings tab offers the issuer seat no New offering");
+      const nadiaName = `${offeringName} issuer seat's draft`;
+      const nadiaForm = await pageAs(newOfferingUrl, nadia);
+      const nadiaDrafted = await submitForm(
+        nadiaForm,
+        nadia,
+        { marketplaceId: optionValueByLabel(nadiaForm, "marketplaceId", "Smoke Market"), name: nadiaName, pricePerToken: "2.00", tokensOffered: "10" },
+        newOfferingUrl,
+      );
+      assert(nadiaDrafted.location.includes("msg=offering_created"), `the issuer seat's draft redirected to ${nadiaDrafted.location}`);
+      const [nadiaOffering] = await sql(`select id from offerings where name = $1`, [nadiaName]);
+      assert(nadiaOffering, "the issuer seat's draft is not in the database");
+      const nadiaPublishUrl = publishHrefFrom(await pageAs(offeringsUrl, nadia), nadiaOffering.id);
+      const nadiaPublishPage = await pageAs(nadiaPublishUrl, nadia);
+      const nadiaRuleset = optionValueByLabel(nadiaPublishPage, "rulesetVersion", `Professional only ${runId}`);
+      const nadiaNear = { near: `name="offeringId" value="${nadiaOffering.id}"` };
+      // R-55, RULED (addendum 2, C, E): the seat's page offers the one choice — a mediator required, checked — and the
+      // ruling's sentence beneath it. ORDER-FREE: React writes `checked=""` before `value="…"` on an input.
+      const seatChoices = [...markupOf(nadiaPublishPage).matchAll(/<input(?=[^>]*type="radio")[^>]*>/g)].map(([tag]) => tag);
+      assert(
+        seatChoices.length === 1 && /value="true"/.test(seatChoices[0]) && /checked=""/.test(seatChoices[0]),
+        `the issuer seat's publish page offers ${seatChoices.length} choices, not a mediator required alone and checked`,
+      );
+      assert(says(nadiaPublishPage, REQUIRES_MEDIATOR), "the issuer seat's publish page does not say an issuer seat publishes with a mediator required");
+      // A DIRECT POST OF *NOT REQUIRED* from her session — her own form, a value it does not offer — answered by the
+      // ruling's code, as the forged invitation below is by `seat_owner_only`; the draft still a draft.
+      const nadiaCrafted = await submitForm(
+        nadiaPublishPage,
+        nadia,
+        { rulesetVersion: nadiaRuleset, mediatorRequired: "false", mediatorRequirementReason: "a crafted post asks for no review" },
+        nadiaPublishUrl,
+        nadiaNear,
+      );
+      assert(nadiaCrafted.location.endsWith(`${nadiaPublishUrl}?msg=offering_requires_mediator`), `the issuer seat's crafted not required redirected to ${nadiaCrafted.location}`);
+      const [{ status: nadiaStill }] = await sql(`select status from offerings where id = $1`, [nadiaOffering.id]);
+      assert(nadiaStill === "draft", `the issuer seat's crafted not required left the offering ${nadiaStill}`);
+      log("the issuer seat's publish page offers a mediator required alone; a crafted not required is refused by the ruling's code (W4, R-55)");
+      const nadiaPublished = await submitForm(
+        nadiaPublishPage,
+        nadia,
+        { rulesetVersion: nadiaRuleset, mediatorRequired: "true", mediatorRequirementReason: "the issuer seat's own tranche: a mediator reviews every subscription" },
+        nadiaPublishUrl,
+        nadiaNear,
+      );
+      assert(nadiaPublished.location.includes("msg=offering_published"), `the issuer seat's publish redirected to ${nadiaPublished.location}`);
+      const [nadiaLive] = await sql(`select status, mediator_required from offerings where id = $1`, [nadiaOffering.id]);
+      assert(nadiaLive?.status === "live" && nadiaLive.mediator_required === true, `the issuer seat's offering is ${nadiaLive?.status}, mediator required ${nadiaLive?.mediator_required}`);
+      log("the issuer seat drafts an offering on its own asset and publishes it, a mediator required, each through its own page (W4)");
+
+      // 8 · EVERYTHING ELSE STAYS THE OPERATOR'S: New asset is no page of the seat's; the seats page offers it no act.
+      const newAssetUrl = `${entityUrl}/assets/new`;
+      const newAsset = await fetch(`${ORIGIN}${newAssetUrl}`, { headers: { cookie: nadia }, redirect: "manual" });
+      assert(newAsset.status === 404, `${newAssetUrl} answered ${newAsset.status} to the issuer seat`);
+      const nadiaSeats = mainOf(await pageAs(seatsUrl, nadia));
+      assert(!/\baction=/.test(markupOf(nadiaSeats)), `${seatsUrl} offers the issuer seat a form`);
+      const forged = await submitForm(await readPage(seatsUrl), nadia, { email: `smoke-nadia-forged-${runId.toLowerCase()}@example.com`, role: "auditor" }, seatsUrl, { near: 'name="email"' });
+      assert(forged.location.endsWith(`${seatsUrl}?msg=seat_owner_only`), `the issuer seat's forged invite redirected to ${forged.location}`);
+      assertNoServerErrors(w4Cursor, "the duties policy recorded, refused and restored, and the issuer seat's own writes");
+      log("New asset and the seats page's acts stay the operator's: the issuer seat is refused both (W4)");
+    } finally {
+      // THE POLICY RESTORED, whatever the run reached: a fourth record, the owner's, if forbid still stands (the order §0.9).
+      const [current] = await sql(
+        `select version, duties from asset_policies where asset_id = $1 order by version desc limit 1`,
+        [assetId],
+      );
+      if (current?.duties === "forbid") {
+        await sql(
+          `insert into asset_policies (tenant_id, asset_id, version, duties, author_user_id, reason)
+           select a.tenant_id, a.id, $2, 'permit', u.id, 'the smoke''s finally: back to permit' from assets a, users u where a.id = $1 and u.email = $3`,
+          [assetId, current.version + 1, email],
+        );
+      }
+    }
+  }
 
 
   // 20. SIGNING OUT CLEARS EVERY CREDENTIAL, and it cleared two of five.

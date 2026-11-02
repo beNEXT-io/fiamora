@@ -57,7 +57,7 @@ import { sql } from "drizzle-orm";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { withTenant } from "@/db";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicies } from "@/db/__tests__/helpers";
 import {
   DeskRefusal,
   listAssetOfferings,
@@ -186,7 +186,7 @@ async function sweep(): Promise<void> {
   const failures: unknown[] = [];
   const run = (text: string, values: unknown[]) =>
     owner.query(text, values).catch((cause: unknown) => void failures.push(cause));
-  for (const table of ["chain_assets", "seats", "offerings", "marketplaces", "assets", "legal_entities", "memberships"]) {
+  for (const table of ["chain_assets", "seats", "offerings", "marketplaces", "asset_policies", "assets", "legal_entities", "memberships"]) {
     await run(`delete from ${table} where tenant_id = any($1::uuid[])`, [TENANTS]);
   }
   await run(`delete from tenants where id = any($1::uuid[])`, [TENANTS]);
@@ -251,6 +251,8 @@ beforeAll(async () => {
       ASSET.cinecity, TENANT.abc, ENTITY.cinecity, ASSET_NAME.cinecity, at(2),
     ],
   );
+  // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+  await plantDefaultPolicies(owner, [TENANT.halford, TENANT.abc]);
   // B is tokenised; A and C are not — the pair that diverges on the facts line
   // and on whether the Overview carries the chain panel.
   await owner.query(

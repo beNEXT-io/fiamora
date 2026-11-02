@@ -4,17 +4,34 @@ import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { getSession } from "@/auth";
 import { SEAT_LINK_ROUTE, readSeatLink } from "@/app/_lib/seat-link-cookie";
-import { ownsOrAdministers, readDeskOperator, readSeatLinkInvitation, readSeatStrip, resolveAsset } from "@/modules/platform";
+import {
+  AssetPolicyMissing,
+  dutiesWarning,
+  listAssetSeats,
+  ownsOrAdministers,
+  policyHistory,
+  readDeskOperator,
+  readSeatLinkInvitation,
+  readSeatStrip,
+  resolveAsset,
+} from "@/modules/platform";
+import { Toned } from "../../../../_components/toned";
 import { ClearFlash } from "../../../../_components/clear-flash";
 import { deskAt, entitiesAt, refusalToNull } from "../../../../_components/offering-desk";
-import { assetPath, entitiesPath, entityPath, revokeSeatPath, withdrawInvitationPath } from "../../../../_components/operator-form";
+import { assetPath, entitiesPath, entityPath, policyPath, revokeSeatPath, withdrawInvitationPath } from "../../../../_components/operator-form";
 import { PageHeader } from "../../../../_components/page-header";
 import { Card, StatusLine, inputClass, submitClass } from "../../../../_components/shared";
 import { Table, type TableColumn } from "../../../../_components/table";
 import {
   ISSUER_WORDS,
+  POLICY_COLUMNS,
+  POLICY_WORDS,
   SEAT_COLUMNS,
   SEAT_WORDS,
+  dutiesWarningLines,
+  policyCells,
+  policyHead,
+  policyRecordedBanner,
   grantedCell,
   invitationStateCell,
   invitationWhen,
@@ -80,8 +97,8 @@ export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = { robots: { index: false, follow: false } };
 
-/** Parsed, not indexed: the one key this page answers. Anything else is ignored, not refused. */
-const seatsSearchParams = z.object({ msg: z.string().optional() });
+/** Parsed, not indexed: the keys this page answers — and, beside the policy's, the version it recorded (W4). Anything else is ignored, not refused. */
+const seatsSearchParams = z.object({ msg: z.string().optional(), version: z.string().optional() });
 
 /** The tables' widths — the drawing's columns less the cell's own 16 px (A2, A3); the last of each takes the rest. */
 const columns = (labels: readonly string[], widths: readonly (string | undefined)[]): TableColumn[] =>
@@ -89,6 +106,8 @@ const columns = (labels: readonly string[], widths: readonly (string | undefined
 const LIVE = columns(SEAT_COLUMNS.live, ["300px", "100px", "320px"]);
 const INVITATIONS = columns(SEAT_COLUMNS.invitations, ["200px", "90px", "308px", "176px"]);
 const REVOKED = columns(SEAT_COLUMNS.revoked, ["200px", "90px", "300px"]);
+/** W4: the Duties card's history — the reason the column that takes the rest, the clock the When column's measure. */
+const POLICY = columns(POLICY_COLUMNS, ["60px", "150px", "160px", undefined, "176px"]);
 
 export default async function SeatsPage({
   params,
@@ -137,6 +156,19 @@ export default async function SeatsPage({
   const inviteAnswer = message !== null && (SEAT_INVITE_ANSWERS as readonly string[]).includes(message) ? message : null;
   const headAnswer = message !== null && inviteAnswer === null ? message : null;
 
+  // THE DUTIES POLICY (W4, ruling 6.4): every version, newest first — the Duties card's, and the banner's word after the
+  // act. An asset without one is a broken row, and the page fails loudly (addendum 1, A).
+  const history = await policyHistory(desk.tenantId, asset.assetId);
+  const [current] = history;
+  if (!current) throw new AssetPolicyMissing(asset.assetId);
+  // THE BANNER AFTER THE ACT READS THE VERSION FROM THE HISTORY, never its word from the address (addendum 1, I): a
+  // version that is not there — a crafted `?version=9` — prints nothing.
+  const recorded =
+    query.success && query.data.msg === "policy_recorded" ? (history.find((policy) => String(policy.version) === query.data.version) ?? null) : null;
+  // THE WARNING (W4, ruling 6.2): whoever holds the issuer and mediator seats here, under the policy in force — for
+  // everyone the page admits, *you hold …* to that person. None where nobody does: the page reads as it did before W4.
+  const warning = dutiesWarningLines(dutiesWarning(current, await listAssetSeats(desk, asset.assetId), session.userId));
+
   return (
     <main className="flex flex-col gap-4">
       <PageHeader crumb={crumb} title={seatsTitle(asset.name)} facts={SEAT_WORDS.pageSentence} />
@@ -144,6 +176,7 @@ export default async function SeatsPage({
         <ClearFlash />
       </Suspense>
       {headAnswer ? <StatusLine>{SEAT_WORDS[headAnswer]}</StatusLine> : null}
+      {recorded ? <StatusLine>{policyRecordedBanner(recorded.version, recorded.duties)}</StatusLine> : null}
 
       <Card title={SEAT_WORDS.liveSeats}>
         {strip.live.length === 0 ? (
@@ -162,7 +195,31 @@ export default async function SeatsPage({
             }))}
           />
         )}
+        {/* W4: THE OVERLAP, SAID BENEATH THE SEATS — in amber, the one tone kept for a state that needs a person; never modal. */}
+        {warning.map((line) => (
+          <p key={line}>
+            <Toned line={{ text: line, tone: "amber" }} />
+          </p>
+        ))}
       </Card>
+
+      {/* W4 (ruling 6.4): THE FIFTH CARD, *DUTIES*, for the owner or an admin — between the seats it governs and the form
+          that grants them. Its head the policy in force and the way to change it; its body every version, newest first. */}
+      {holdsOperator ? (
+        <Card
+          title={POLICY_WORDS.card}
+          aside={
+            <>
+              <span>{policyHead(current)}</span> ·{" "}
+              <a href={policyPath(operator.slug, asset.assetId)} className="text-neutral-900 underline underline-offset-4">
+                {POLICY_WORDS.change}
+              </a>
+            </>
+          }
+        >
+          <Table cols={POLICY} rows={history.map((policy) => ({ key: String(policy.version), cells: policyCells(policy) }))} />
+        </Card>
+      ) : null}
 
       {holdsOperator ? (
         <Card title={SEAT_WORDS.inviteTitle}>

@@ -12,7 +12,9 @@ import {
   countHolders,
   countOrdersForAsset,
   listAssetOfferings,
+  dutiesWarning,
   listAssetSeats,
+  policyOf,
   listAttestations,
   listMarketplaces,
   listMediationQueue,
@@ -82,6 +84,8 @@ import {
   type OnChainCardView,
   termsCardView,
   type TermsCardView,
+  dutiesWarningLines,
+  seatsCardDuties,
   seatsCardLink,
   seatsCardRow,
   supplyCard,
@@ -233,11 +237,18 @@ export default async function AssetPage({
   // Everything on the page is read under the desk's tenant, by the resolver's
   // seats. The header — the operator, the person — is the shell's (W3).
   const holdsOperator = ownsOrAdministers(desk);
+  // W4 (ruling 6.5): THE ISSUER SEAT'S OWN WRITES — a new offering, publishing a draft, tokenising — are drawn for the
+  // operator AND the live issuer seat on this asset (the resolver's roles); everything else on the page stays the
+  // operator's (`holdsOperator`), the compiler's and the marketplace's ways included.
+  const issues = asset.roles.includes("issuer");
+  const writesOwnAsset = holdsOperator || issues;
   const [operator, offerings] = await Promise.all([readDeskOperator(desk), listAssetOfferings(desk, asset.assetId)]);
   const { tabs, open } = tabsFor({ roles: asset.roles, holdsOperator }, requested);
 
-  // THE SEATS CARD'S PEOPLE (desk chore 6, §3.1), read only when the Overview is open — the card is the Overview's.
+  // THE SEATS CARD'S PEOPLE (desk chore 6, §3.1), read only when the Overview is open — the card is the Overview's; and
+  // the asset's duties policy beside them (W4, ruling 6.4), whose word the card's aside says.
   const seats = open === "overview" ? await listAssetSeats(desk, asset.assetId) : [];
+  const policy = open === "overview" ? await policyOf(desk.tenantId, asset.assetId) : null;
 
   // THE QUEUE, read only when the Settlements tab is open — its three readers
   // are what open it (desk chore 8c), and `listMediationQueue` asks the same
@@ -333,7 +344,8 @@ export default async function AssetPage({
     onChain = onChainCardView({
       panel,
       inFlight,
-      holdsOperator,
+      // THE TOKENIZE ASIDE'S READER (W4): the operator, or the issuer seat on this asset — the card reads this for that alone.
+      holdsOperator: writesOwnAsset,
       tokenizeHref: tokenizePath(operator.slug, asset.assetId),
       evidenceHref: evidencePath(operator.slug, asset.assetId),
       now,
@@ -357,8 +369,8 @@ export default async function AssetPage({
   }
 
   // WHAT THE OFFERINGS TAB SAYS COMES FIRST, a holder's: whether the shelf holds a version to pin, and a marketplace exists to offer on.
-  const shelf = open === "offerings" && holdsOperator ? (await listRulesets(desk.tenantId)).filter((ruleset) => ruleset.status === "available") : [];
-  const venues = open === "offerings" && holdsOperator ? await listMarketplaces(desk.tenantId) : [];
+  const shelf = open === "offerings" && writesOwnAsset ? (await listRulesets(desk.tenantId)).filter((ruleset) => ruleset.status === "available") : [];
+  const venues = open === "offerings" && writesOwnAsset ? await listMarketplaces(desk.tenantId) : [];
 
   // THE ORDERS TAB: every order across the offerings, one list, newest first.
   const orderRows = orderPages
@@ -463,7 +475,7 @@ export default async function AssetPage({
         </ul>
       </nav>
 
-      {open === "overview" && onChain && terms ? (
+      {open === "overview" && onChain && terms && policy ? (
         <>
           <Banner code={bannerFor(banner, "asset_") ?? pageWide} />
           <OverviewTab
@@ -472,6 +484,8 @@ export default async function AssetPage({
             seats={{
               rows: seats.map((seat) => ({ key: seat.userId, ...seatsCardRow(seat, session.userId) })),
               link: { text: seatsCardLink(holdsOperator), href: seatsPath(operator.slug, asset.assetId) },
+              duties: seatsCardDuties(policy.duties),
+              warning: dutiesWarningLines(dutiesWarning(policy, seats, session.userId)),
             }}
           />
         </>
@@ -483,11 +497,11 @@ export default async function AssetPage({
               key: offering.id,
               cells: offeringCells(offering, {
                 href: offeringPath(operator.slug, asset.assetId, offering.id),
-                // A DRAFT'S ACT, ITS OWN PAGE (desk chore 5): a holder of the operator's; the issuer seat reads and does not write.
-                publishHref: holdsOperator && offering.status === "draft" ? publishPath(operator.slug, asset.assetId, offering.id) : null,
+                // A DRAFT'S ACT, ITS OWN PAGE (desk chore 5): the operator's — and since W4 (ruling 6.5) the issuer seat's on its own asset.
+                publishHref: writesOwnAsset && offering.status === "draft" ? publishPath(operator.slug, asset.assetId, offering.id) : null,
               }),
             }))}
-            newOffering={holdsOperator && venues.length > 0 ? newOfferingPath(operator.slug, asset.assetId) : null}
+            newOffering={writesOwnAsset && venues.length > 0 ? newOfferingPath(operator.slug, asset.assetId) : null}
             compileFirst={
               holdsOperator && shelf.length === 0 && offerings.some((offering) => offering.status === "draft") ? newRulesetPath(operator.slug) : null
             }

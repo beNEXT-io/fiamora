@@ -15,7 +15,7 @@
  */
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ASSET_A, cleanup, ownerPool, seedIssuance, seedTwoTenants, TENANT_A } from "@/db/__tests__/helpers";
+import { ASSET_A, cleanup, ownerPool, plantDefaultPolicy, seedIssuance, seedTwoTenants, TENANT_A } from "@/db/__tests__/helpers";
 import { listOwnHoldings } from "../index";
 
 /**
@@ -68,6 +68,8 @@ describe("listOwnHoldings — the investor's holdings, the name from platform, t
        select $1, tenant_id, legal_entity_id, 'A Alpha Preference', instrument_type, 500 from assets where id = $2`,
       [ASSET_DECOY, ASSET_A],
     );
+    // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicy(owner, { tenantId: TENANT_A, assetId: ASSET_DECOY });
     await owner.query(`update assets set name = name where id = $1`, [ASSET_A]);
     const { rows: heap } = await owner.query(
       `select name from assets where tenant_id = $1 order by ctid limit 1`,
@@ -118,6 +120,7 @@ describe("listOwnHoldings — the investor's holdings, the name from platform, t
     await owner.query(`delete from participations where tenant_id = $1`, [TENANT_A]);
     await owner.query(`delete from invitations where tenant_id = $1`, [TENANT_A]);
     await owner.query(`delete from users where email like 'platform-holdings-%@example.invalid'`);
+    await owner.query(`delete from asset_policies where asset_id = $1`, [ASSET_DECOY]);
     await owner.query(`delete from assets where id = $1`, [ASSET_DECOY]);
     await cleanup(owner);
     await owner.end();

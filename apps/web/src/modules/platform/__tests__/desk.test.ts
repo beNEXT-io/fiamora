@@ -41,7 +41,7 @@ import { sql } from "drizzle-orm";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { withTenant, withUser } from "@/db";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicies } from "@/db/__tests__/helpers";
 import { SRC, code } from "@/test/source-scan";
 import {
   type Desk,
@@ -177,6 +177,7 @@ async function sweep(): Promise<void> {
     "participations",
     "invitations",
     "marketplaces",
+    "asset_policies",
     "assets",
     "legal_entities",
     "memberships",
@@ -264,6 +265,8 @@ beforeAll(async () => {
       ASSET.third, TENANT.third, ENTITY.third, at(3),
     ],
   );
+  // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+  await plantDefaultPolicies(owner, [TENANT.halford, TENANT.abc, TENANT.third]);
   // B is tokenised; A and C are not — the pair that diverges on the card.
   await owner.query(
     `insert into chain_assets (id, tenant_id, asset_id, on_chain_asset_id, code, decimals, supply, burst_state, created_at)

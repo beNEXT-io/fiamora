@@ -41,7 +41,7 @@
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicies } from "@/db/__tests__/helpers";
 import {
   type Desk,
   DeskRefusal,
@@ -120,7 +120,7 @@ async function census() {
 }
 
 async function sweep(): Promise<void> {
-  for (const table of ["events", "seat_invitations", "seats", "assets", "legal_entities", "memberships"]) {
+  for (const table of ["events", "seat_invitations", "seats", "asset_policies", "assets", "legal_entities", "memberships"]) {
     const { rows } = await owner.query<{ present: boolean }>(`select to_regclass($1) is not null as present`, [`public.${table}`]);
     if (!rows[0]?.present) continue;
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [TENANTS]);
@@ -158,6 +158,8 @@ describe("W3 (d), (e), (f) — seat invitations in platform: the mint, the redee
               ($5, $6, $7, 'W3 Seats Cinecity Fund units', 'fund_unit', 100000)`,
       [ASSET.a, TENANT.halford, ENTITY.halford, ASSET.b, ASSET.c, TENANT.abc, ENTITY.abc],
     );
+    // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicies(owner, [TENANT.halford, TENANT.abc]);
     // Priya mediates B; Tom audits A; Martin issues A; Carl audits A and holds nothing else anywhere; Ade issues C at ABC.
     for (const [seatId, tenantId, assetId, userId, role, grantedBy] of [
       [SEAT.priyaB, TENANT.halford, ASSET.b, PERSON.priya, "mediator", PERSON.martin],

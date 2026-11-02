@@ -1,7 +1,10 @@
 /**
- * THE DESK'S FIXTURE — two operators, three assets, four people and their
+ * THE DESK'S FIXTURE — two operators, three assets, five people and their
  * seats (SPEC-0005 C1a; `docs/specs/SPEC-0005-seat-model.md` §4, the brief's
- * list of people and e-mails).
+ * list of people and e-mails; W4 added the fifth, Nadia K. — an officer of
+ * Riverside Developments Ltd, issuer on B and nothing else, so the demo shows a
+ * professional who is not the operator doing the issuer's work — and each
+ * asset's v1 duties policy, `permit`, the platform's).
  *
  *   FIXTURE_DATABASE=fiamora pnpm fixture:desk
  *
@@ -18,8 +21,8 @@
  *   1. PRODUCTION. `NODE_ENV=production` is refused first and without looking
  *      at anything else — the stub identity provider's precedent: it refuses
  *      to CONSTRUCT, it does not carry a comment saying "dev only". A demo
- *      operator with four people who sign in by reading a console is not a
- *      degraded fixture in production; it is four open doors.
+ *      operator with five people who sign in by reading a console is not a
+ *      degraded fixture in production; it is five open doors.
  *   2. NO OWNER URL. Seeding is the owner's (ADR-0010); there is no fallback.
  *   3. A HOST THAT IS NOT LOCAL. `db:replay`'s rail, and without its `--force`:
  *      there is no throwaway cloud cluster that needs a demo operator.
@@ -212,6 +215,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 
+import { FIXTURE_DEFAULT_REASON, plantDefaultPolicy } from "./_default-policy.mjs";
 import { databaseName, sourceOf, targetLine } from "./_gate-target.mjs";
 import { HEARTBEAT_SQL, heartbeatRefusal } from "./_gateway-live.mjs";
 
@@ -252,6 +256,9 @@ export function deskFixture({
     priya: { id: id("0002", "02"), email: `priya@halford.${emailSuffix}`, displayName: "Priya S." },
     tom: { id: id("0002", "03"), email: `tom@halford.${emailSuffix}`, displayName: "Tom R." },
     ade: { id: id("0002", "04"), email: `ade@abc.${emailSuffix}`, displayName: "Ade O." },
+    // W4 (ruling 6.7): an officer of Riverside Developments Ltd — issuer on B and nothing else at Halford: no
+    // membership, no other seat. The professional who is not the operator, doing the issuer's own writes (3.5).
+    nadia: { id: id("0002", "05"), email: `nadia@halford.${emailSuffix}`, displayName: "Nadia K." },
   };
   const memberships = [
     { id: id("0003", "01"), operator: "halford", person: "martin", role: "owner", createdAt: at(2) },
@@ -270,6 +277,11 @@ export function deskFixture({
     B: { id: id("0005", "0b"), operator: "halford", entity: "riverside", name: "Riverside Loan Notes", instrument: "bond_note", supply: "1000", createdAt: at(11) },
     C: { id: id("0005", "0c"), operator: "abc", entity: "cinecity", name: "Cinecity Fund units", instrument: "fund_unit", supply: "100000", createdAt: at(12) },
   };
+  // W4 (addendum 1, A): EACH ASSET'S V1 DUTIES POLICY — `permit`, the platform's (author null), in the fixture's own
+  // words, written beside the asset as 0064 writes one for every asset that exists. Group `0028`, the asset's letter.
+  const policies = Object.fromEntries(
+    Object.entries(assets).map(([key, asset]) => [key, { id: id("0028", `0${key.toLowerCase()}`), asset: key, createdAt: asset.createdAt }]),
+  );
   // ABC's marketplace, and Tom's place on it. Not a seat — that is the point.
   const marketplace = { id: id("0006", "01"), operator: "abc", name: "ABC Fintech", slug: `${slugPrefix}abc-fintech`, createdAt: at(13) };
   const invitation = {
@@ -283,9 +295,12 @@ export function deskFixture({
     redeemedAt: at(20),
   };
   const participation = { id: id("0008", "01"), person: "tom", createdAt: at(20) };
-  // Martin holds issuer AND mediator on A on purpose (the demo operator permits
-  // it; nothing is said about it until W4). Priya holds seats in both
-  // operators. Ade holds none.
+  // Martin holds issuer AND mediator on A on purpose: the demo operator permits
+  // it, and since W4 the desk says so — the warning on A's seats page, its
+  // Seats card and, where his act is open, its case page. Priya holds seats in
+  // both operators. Ade holds none. NADIA (W4) holds B's issuer seat and nothing
+  // else, granted by Martin — seat `0a`, because `09` is Tom's revoked seat on C
+  // (`revokedSeat` below; addendum 1, D).
   const seats = [
     ["01", "martin", "A", "issuer"],
     ["02", "martin", "A", "mediator"],
@@ -295,6 +310,7 @@ export function deskFixture({
     ["06", "priya", "B", "auditor"],
     ["07", "priya", "C", "mediator"],
     ["08", "tom", "A", "auditor"],
+    ["0a", "nadia", "B", "issuer"],
   ].map(([n, person, asset, role], index) => ({
     id: id("0009", n),
     person,
@@ -768,6 +784,7 @@ export function deskFixture({
     memberships,
     entities,
     assets,
+    policies,
     marketplace,
     invitation,
     participation,
@@ -908,6 +925,17 @@ export async function plant(client, fixture) {
          values ($1, $2, $3, $4, $5, $6, $7)`,
         [asset.id, tenantId, entityId, asset.name, asset.instrument, asset.supply, asset.createdAt],
       );
+    }
+  }
+
+  // W4 (addendum 1, A): EACH ASSET'S V1, by its natural key — (tenant, asset, version 1). On a database 0064 found
+  // the assets on, the migration's row is FOUND and left as it is; on a replayed one the fixture's is PLANTED.
+  for (const [key, policy] of Object.entries(fixture.policies ?? {})) {
+    const asset = assets[key];
+    const tenantId = operators[asset.operator].id;
+    const existing = await one(`select id from asset_policies where tenant_id = $1 and asset_id = $2 and version = 1`, [tenantId, asset.id]);
+    if (settle(policy, existing, `duties policy v1 on ${asset.name}`)) {
+      await plantDefaultPolicy(client, { tenantId, assetId: asset.id, reason: FIXTURE_DEFAULT_REASON, id: policy.id, createdAt: policy.createdAt });
     }
   }
 
@@ -1116,7 +1144,7 @@ export async function readBack(client, fixture) {
       `select s.user_id, s.role, a.name as asset, t.slug as operator
          from seats s join assets a on a.id = s.asset_id join tenants t on t.id = s.tenant_id
         where s.user_id = any($1::uuid[]) and s.tenant_id = any($2::uuid[]) and s.revoked_at is null
-        order by a.created_at, a.id`,
+        order by a.created_at, a.id, s.granted_at, s.id`,
       [userIds, tenantIds],
     )
   ).rows;

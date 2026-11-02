@@ -3,10 +3,10 @@ import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { currencyLabel } from "@/modules/ledger";
-import { listMarketplaces, ownsOrAdministers, readDeskOperator } from "@/modules/platform";
+import { listMarketplaces, ownsOrAdministers, readDeskOperator, resolveAsset } from "@/modules/platform";
 import { ClearFlash } from "../../../../../_components/clear-flash";
-import { assetsAt, deskAt, entitiesAt } from "../../../../../_components/offering-desk";
-import { assetPath, entitiesPath, entityPath, newMarketplacePath } from "../../../../../_components/operator-form";
+import { deskAt, refusalToNull } from "../../../../../_components/offering-desk";
+import { admitted, assetPath, entitiesPath, entityPath, newMarketplacePath } from "../../../../../_components/operator-form";
 import { PageHeader } from "../../../../../_components/page-header";
 import {
   Banner,
@@ -40,9 +40,11 @@ const PRICE_SYMBOL = currencyLabel("GBP");
  * Offerings tab. Where no marketplace exists, the sentence that says one
  * comes first, and the way to it, instead of a form that cannot succeed.
  *
- * THE OWNER'S OR AN ADMIN'S: the issuer seat reads the Offerings tab and
- * writes nothing (the brief §6.5), so it meets the one refusal here. An asset
- * that is not this desk's is the same refusal — found among `assetsAt`'s rows.
+ * THE OWNER'S, AN ADMIN'S, AND SINCE W4 (ruling 6.5) THE ISSUER SEAT'S ON ITS
+ * OWN ASSET (`admitted`, the Offerings tab's predicate) — its crumb the asset
+ * alone. A seat elsewhere, a mediator's or an auditor's seat, a plain member
+ * and an asset that is not this desk's meet the one refusal — the asset read
+ * alone, by `resolveAsset` (W4 commit 8b), never from the operator's lists.
  */
 export const dynamic = "force-dynamic";
 
@@ -60,35 +62,37 @@ export default async function NewOfferingPage({
 
   const { slug, assetId } = await params;
   const desk = await deskAt(session.userId, slug);
-  if (!desk || !ownsOrAdministers(desk)) notFound();
+  // W4 (ruling 6.5): THE ISSUER SEAT'S OWN WRITE — the owner, an admin, or the live issuer seat on THIS asset.
+  if (!desk || !admitted(desk, assetId)) notFound();
+  const holdsOperator = ownsOrAdministers(desk);
 
-  const [operator, assets, entities, venues] = await Promise.all([
+  // THE ASSET ALONE, AND ITS ISSUER OF RECORD (W4 commit 8b): `resolveAsset`, as every other page under the asset reads
+  // it — never the shell's lists of the operator's every asset and entity, which the issuer seat may not read and which,
+  // awaited here, `next dev` carried into the page's source. A missing entity is the one refusal: the read joins it.
+  const [operator, asset, venues] = await Promise.all([
     readDeskOperator(desk),
-    assetsAt(desk),
-    entitiesAt(desk),
+    resolveAsset(desk, assetId).catch(refusalToNull),
     listMarketplaces(desk.tenantId),
   ]);
-  const asset = assets.find((row) => row.id === assetId);
   if (!asset) notFound();
-  const entity = entities.find((row) => row.id === asset.legalEntityId);
-  // A SAME-TENANT KEY: an asset's entity is always there — and if it ever is not, the one sentence, never a 500.
-  if (!entity) notFound();
 
   const parsed = issuanceSearchParams.safeParse(await searchParams);
   const msg = parsed.success ? parsed.data.msg : undefined;
   const venue = choiceOf(venues.length, "Select a marketplace…");
-  const back = assetPath(operator.slug, asset.id, "offerings");
+  const back = assetPath(operator.slug, asset.assetId, "offerings");
+  // THE CRUMB, the asset's ancestors for the owner or an admin; THE ASSET ALONE for the issuer seat (`offeringTrail`'s precedent).
+  const assetCrumb = { text: asset.name, href: assetPath(operator.slug, asset.assetId) };
+  const crumb = holdsOperator
+    ? [
+        { text: ISSUER_WORDS.legalEntities, href: entitiesPath(operator.slug) },
+        { text: asset.issuerOfRecord, href: entityPath(operator.slug, asset.legalEntityId) },
+        assetCrumb,
+      ]
+    : [assetCrumb];
 
   return (
     <main className="flex flex-col gap-4">
-      <PageHeader
-        crumb={[
-          { text: ISSUER_WORDS.legalEntities, href: entitiesPath(operator.slug) },
-          { text: entity.legalName, href: entityPath(operator.slug, entity.id) },
-          { text: asset.name, href: assetPath(operator.slug, asset.id) },
-        ]}
-        title={ISSUER_WORDS.newOffering}
-      />
+      <PageHeader crumb={crumb} title={ISSUER_WORDS.newOffering} />
 
       <Banner code={bannerFor(msg, "offering_")} />
       {msg === "no_tenant" || msg === "failed" ? <Banner code={msg} /> : null}
@@ -103,14 +107,17 @@ export default async function NewOfferingPage({
       {venues.length === 0 ? (
         <Blocked>
           {ISSUER_WORDS.marketplaceFirst}{" "}
-          <a href={newMarketplacePath(operator.slug)} className="underline underline-offset-4">
-            {ISSUER_WORDS.newMarketplace}
-          </a>
+          {/* THE WAY TO IT IS THE OPERATOR'S (W4): marketplaces stay the owner's or an admin's — a seat reads the sentence. */}
+          {holdsOperator ? (
+            <a href={newMarketplacePath(operator.slug)} className="underline underline-offset-4">
+              {ISSUER_WORDS.newMarketplace}
+            </a>
+          ) : null}
         </Blocked>
       ) : (
         <form action={draftOffering} className={formClass}>
           <input type="hidden" name="slug" value={operator.slug} />
-          <input type="hidden" name="assetId" value={asset.id} />
+          <input type="hidden" name="assetId" value={asset.assetId} />
 
           <label htmlFor="marketplaceId" className={labelClass}>
             Marketplace

@@ -3,7 +3,7 @@ import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import { TenantContextLeakError, db, withUser } from "@/db";
-import { appPool, ownerPool } from "@/db/__tests__/helpers";
+import { appPool, ownerPool, plantDefaultPolicies } from "@/db/__tests__/helpers";
 import { listEligibleOfferings, listVisibleOfferings } from "../index";
 
 /**
@@ -57,7 +57,7 @@ describe("the investor read path", () => {
   async function reset() {
     const tenants = [[TENANT_A, TENANT_B]];
     for (const table of ["events", "verdicts", "kyc_cases", "participations", "invitations",
-                         "offerings", "assets", "legal_entities", "rulesets", "marketplaces"]) {
+                         "offerings", "asset_policies", "assets", "legal_entities", "rulesets", "marketplaces"]) {
       await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, tenants);
     }
     await owner.query(`delete from memberships where tenant_id = any($1::uuid[])`, tenants);
@@ -91,6 +91,8 @@ describe("the investor read path", () => {
               ($2,$3,$4,'Dark asset','equity_share',1000)`,
       [ASSET_LIVE, ASSET_DARK, TENANT_A, ENTITY],
     );
+    // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicies(owner, [TENANT_A]);
     await owner.query(
       `insert into rulesets (tenant_id,version,definition)
        values ($1,'rp.1', $2::jsonb), ($1,'rp.strict', $3::jsonb)`,

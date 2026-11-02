@@ -6,7 +6,7 @@ import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
 import { InvalidAmountError } from "@/modules/ledger";
 import { InvalidRequestError, UnknownAssetError, UnknownMarketplaceError, createOffering } from "@/modules/platform";
-import { assetPath, entitiesPath, newOfferingPath, operatorFrom } from "../../../../../_components/operator-form";
+import { assetPath, entitiesPath, issuerOrAdminFrom, newOfferingPath, operatorFrom } from "../../../../../_components/operator-form";
 import { isStorableTokenCount } from "../../../../../_components/shared";
 
 /**
@@ -34,10 +34,13 @@ export async function draftOffering(formData: FormData): Promise<void> {
   if (!actor) redirect("/sign-in");
 
   const assetId = assetIdOf(formData);
-  // A refused operator is answered by the form page it posted from, whose gate says the one sentence.
-  const { desk, slug } = await operatorFrom(formData, actor.userId, (named) =>
-    assetId === null ? `${entitiesPath(named)}?msg=no_tenant` : `${newOfferingPath(named, assetId)}?msg=no_tenant`,
-  );
+  // A refused poster is answered by the form page it posted from, whose gate says the one sentence. W4 (ruling 6.5):
+  // THE ISSUER SEAT DRAFTS ON ITS OWN ASSET, beside the owner or an admin — admitted on the asset the form names. A form
+  // naming no asset has no seat to admit: the operator's gate alone, and the entities list says so.
+  const { desk, slug } =
+    assetId === null
+      ? await operatorFrom(formData, actor.userId, (named) => `${entitiesPath(named)}?msg=no_tenant`)
+      : await issuerOrAdminFrom(formData, actor.userId, assetId, (named) => `${newOfferingPath(named, assetId)}?msg=no_tenant`);
   if (assetId === null) redirect(`${entitiesPath(slug)}?msg=offering_unknown_asset`);
   const form = newOfferingPath(slug, assetId);
 

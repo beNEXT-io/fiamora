@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicy } from "@/db/__tests__/helpers";
 import { archiveRuleset, compileRuleset, evaluate, resolveDefinitions } from "@/modules/compliance";
 import { moneyFromMinorUnits } from "@/modules/ledger";
 import {
@@ -73,6 +73,7 @@ describe("submitOrder", () => {
     for (const table of [
       "orders",
       "offerings",
+      "asset_policies",
       "assets",
       "legal_entities",
       "participations",
@@ -114,6 +115,8 @@ describe("submitOrder", () => {
        values ($1,$2,$3,'Stranger Shares','equity_share',1000)`,
       [STRANGER.asset, STRANGER.tenant, STRANGER.entity],
     );
+    // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicy(owner, { tenantId: STRANGER.tenant, assetId: STRANGER.asset });
     await owner.query(
       `insert into offerings (id, tenant_id, asset_id, marketplace_id, name, status, price_per_token_minor, currency, tokens_offered, ruleset_version)
        values ($1,$2,$3,$4,'Stranger Tranche','live',150,'GBP',100,'stranger.1')`,
@@ -157,6 +160,7 @@ describe("submitOrder", () => {
       "participations",
       "invitations",
       "offerings",
+      "asset_policies",
       "assets",
       "legal_entities",
       "rulesets",

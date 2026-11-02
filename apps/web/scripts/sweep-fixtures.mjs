@@ -79,8 +79,9 @@ export const SWEPT_TABLES = [
   "ledger_entries", "ledger_accounts", "referrals", "orders",
   "events", "verdicts", "kyc_cases", "participations", "invitations",
   // A SEAT INVITATION BEFORE THE SEAT IT BECAME AND ITS ASSET (W3, 0060); A
-  // SEAT BEFORE ITS ASSET.
-  "offerings", "seat_invitations", "seats", "assets", "legal_entities", "rulesets", "marketplaces",
+  // SEAT BEFORE ITS ASSET. A DUTIES POLICY BEFORE ITS ASSET (W4, 0064): every
+  // version, by the owner — a sweep resets a world; it does not edit history.
+  "offerings", "seat_invitations", "seats", "asset_policies", "assets", "legal_entities", "rulesets", "marketplaces",
 ];
 
 /**

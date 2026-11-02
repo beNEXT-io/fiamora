@@ -37,9 +37,10 @@ import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { NextRequest, type NextResponse } from "next/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicy } from "@/db/__tests__/helpers";
 import { authEnv } from "@/auth/env";
 import { SEAT_WORDS } from "../_components/words";
+import { type W4Person, leftOfW4World, plantW4World, recordAsOwner, resetPolicies, sweepW4World, w4World } from "@/test/w4-world";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "", jar: new Map<string, string>() }));
 
@@ -63,6 +64,18 @@ vi.mock("next/headers", () => ({
       who.jar.set(name.replace(/^__Host-/, ""), value);
     },
   }),
+}));
+
+// W4: THE POLICY PAGE'S GATE is read here too, and a page's `notFound()` works by throwing — the stand-in throws.
+// The routes above answer with `NextResponse` and import nothing from `next/navigation`.
+vi.mock("next/navigation", () => ({
+  notFound: () => {
+    throw new Error("NEXT_NOT_FOUND");
+  },
+  redirect: (to: string) => {
+    throw new Error(`NEXT_REDIRECT ${to}`);
+  },
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 type Route = (request: NextRequest) => Promise<NextResponse>;
@@ -134,7 +147,7 @@ async function census() {
 }
 
 async function sweep(): Promise<void> {
-  for (const table of ["events", "seat_invitations", "seats", "assets", "legal_entities", "memberships"]) {
+  for (const table of ["events", "seat_invitations", "seats", "asset_policies", "assets", "legal_entities", "memberships"]) {
     const { rows } = await owner.query<{ present: boolean }>(`select to_regclass($1) is not null as present`, [`public.${table}`]);
     if (!rows[0]?.present) continue;
     await owner.query(`delete from ${table} where tenant_id = $1`, [TENANT]);
@@ -160,6 +173,8 @@ describe("W3 (e), (d) — the seat link's routes at the desk's root: join stores
       `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply) values ($1, $2, $3, 'W3 Routes Riverside Loan Notes', 'bond_note', 1000)`,
       [ASSET, TENANT, ENTITY],
     );
+    // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicy(owner, { tenantId: TENANT, assetId: ASSET });
     // FIVE INVITATIONS, each to be met once: Nina's to accept; one for an address Tom does not hold; one past its time; one withdrawn; one whose link is shown.
     for (const [key, email, state, expires] of [
       ["nina", EMAIL.nina, "pending", "7 days"],
@@ -304,5 +319,79 @@ describe("W3 (e), (d) — the seat link's routes at the desk's root: join stores
     expect(anonymous.status).toBe(303);
     expect(location(anonymous)).toBe("/sign-in");
     expect(await anonymous.text()).not.toContain(TOKEN.shown);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * SPEC-0005 W4 — THE POLICY PAGE'S ONE REFUSAL, AND THE REDEEM'S SIXTH KEY
+ * (the order's stops 3 and 6; addendum 1, F). The duties world under this
+ * file's prefix, `d07e4a05` (rule 27).
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("W4 — the policy page 404s for anyone but the owner or an admin; the redeem refused by the policy at acceptance answers `seat_forbidden`", () => {
+  const W = w4World("d07e4a05");
+  let w4owner: Pool;
+  const slug = W.tenants.halford.slug;
+  const FORBIDDEN_TOKEN = token("w4-forbidden");
+
+  async function openPolicy(person: W4Person | null, assetId: string): Promise<string> {
+    const specifier = "@/app/o/[slug]/assets/[assetId]/seats/policy/page";
+    const { default: page } = (await import(/* @vite-ignore */ specifier)) as {
+      default: (props: { params: Promise<{ slug: string; assetId: string }>; searchParams: Promise<Record<string, string>> }) => Promise<unknown>;
+    };
+    who.userId = person === null ? null : W.people[person].id;
+    who.email = person === null ? "" : W.people[person].email;
+    await page({ params: Promise.resolve({ slug, assetId }), searchParams: Promise.resolve({}) });
+    return "rendered";
+  }
+
+  beforeAll(async () => {
+    w4owner = ownerPool();
+    await plantW4World(w4owner, W);
+  });
+
+  afterAll(async () => {
+    try {
+      await sweepW4World(w4owner, W);
+      expect(await leftOfW4World(w4owner, W)).toEqual({ tenants: 0, users: 0, policies: 0 });
+    } finally {
+      await w4owner.end();
+    }
+  });
+
+  it("the policy page: the owner and an admin read it; a seat holder, the issuer seat, a plain member, a stranger, another operator's asset under this slug — the one 404", async () => {
+    await expect(openPolicy("martin", W.assets.a.id)).resolves.toBe("rendered");
+    await expect(openPolicy("rae", W.assets.b.id)).resolves.toBe("rendered");
+    for (const [person, asset] of [["priya", "a"], ["tom", "a"], ["nadia", "b"], ["lee", "a"], ["stranger", "a"], ["martin", "c"]] as const) {
+      await expect(openPolicy(person, W.assets[asset].id), `${person} on ${asset}`).rejects.toThrow("NEXT_NOT_FOUND");
+    }
+    await expect(openPolicy("martin", "not-an-id")).rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(openPolicy(null, W.assets.a.id)).rejects.toThrow("NEXT_REDIRECT /sign-in");
+  });
+
+  it("the redeem refused by the policy as it stands at acceptance answers by its own key — `seat_forbidden`, the chooser's sentence — nothing written, the invitation pending", async () => {
+    // B's mediator invited to B's issuer seat while B permitted it; forbid recorded before she accepts.
+    await w4owner.query(
+      `insert into seat_invitations (id, tenant_id, asset_id, role, email, token_hash, expires_at, state, invited_by)
+       values ($1, $2, $3, 'issuer', $4, $5, now() + interval '7 days', 'pending', $6)`,
+      [W.id("0008", "01"), W.tenants.halford.id, W.assets.b.id, W.people.priya.email, sha256(FORBIDDEN_TOKEN), W.people.martin.id],
+    );
+    await recordAsOwner(w4owner, W, "b", "forbid", "recorded between the mint and the acceptance");
+    try {
+      who.jar.clear();
+      who.userId = W.people.priya.id;
+      who.email = W.people.priya.email;
+      await get("join", `/o/join?invite=${FORBIDDEN_TOKEN}`);
+      expect(location(await get("join/redeem", "/o/join/redeem"))).toBe("/o?msg=seat_forbidden");
+      expect(SEAT_WORDS.seat_forbidden).toBe("this invitation cannot be accepted — the asset's policy forbids one person holding its issuer and mediator seats");
+      const { rows } = await w4owner.query(
+        `select (select state from seat_invitations where id = $1) as state,
+                (select count(*)::int from seats where user_id = $2 and asset_id = $3 and role = 'issuer') as seats`,
+        [W.id("0008", "01"), W.people.priya.id, W.assets.b.id],
+      );
+      expect(rows).toEqual([{ state: "pending", seats: 0 }]);
+    } finally {
+      await w4owner.query(`delete from seat_invitations where id = $1`, [W.id("0008", "01")]);
+      await resetPolicies(w4owner, W);
+    }
   });
 });

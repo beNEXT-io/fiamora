@@ -20,6 +20,9 @@ import type {
   CaseException,
   CompleteResult,
   AssetOffering,
+  AssetPolicy,
+  Duties,
+  DutiesWarning,
   AttestationLine,
   AssetSeat,
   AssetTab,
@@ -364,12 +367,16 @@ export const SEAT_WORDS = {
   seat_owner_only: "Seats on this asset are granted and revoked by the operator's owner or an admin.",
   seat_invalid: "the form was not understood — an address and a role are required; nothing was written",
   seat_failed: "the act could not be recorded — nothing was written; try again",
+  // W4 (ruling 6.3): THE POLICY'S SENTENCE, beneath the invite form, where an invitation would make one person issuer and mediator.
+  seat_duties: "The policy forbids one person holding the issuer and mediator seats on this asset.",
   // THE REDEEM'S FIVE (§2; addendum 1, ruling 4), on the chooser.
   seat_address: "this invitation is for another address",
   seat_accepted: "this invitation has already been accepted",
   seat_withdrawn: "this invitation was withdrawn",
   seat_expired: "this invitation has expired",
   seat_none: "no invitation is being redeemed",
+  // W4 (ruling 6.3; addendum 1, F): THE REDEEM'S SIXTH, on the chooser — which names no asset.
+  seat_forbidden: "this invitation cannot be accepted — the asset's policy forbids one person holding its issuer and mediator seats",
 } as const;
 
 /**
@@ -393,6 +400,7 @@ const SEAT_MESSAGES = [
   "seat_owner_only",
   "seat_invalid",
   "seat_failed",
+  "seat_duties",
 ] as const satisfies readonly (keyof typeof SEAT_WORDS)[];
 export type SeatMessage = (typeof SEAT_MESSAGES)[number];
 
@@ -409,15 +417,127 @@ export function seatMessageOf(value: string | undefined): SeatMessage | null {
  * seats page when their own page is gone; the owner-only refusal, whose reader
  * may hold no invite card; and the reason's, reached only by a typed address.
  */
-export const SEAT_INVITE_ANSWERS = ["seat_pending", "seat_held", "seat_invalid", "seat_failed"] as const satisfies readonly SeatMessage[];
+export const SEAT_INVITE_ANSWERS = ["seat_pending", "seat_held", "seat_invalid", "seat_failed", "seat_duties"] as const satisfies readonly SeatMessage[];
 
-/** The redeem's five, each the key of its `?msg=` sentence on the chooser (W3 §2; addendum 1, ruling 4). */
-const REDEEM_MESSAGES = ["seat_address", "seat_accepted", "seat_withdrawn", "seat_expired", "seat_none"] as const satisfies readonly (keyof typeof SEAT_WORDS)[];
+/** The redeem's six, each the key of its `?msg=` sentence on the chooser (W3 §2; addendum 1, ruling 4; W4's `seat_forbidden`). */
+const REDEEM_MESSAGES = ["seat_address", "seat_accepted", "seat_withdrawn", "seat_expired", "seat_none", "seat_forbidden"] as const satisfies readonly (keyof typeof SEAT_WORDS)[];
 export type RedeemMessage = (typeof REDEEM_MESSAGES)[number];
 
 /** A `?msg=` the chooser answers with the redeem's sentence — or null for anything else, the strip's own keys included. */
 export function redeemMessageOf(value: string | undefined): RedeemMessage | null {
   return value !== undefined && (REDEEM_MESSAGES as readonly string[]).includes(value) ? (value as RedeemMessage) : null;
+}
+
+// ─── SPEC-0005 W4 — THE ASSET'S DUTIES POLICY: the Duties card, the policy page, the warning on three surfaces ───
+
+/** The one key's two words, as a reader reads them (ruling 6.2). */
+export const DUTIES_WORDS: Record<Duties, string> = { permit: "permit with warning", forbid: "forbid" };
+
+/**
+ * THE DUTIES CARD'S AND THE POLICY PAGE'S WORDS (the brief §3.2; ruling 6.4):
+ * the card's title and link, the head's two phrases, the page's heading, its two
+ * radios' sentences, its reason, its button — and every `?msg=` sentence the
+ * policy page answers with, keyed as the banner guard reads a map.
+ */
+export const POLICY_WORDS = {
+  /** The seats page's fifth card's title — and the policy page's last crumb is the seats page's own. */
+  card: "Duties",
+  /** The card's link to the policy page. */
+  change: "Change the policy",
+  /** v1's head, whoever wrote it: the migration, a fixture or `createAsset` — it is the default. */
+  theDefault: "the default",
+  /** The By cell of a version nobody signed: the migration's v1, a fixture's. */
+  thePlatform: "the platform",
+  heading: "Change the duties policy",
+  /** The two radios' sentences (the brief §3.2), each the word, a colon, what it means. */
+  permitSentence: "permit with warning: one person may hold the issuer and mediator seats on this asset; the desk says so wherever it matters",
+  forbidSentence: "forbid: no person may hold both; an invitation or acceptance that would make it so is refused",
+  reason: "Reason",
+  reasonPlaceholder: "Why the policy changes — one sentence is enough.",
+  reasonHelper: "Required. Shown in the Duties card's history with your name and the clock.",
+  button: "Record policy",
+  cancel: "Cancel",
+  // THE ACT'S REFUSALS (stop 3; addendum 1, I), on the policy page — beside the seats' own map, never `ACT_MESSAGES`.
+  policy_reason: "a reason is required — nothing was recorded",
+  policy_version: "someone recorded a policy since this page was drawn — the one in force is above; choose again",
+  policy_invalid: "the form was not understood — choose permit with warning or forbid; nothing was recorded",
+  // NEVER "NOTHING WAS RECORDED" (W4's review): the event is written after the version commits, so a fault there
+  // leaves the version standing — the facts line above says what is in force, whichever way it went.
+  policy_failed: "the act did not finish — the policy in force is the one above; if it is not your choice, try again",
+  // THE ACT'S SUCCESS, on the seats page — its lead words; the version and its word follow, from the history (`policyRecordedBanner`).
+  policy_recorded: "Policy recorded",
+} as const;
+
+/** The Duties card's history: its five columns, in their order (rule 8). */
+export const POLICY_COLUMNS: readonly string[] = ["Version", "Duties", "By", "Reason", "Recorded"];
+
+/** The policy page's refusals, each the key of its `?msg=` sentence there. */
+const POLICY_MESSAGES = ["policy_reason", "policy_version", "policy_invalid", "policy_failed"] as const satisfies readonly (keyof typeof POLICY_WORDS)[];
+export type PolicyMessage = (typeof POLICY_MESSAGES)[number];
+
+/** A `?msg=` the policy page answers with its sentence — or null for anything else, looked up as an own key. */
+export function policyMessageOf(value: string | undefined): PolicyMessage | null {
+  return value !== undefined && (POLICY_MESSAGES as readonly string[]).includes(value) ? (value as PolicyMessage) : null;
+}
+
+/**
+ * The Duties card's head and the policy page's facts line (§3.2): the word, the
+ * version, and *the default* for v1 — whoever wrote it, v1 is the default —
+ * or the recorder after it, by name; *the platform* for a later version nobody
+ * signed, which no act writes.
+ */
+export function policyHead(policy: AssetPolicy): string {
+  const by = policy.version === 1 ? POLICY_WORDS.theDefault : (policy.author ?? POLICY_WORDS.thePlatform);
+  return `${DUTIES_WORDS[policy.duties]} · v${policy.version} · ${by}`;
+}
+
+/** One row of the Duties card's history (§3.2): Version · Duties · By · Reason in quotes · Recorded, the seats' tables' clock. */
+export function policyCells(policy: AssetPolicy): string[] {
+  return [`v${policy.version}`, DUTIES_WORDS[policy.duties], policy.author ?? POLICY_WORDS.thePlatform, reasonCell(policy.reason), clock(policy.recordedAt)];
+}
+
+/** The seats page's banner after a recorded policy (§3.2): *Policy recorded — v2, forbid.* — the version and its word as the history holds them. */
+export function policyRecordedBanner(version: number, duties: Duties): string {
+  return `${POLICY_WORDS.policy_recorded} — v${version}, ${DUTIES_WORDS[duties]}.`;
+}
+
+/**
+ * THE WARNING'S LINES (§3.3; ruling 6.2): one per person in the overlap —
+ * *you hold …* to that person, their name to everyone else — under *permit*
+ * the charter's own sentence, under *forbid* with the overlap in place the
+ * version it has forbidden it since and *revoke one*; none where there is none.
+ */
+export function dutiesWarningLines(warning: DutiesWarning | null): string[] {
+  if (!warning) return [];
+  const tail = warning.duties === "permit" ? "this operator permits it; a real operator would not" : `the policy forbids it since v${warning.since}; revoke one`;
+  return warning.people.map((person) => `${person.you ? "you hold" : `${person.name} holds`} the issuer and mediator seats on this asset — ${tail}`);
+}
+
+/** The Overview's Seats card's aside, before its link: *duties: permit with warning* (§3.2; addendum 1, G) — for everyone the card is read by. */
+export function seatsCardDuties(duties: Duties): string {
+  return `duties: ${DUTIES_WORDS[duties]}`;
+}
+
+/** What the case page's decision card knows of the duties (stop 5): whether the reader holds the issuer seat, and the policy. */
+export interface CaseDuties {
+  issues: boolean;
+  duties: Duties;
+  since: number;
+}
+
+/**
+ * THE DECISION CARD'S *DUTIES* ROW (§3.3; ruling 6.6; addendum 1, E), amber —
+ * A1's tone for the reader whose act it is. Under *permit* the brief's
+ * sentence; under *forbid* with the overlap in place, what is true without
+ * pretending the reader can mend it: the decision stays theirs until the
+ * operator revokes one of the two (ruling 6.3; I-6 untouched).
+ */
+export function caseDutiesLine(duties: CaseDuties): ToneLine {
+  const text =
+    duties.duties === "permit"
+      ? "you hold the issuer seat on this asset — the operator's policy permits you to decide; a real operator would not"
+      : `you hold the issuer seat on this asset — the policy forbids it since v${duties.since}, and the decision is still yours until the operator revokes one of the two`;
+  return { text, tone: "amber" };
 }
 
 /** `7 days`, `1 day`: how long a pending invitation has left, in whole days, the part of a day counted as one. */
@@ -2340,6 +2460,8 @@ export const CASE_PAGE_WORDS = {
     act: "act",
     settlement: "settlement",
     raised: "raised",
+    // W4 (§3.3): the decision card's row where the reader whose act is open holds the issuer seat too.
+    duties: "duties",
   },
   legColumns: ["Leg", "Tokens", "From", "To", "Sender", "Receiver", "Mediator"],
   reason: "reason",
@@ -2693,10 +2815,14 @@ function exceptionsValue(file: CaseFile): string[] {
  * closed — but by a decision, which says itself — the gate's sentence, last.
  * A party reads the grounds withheld, as `platform` withheld them.
  */
-export function decisionCardRows(file: CaseFile): readonly CaseRow[] {
+export function decisionCardRows(file: CaseFile, duties: CaseDuties | null = null): readonly CaseRow[] {
   const k = CASE_PAGE_WORDS.keys;
   const rows: CaseRow[] = [
     { key: k.decision, lines: decisionValueLines(file) },
+    // W4 (§3.3; ruling 6.6): THE DUTIES ROW, beneath the decision — only where the act is OPEN, a referred case's or a
+    // cleared case's a person may take, and the reader whose act it is holds the issuer seat too. Never on a closed act;
+    // never a refusal: the decision stays the mediator's.
+    ...(duties?.issues && file.act?.kind === "open" ? [{ key: k.duties, lines: [caseDutiesLine(duties)] }] : []),
     { key: k.holds, lines: file.holds.length === 0 ? [afterLabel(CASE_WORDS.noHolds, "holds: ")] : file.holds.map(holdWords) },
     { key: k.exceptions, lines: exceptionsValue(file) },
   ];

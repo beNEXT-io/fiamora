@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { plantDefaultPolicy } from "../_default-policy.mjs";
 
 /**
  * P57 — THE SCRIPT COMPOSES THE SEAMS; nothing else proves that it does.
@@ -74,6 +75,7 @@ describe("scripts/platform-affirm.mts", () => {
       "participations",
       "invitations",
       "marketplaces",
+      "asset_policies",
       "assets",
       "legal_entities",
       "tenants",
@@ -100,6 +102,8 @@ describe("scripts/platform-affirm.mts", () => {
        values ($1,$2,'Affirm Ordinaries','equity_share',1000) returning id`,
       [T, e.id],
     );
+    // W4 (addendum 1, A): its v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicy(owner, { tenantId: T, assetId: a.id });
     const [m] = await q(`insert into marketplaces (tenant_id,name,slug) values ($1,'V','affirm-venue') returning id`, [T]);
     const [u] = await q(`insert into users (email) values ('affirm-gb@fiamora.test') returning id`);
     const [inv] = await q(

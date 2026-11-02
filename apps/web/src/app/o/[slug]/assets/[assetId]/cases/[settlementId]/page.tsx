@@ -4,7 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { logDriverError } from "@/app/_lib/log";
 import { getSession } from "@/auth";
-import { ownsOrAdministers, readCaseFile, readDeskOperator, resolveAsset } from "@/modules/platform";
+import { ownsOrAdministers, policyOf, readCaseFile, readDeskOperator, resolveAsset } from "@/modules/platform";
 import { CaseRecordCard, DecisionCard, LegsCard } from "../../../../../_components/case-cards";
 import { ClearFlash } from "../../../../../_components/clear-flash";
 import { EvidenceBurst } from "../../../../../_components/evidence-cards";
@@ -114,6 +114,12 @@ export default async function CasePage({
   const query = caseSearchParams.safeParse(await searchParams);
   const message = actMessageOf(query.success ? query.data.msg : undefined);
   const burst = evidenceBurstOf(file.evidence);
+  // W4 (stop 5; ruling 6.6; addendum 1, H): THE READER'S FACTS FOR THE *DUTIES* ROW — whether they hold the issuer seat
+  // here, from the resolver's roles (never a second read of the seats), and the policy in force. The card draws the row
+  // only where the act is open; read only for a reader who issues, so nobody else's page reads a policy it never shows.
+  const issues = asset.roles.includes("issuer");
+  const policy = issues ? await policyOf(desk.tenantId, asset.assetId) : null;
+  const duties = policy ? { issues, duties: policy.duties, since: policy.since } : null;
 
   return (
     <main className="flex flex-col gap-4">
@@ -127,7 +133,7 @@ export default async function CasePage({
       <LegsCard legs={file.legs.map((leg) => ({ key: String(leg.legId), ...legCells(leg) }))} />
       <EvidenceBurst rows={burst.rows} events={burst.events} title={CASE_PAGE_WORDS.cards.evidence} empty={CASE_WORDS.noEvidence} />
       <DecisionCard
-        rows={decisionCardRows(file)}
+        rows={decisionCardRows(file, duties)}
         acts={caseActs(
           file,
           (act) => caseActPath(operator.slug, asset.assetId, file.settlementId, act),

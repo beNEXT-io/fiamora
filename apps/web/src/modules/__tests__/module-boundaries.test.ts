@@ -106,6 +106,10 @@ const OWNED: Record<ModuleName, string[]> = {
     // whom to which seat, and what became of it — so `platform`'s, claimed
     // with its first reader in the commit that makes it.
     "seatInvitations",
+    // SPEC-0005 W4 (0064). An asset's duties policy — who may hold which seats,
+    // recorded with its author and its reason — is a product fact, so
+    // `platform`'s, beside the seats it governs; claimed with its first reader.
+    "assetPolicies",
   ],
   /**
    * SPEC-0003 step 5. `ledger_entries` joins `events` in the append-only

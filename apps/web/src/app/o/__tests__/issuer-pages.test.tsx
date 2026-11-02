@@ -93,7 +93,7 @@ import type { Pool } from "pg";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicies } from "@/db/__tests__/helpers";
 import { OWNER_OR_ADMIN_ONLY } from "@/modules/platform";
 import { hrefsOf, tableOf } from "@/test/markup";
 import { ASSET_WORDS, ISSUER_WORDS, TABLE_WORDS } from "../_components/words";
@@ -211,6 +211,7 @@ async function sweep(): Promise<void> {
     "offerings",
     "marketplaces",
     "seats",
+    "asset_policies",
     "assets",
     "legal_entities",
     "memberships",
@@ -298,6 +299,8 @@ describe("the operator's own pages under the desk (desk chore 1)", () => {
               ($7, $8, $9, $10, 'fund_unit', 100000)`,
       [ASSET.x, TENANT.here, ENTITY.here, ASSET_NAME.x, ASSET.y, ASSET_NAME.y, ASSET.z, TENANT.elsewhere, ENTITY.elsewhere, ASSET_NAME.z],
     );
+    // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicies(owner, [TENANT.here, TENANT.elsewhere]);
     for (const [assetId, userId, role] of [
       [ASSET.x, PERSON.issuer, "issuer"],
       [ASSET.x, PERSON.mediator, "mediator"],

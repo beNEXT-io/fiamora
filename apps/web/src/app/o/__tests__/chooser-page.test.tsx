@@ -37,7 +37,7 @@ import type { Pool } from "pg";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicies } from "@/db/__tests__/helpers";
 import { CHOOSER_WORDS, SEAT_WORDS } from "../_components/words";
 
 const who = vi.hoisted(() => ({
@@ -101,7 +101,7 @@ const at = (hours: number) => new Date(Date.parse(T0) + hours * 3_600_000).toISO
 let owner: Pool;
 
 async function sweep(): Promise<void> {
-  for (const table of ["seats", "participations", "invitations", "marketplaces", "assets", "legal_entities", "memberships"]) {
+  for (const table of ["seats", "participations", "invitations", "marketplaces", "asset_policies", "assets", "legal_entities", "memberships"]) {
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [TENANTS]);
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [TENANTS]);
@@ -178,6 +178,8 @@ describe("/o — the chooser: where you hold seats, where you invest (SPEC-0005 
               ($4, $5, $6, 'Chooser Page Fund units', 'fund_unit', 100000)`,
       [ASSET.a, TENANT.halford, ENTITY.halford, ASSET.c, TENANT.abc, ENTITY.abc],
     );
+    // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicies(owner, [TENANT.halford, TENANT.abc]);
     for (const [tenantId, assetId, userId, role, grantedBy] of [
       [TENANT.abc, ASSET.c, PERSON.priya, "mediator", PERSON.ade],
       [TENANT.halford, ASSET.a, PERSON.priya, "mediator", PERSON.priya],

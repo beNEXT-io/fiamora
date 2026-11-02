@@ -12,6 +12,7 @@ import { hashToken, judgeExpiry, mintToken } from "./one-time-token";
 export { judgeExpiry };
 import { db, withInvitationToken, withPublicSlug, withTenant, withUser } from "@/db";
 import {
+  assetPolicies,
   assets,
   attestations as attestationRows,
   exceptions as auditorRows,
@@ -880,8 +881,12 @@ export async function readDeskOperator(desk: Desk): Promise<DeskOperator> {
  * not — an admit-list, so a role nothing checks for admits nothing (R-25).
  */
 export function ownsOrAdministers(desk: Desk): boolean {
-  const input = parse(deskSchema, desk);
-  return input.membership === "owner" || input.membership === "admin";
+  return operatorRole(parse(deskSchema, desk).membership);
+}
+
+/** The admit-list itself, once (rule 9): a desk's membership, or a membership row's role (`assertMemberOrIssuer`). */
+function operatorRole(role: string | null | undefined): boolean {
+  return role === "owner" || role === "admin";
 }
 
 /**
@@ -4442,6 +4447,53 @@ async function findOwnMarketplaceBySlug(
   return rows[0] ?? null;
 }
 
+/**
+ * WHAT ADMITTED THE ACTOR to the issuer seat's own writes (SPEC-0005 W4,
+ * addendum 2, B): the operator's owner or an admin (`operator`); the live
+ * issuer seat on the asset where no owner's or admin's membership does
+ * (`issuer`) — a plain member who also holds the seat is admitted by the seat,
+ * and the action's gate admits it by the seat alone; or a plain membership and
+ * nothing else (`member`), the rule from before seats wrote, which the
+ * action's gate never lets through.
+ */
+type IssuerWriteStanding = "operator" | "issuer" | "member";
+
+/**
+ * THE ISSUER SEAT'S OWN WRITES, THE PLATFORM'S HALF (SPEC-0005 W4, ruling 6.5;
+ * addendum 1, B): a membership of the tenant, OR a live issuer seat on this
+ * asset — read under `withUser`, through the two self-read policies, as
+ * `resolveDesk` reads them. `createOffering` and `publishOffering` ask it; the
+ * other callers of `assertMembership` keep that, because their writes are the
+ * operator's. The action's gate (`issuerOrAdminFrom`) is the first door; this
+ * is the second, so a seat-only issuer the form admitted is not answered
+ * `offering_invalid` by a rule written before seats wrote.
+ *
+ * IT ANSWERS THE STANDING THAT ADMITTED (addendum 2, B), so `publishOffering`
+ * can hold the issuer seat to a mediator required (R-55) — the owner-or-admin
+ * test `ownsOrAdministers` asks of a desk, asked here of the row.
+ */
+async function assertMemberOrIssuer(userId: string, tenantId: string, assetId: string): Promise<IssuerWriteStanding> {
+  const standing = await withUser(userId, async (tx) => ({
+    membership: await tx
+      .select({ role: memberships.role })
+      .from(memberships)
+      .where(and(eq(memberships.userId, userId), eq(memberships.tenantId, tenantId)))
+      .limit(1),
+    issuer: await tx
+      .select({ id: seats.id })
+      .from(seats)
+      .where(
+        and(eq(seats.userId, userId), eq(seats.tenantId, tenantId), eq(seats.assetId, assetId), eq(seats.role, "issuer"), isNull(seats.revokedAt)),
+      )
+      .limit(1),
+  }));
+  const role = standing.membership[0]?.role;
+  if (operatorRole(role)) return "operator";
+  if (standing.issuer[0]) return "issuer";
+  if (role !== undefined) return "member";
+  throw new InvalidRequestError("actorUserId is neither a member of tenantId nor the issuer seat on the asset");
+}
+
 /** Throws unless `userId` holds a membership in `tenantId`. */
 async function assertMembership(userId: string, tenantId: string): Promise<void> {
   const rows = await withUser(userId, (tx) =>
@@ -4660,6 +4712,23 @@ export class OfferingNameTakenError extends Error {
 }
 
 /**
+ * AN ISSUER SEAT PUBLISHES WITH A MEDIATOR REQUIRED (SPEC-0005 W4, addendum 2;
+ * R-55, ruled by the founder on 2 November 2026): only the operator's owner or
+ * an admin may publish an offering *not required*. `publishOffering` throws it
+ * before the ruleset is read or anything is written — never a silent flip to
+ * *required*: the request is refused and the draft stays a draft. A default for
+ * now, relaxable later (the charter's §16 *Later*).
+ */
+export class IssuerSeatRequiresMediatorError extends Error {
+  readonly name = "IssuerSeatRequiresMediatorError";
+  readonly offeringId: string;
+  constructor(offeringId: string) {
+    super("An issuer seat publishes with a mediator required; only the operator's owner or an admin may publish without.");
+    this.offeringId = offeringId;
+  }
+}
+
+/**
  * Offering statuses that count against an asset's supply: everything ever
  * published. Drafts are excluded deliberately — an operator may sketch more
  * than exists, and publishing is where reality is enforced.
@@ -4710,7 +4779,8 @@ export interface CreateOfferingResult {
  */
 export async function createOffering(request: unknown): Promise<CreateOfferingResult> {
   const input = parse(createOfferingSchema, request);
-  await assertMembership(input.actorUserId, input.tenantId);
+  // W4 (ruling 6.5): the issuer seat drafts on its own asset, beside the operator's members.
+  await assertMemberOrIssuer(input.actorUserId, input.tenantId, input.assetId);
 
   // GBP is the phase 0a operating default, stated here rather than baked into
   // the parser — ADR-0011's distinction between a default and an assumption.
@@ -4825,10 +4895,24 @@ export interface PublishOfferingResult {
  * publishes both read the same sum, both pass the check, and both commit — an
  * oversell that no constraint would catch, because a cross-row SUM cannot be a
  * CHECK. The lock is the invariant; the arithmetic is only its arithmetic.
+ *
+ * THE ISSUER SEAT PUBLISHES WITH A MEDIATOR REQUIRED (W4, addendum 2; R-55):
+ * where the seat alone admitted the actor, *not required* is refused by name
+ * (`IssuerSeatRequiresMediatorError`) before anything else is asked. The
+ * owner's and an admin's path is unchanged.
  */
 export async function publishOffering(request: unknown): Promise<PublishOfferingResult> {
   const input = parse(publishOfferingSchema, request);
-  await assertMembership(input.actorUserId, input.tenantId);
+  // W4 (ruling 6.5; addendum 1, B): the issuer seat publishes its own asset's draft — asked once the offering's asset is
+  // read, under the tenant: an offering of another tenant's, or nobody's, is the unknown offering it always was.
+  const [target] = await withTenant(input.tenantId, (tx) =>
+    tx.select({ assetId: offerings.assetId }).from(offerings).where(eq(offerings.id, input.offeringId)).limit(1),
+  );
+  if (!target) throw new UnknownOfferingError(input.offeringId);
+  const standing = await assertMemberOrIssuer(input.actorUserId, input.tenantId, target.assetId);
+  // R-55, RULED (addendum 2, A–B): an issuer seat publishes with a mediator required; the owner or an admin alone may
+  // publish *not required*. Refused here, before the ruleset is read or anything written — never flipped to required.
+  if (standing === "issuer" && !input.mediatorRequired) throw new IssuerSeatRequiresMediatorError(input.offeringId);
 
   // The publish gate (ADR-0016). Refuses an unknown version and an archived one
   // separately — see `resolveForPublish`, whose docblock also owns the residual
@@ -5547,8 +5631,8 @@ export async function createAsset(request: unknown): Promise<CreateAssetResult> 
   if (!row) {
     const assetId = randomUUID();
     try {
-      await withTenant(input.tenantId, (tx) =>
-        tx.insert(assets).values({
+      await withTenant(input.tenantId, async (tx) => {
+        await tx.insert(assets).values({
           id: assetId,
           tenantId: input.tenantId,
           legalEntityId: input.legalEntityId,
@@ -5556,8 +5640,19 @@ export async function createAsset(request: unknown): Promise<CreateAssetResult> 
           instrumentType: input.instrumentType,
           totalSupply: input.totalSupply,
           denominationCurrency,
-        }),
-      );
+        });
+        // W4 (stop 1; ruling 6.1): THE ASSET'S V1, IN ITS OWN TRANSACTION — `permit`, the recorder, the default — so no
+        // asset is ever without a policy, and none is born under a word nobody recorded. The race below writes none:
+        // the winner of the name wrote its own.
+        await tx.insert(assetPolicies).values({
+          tenantId: input.tenantId,
+          assetId,
+          version: 1,
+          duties: "permit",
+          authorUserId: input.actorUserId,
+          reason: ASSET_POLICY_DEFAULT_REASON,
+        });
+      });
       row = {
         id: assetId,
         name,
@@ -8971,7 +9066,7 @@ export interface SeatInvitationMinted {
 }
 
 /** Why the strip refused an act — each the key of its `?msg=` sentence (W3 §4.6). */
-export type SeatActRefusalReason = "pending" | "held" | "reason" | "not-live" | "not-pending";
+export type SeatActRefusalReason = "pending" | "held" | "reason" | "not-live" | "not-pending" | "duties";
 
 /** The strip's refusal: typed, with its reason, so the action maps it to a sentence and never to a fault. */
 export class SeatActRefusal extends Error {
@@ -8986,7 +9081,7 @@ export class SeatActRefusal extends Error {
  * for a token that names no row, which the route answers as no invitation at
  * all, so a guessed token and a missing hop read the same.
  */
-export type SeatRedeemRefusalReason = "address" | "accepted" | "withdrawn" | "expired" | "unknown";
+export type SeatRedeemRefusalReason = "address" | "accepted" | "withdrawn" | "expired" | "unknown" | "duties";
 
 /** The redeem's refusal: one class, its reason a field; nothing is written behind it. */
 export class SeatRedeemRefusal extends Error {
@@ -9008,6 +9103,34 @@ export interface SeatRedeemed {
 /** A seat invitation runs seven days (the brief); the marketplace's runs fourteen, and the two are different documents. */
 const SEAT_INVITATION_TTL_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * THE QUESTION BOTH THE INVITATION AND THE ACCEPTANCE ASK UNDER *FORBID* (W4,
+ * ruling 6.3; stop 6), inside the caller's own transaction: for a seat of
+ * `role` on this asset, who holds the COUNTERPART seat — the mediator's to an
+ * issuer invited, the issuer's to a mediator — when the asset's policy in force
+ * is *forbid*; an empty list otherwise. An auditor's seat has no counterpart:
+ * it conflicts with nothing. An asset without a policy is a broken row.
+ */
+type TenantTx = Parameters<Parameters<typeof withTenant>[1]>[0];
+
+async function counterpartHoldersUnderForbid(tx: TenantTx, assetId: string, role: SeatRole): Promise<string[]> {
+  const counterpart = role === "issuer" ? "mediator" : role === "mediator" ? "issuer" : null;
+  if (counterpart === null) return [];
+  const [policy] = await tx
+    .select({ duties: assetPolicies.duties })
+    .from(assetPolicies)
+    .where(eq(assetPolicies.assetId, assetId))
+    .orderBy(desc(assetPolicies.version))
+    .limit(1);
+  if (!policy) throw new AssetPolicyMissing(assetId);
+  if (policy.duties !== "forbid") return [];
+  const holding = await tx
+    .select({ userId: seats.userId })
+    .from(seats)
+    .where(and(eq(seats.assetId, assetId), eq(seats.role, counterpart), isNull(seats.revokedAt)));
+  return holding.map((row) => row.userId);
+}
 
 /** The desk, for its owner or an admin — the strip's three acts are theirs (§2); anyone else is the one refusal. */
 function ownerOrAdminTenant(desk: Desk): string {
@@ -9071,6 +9194,15 @@ export async function inviteToSeat(
     if (live.length > 0) {
       const holders = await tx.select({ email: users.email }).from(users).where(inArray(users.id, live.map((row) => row.userId)));
       if (holders.some((holder) => holder.email.toLowerCase() === email)) throw new SeatActRefusal("held");
+    }
+
+    // W4 (ruling 6.3; stop 6): UNDER FORBID, NO INVITATION MAKES ONE PERSON ISSUER AND MEDIATOR — the address that
+    // holds the counterpart seat here is refused by the policy's reason, looked up as `held` looks it up. The acceptance
+    // asks again with the policy and the seats as they are then (`redeemSeatInvitation`).
+    const counterparts = await counterpartHoldersUnderForbid(tx, input.assetId, input.role);
+    if (counterparts.length > 0) {
+      const holders = await tx.select({ email: users.email }).from(users).where(inArray(users.id, counterparts));
+      if (holders.some((holder) => holder.email.toLowerCase() === email)) throw new SeatActRefusal("duties");
     }
 
     const stale = await tx
@@ -9428,7 +9560,8 @@ const seatRedeemSchema = z.object({
  * nothing is written.
  *
  * ACCEPTANCE IS ONE TRANSACTION: the row re-read FOR UPDATE under its tenant
- * (two redeems of one link serialise on it), the seat (`granted_by` the
+ * (two redeems of one link serialise on it), then the asset's row FOR UPDATE
+ * (two acceptances on one asset serialise on it — W4's review), the seat (`granted_by` the
  * inviter, `note` naming the invitation) — or, where a live seat of that role
  * is already the person's, THAT seat and no second (idempotent against a live
  * seat; the race the mint's read leaves open is harmless) — and the
@@ -9456,6 +9589,11 @@ export async function redeemSeatInvitation(request: { token: string; userId: str
     if (row.state === "withdrawn") throw new SeatRedeemRefusal("withdrawn");
     if (judgeExpiry(row.expiresAt, now) === "expired") throw new SeatRedeemRefusal("expired");
 
+    // ONE ACCEPTANCE AT A TIME ON THIS ASSET (W4's review): its row FOR UPDATE, as `publishOffering` takes it. Two
+    // invitations of one person — the issuer's and the mediator's — accepted at once would otherwise both read no
+    // counterpart and both write, the overlap `forbid` refuses. The second waits here, then reads the first's seat.
+    await tx.select({ id: assets.id }).from(assets).where(eq(assets.id, invitation.assetId)).for("update");
+
     const [live] = await tx
       .select({ id: seats.id })
       .from(seats)
@@ -9470,6 +9608,13 @@ export async function redeemSeatInvitation(request: { token: string; userId: str
       .limit(1);
     const seatId = live?.id ?? randomUUID();
     if (!live) {
+      // W4 (ruling 6.3; stop 6): THE SAME QUESTION AT ACCEPTANCE, with the policy and the seats as they are NOW — the
+      // policy may have changed since the mint, the person may have gained the other seat meanwhile. Asked only where a
+      // seat would be written: an acceptance idempotent against a live seat makes no overlap. Thrown inside the
+      // transaction, so nothing is written and the invitation stays pending for the owner to withdraw or to expire.
+      if ((await counterpartHoldersUnderForbid(tx, invitation.assetId, invitation.role)).includes(input.userId)) {
+        throw new SeatRedeemRefusal("duties");
+      }
       await tx.insert(seats).values({
         id: seatId,
         tenantId: invitation.tenantId,
@@ -9516,6 +9661,222 @@ export async function holdsAnySeat(userId: string): Promise<boolean> {
   const person = parse(z.string().uuid(), userId);
   const [held] = await withUser(person, (tx) => tx.select({ id: seats.id }).from(seats).where(eq(seats.userId, person)).limit(1));
   return held !== undefined;
+}
+
+/* ------------------------------------------------------------------ */
+/* SPEC-0005 W4 — the asset's duties policy                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * THE ONE KEY'S TWO WORDS (rulings 6.1, 6.3): `permit` — with warning — or
+ * `forbid`. The database's CHECK says the same (`asset_policies_duties_check`).
+ */
+export const DUTIES = ["permit", "forbid"] as const;
+export type Duties = (typeof DUTIES)[number];
+
+/** One version of an asset's duties policy, as the desk reads it. */
+export interface AssetPolicy {
+  version: number;
+  duties: Duties;
+  /** The first version of the run the current word belongs to — *forbids it since v2* stays v2 after a v3 that forbids again. */
+  since: number;
+  /** Who recorded it, by display name else address; null is the platform (the migration's v1, a fixture's). */
+  author: string | null;
+  reason: string;
+  recordedAt: Date;
+}
+
+/**
+ * AN ASSET WITHOUT A POLICY IS A BROKEN ROW (addendum 1, A) — a fault, never a
+ * refusal: no page catches it, so a page that meets one fails loudly. 0064
+ * wrote v1 for every asset that existed, `createAsset` writes v1 for every new
+ * one, and every planter writes its v1 beside its asset.
+ */
+export class AssetPolicyMissing extends Error {
+  readonly name = "AssetPolicyMissing";
+  constructor(readonly assetId: string) {
+    super(`asset ${assetId} carries no duties policy — every asset has a v1 from its first day (0064)`);
+  }
+}
+
+/** Why the policy page's act refused (W4) — each the key of its `?msg=` sentence. */
+export type PolicyActRefusalReason = "reason" | "version";
+
+/** The policy act's refusal: typed, with its reason, so the action maps it to a sentence and never to a fault. */
+export class PolicyActRefusal extends Error {
+  readonly name = "PolicyActRefusal";
+  constructor(readonly reason: PolicyActRefusalReason) {
+    super(`the policy act was refused: ${reason}`);
+  }
+}
+
+/** One person who holds the issuer and the mediator seats on one asset — the overlap the warning names. */
+export interface DutiesOverlap {
+  userId: string;
+  name: string;
+  /** The reader is this person: *you hold …*. */
+  you: boolean;
+}
+
+/** The warning, where there is one: the policy's word and the version it has held since, and each person in the overlap. */
+export interface DutiesWarning {
+  duties: Duties;
+  since: number;
+  people: DutiesOverlap[];
+}
+
+/** `createAsset`'s v1 reason: the recorder's default, in the words the Duties card reads (W4, stop 1). */
+export const ASSET_POLICY_DEFAULT_REASON = "the default";
+
+/**
+ * EVERY VERSION OF AN ASSET'S POLICY, NEWEST FIRST (W4, stop 2) — read under
+ * the asset's tenant, the recorder named as the desk names people (the display
+ * name, else the address; null is the platform). `since` is the first version
+ * of the run the row's word belongs to, so a second *forbid* still forbids
+ * since the first. An asset with no row reads as none here; `policyOf` is the
+ * read that refuses one.
+ */
+export async function policyHistory(tenantId: string, assetId: string): Promise<AssetPolicy[]> {
+  const tenant = parse(z.string().uuid(), tenantId);
+  const wanted = z.string().uuid().safeParse(assetId);
+  if (!wanted.success) return [];
+  const rows = await withTenant(tenant, (tx) =>
+    tx
+      .select({
+        version: assetPolicies.version,
+        duties: assetPolicies.duties,
+        authorUserId: assetPolicies.authorUserId,
+        reason: assetPolicies.reason,
+        recordedAt: assetPolicies.createdAt,
+      })
+      .from(assetPolicies)
+      .where(eq(assetPolicies.assetId, wanted.data))
+      .orderBy(asc(assetPolicies.version)),
+  );
+  const named = await peopleOf(rows.flatMap((row) => (row.authorUserId === null ? [] : [row.authorUserId])));
+  const read: AssetPolicy[] = [];
+  for (const row of rows) {
+    const previous = read.at(-1);
+    read.push({
+      version: row.version,
+      duties: row.duties,
+      since: previous && previous.duties === row.duties ? previous.since : row.version,
+      author: row.authorUserId === null ? null : (named.get(row.authorUserId)?.name ?? null),
+      reason: row.reason,
+      recordedAt: row.recordedAt,
+    });
+  }
+  return read.reverse();
+}
+
+/**
+ * THE CURRENT POLICY OF AN ASSET: ITS HIGHEST VERSION (W4, stop 2), under the
+ * asset's tenant. An asset with no row is `AssetPolicyMissing` — a broken row,
+ * never a quiet *permit* (addendum 1, A).
+ */
+export async function policyOf(tenantId: string, assetId: string): Promise<AssetPolicy> {
+  const [current] = await policyHistory(tenantId, assetId);
+  if (!current) throw new AssetPolicyMissing(assetId);
+  return current;
+}
+
+const policyRecordSchema = z.object({
+  duties: z.enum(DUTIES),
+  reason: z.string().max(1000),
+  actorUserId: z.string().uuid(),
+  /** The version the form showed — a version is never below 1. */
+  basedOn: z.number().int().min(1),
+});
+
+/**
+ * RECORDS THE NEXT VERSION OF AN ASSET'S POLICY (W4, stop 2; ruling 6.1) — the
+ * owner's or an admin's, under the desk; another operator's asset, nobody's or
+ * an id that is not one is the one refusal. The reason trimmed and refused
+ * blank, as a revoke's is.
+ *
+ * THE VERSION'S KEY IS THE REFEREE: the next version is the highest plus one,
+ * read and written in one transaction, and two people recording at once both
+ * read the same highest — the database's unique key lets the first in and
+ * refuses the second by name (`PolicyActRefusal("version")`), never a silent
+ * overwrite and never a lock the desk holds.
+ *
+ * AND THE FORM SAYS WHAT IT WAS BASED ON (W4's review): `basedOn`, the version
+ * the page showed. A page opened before someone else recorded is refused by the
+ * same name rather than recording over a policy its reader never saw — the key
+ * referees the moment, `basedOn` the minutes before it.
+ *
+ * THE EVENT AFTER THE TRANSACTION, as the seats' acts write theirs
+ * (`recordEvent` commits on its own; addendum 1, J): `AssetPolicyRecorded` on
+ * `asset:<id>`, carrying the version, the word, the author and the reason.
+ */
+export async function recordPolicy(
+  desk: Desk,
+  assetId: string,
+  request: { duties: Duties; reason: string; actorUserId: string; basedOn: number },
+): Promise<{ version: number; duties: Duties }> {
+  const tenantId = ownerOrAdminTenant(desk);
+  const wanted = z.string().uuid().safeParse(assetId);
+  if (!wanted.success) throw new DeskRefusal();
+  const input = parse(policyRecordSchema, request);
+  const reason = input.reason.trim();
+  if (reason === "") throw new PolicyActRefusal("reason");
+
+  let version: number;
+  try {
+    version = await withTenant(tenantId, async (tx) => {
+      const [asset] = await tx.select({ id: assets.id }).from(assets).where(eq(assets.id, wanted.data)).limit(1);
+      if (!asset) throw new DeskRefusal();
+      const [current] = await tx
+        .select({ version: assetPolicies.version })
+        .from(assetPolicies)
+        .where(eq(assetPolicies.assetId, wanted.data))
+        .orderBy(desc(assetPolicies.version))
+        .limit(1);
+      if (!current) throw new AssetPolicyMissing(wanted.data);
+      // A STALE PAGE IS REFUSED, NOT OBEYED: someone recorded since this form was drawn.
+      if (current.version !== input.basedOn) throw new PolicyActRefusal("version");
+      const next = current.version + 1;
+      await tx.insert(assetPolicies).values({
+        tenantId,
+        assetId: wanted.data,
+        version: next,
+        duties: input.duties,
+        authorUserId: input.actorUserId,
+        reason,
+      });
+      return next;
+    });
+  } catch (cause) {
+    if (isUniqueViolation(cause, "asset_policies_version_key")) throw new PolicyActRefusal("version");
+    throw cause;
+  }
+
+  await recordEvent({
+    tenantId,
+    stream: `asset:${wanted.data}`,
+    type: "AssetPolicyRecorded",
+    payload: { version, duties: input.duties, authorUserId: input.actorUserId, reason },
+    actorUserId: input.actorUserId,
+    reference: `asset.policy.recorded:${wanted.data}:${version}`,
+  });
+  return { version, duties: input.duties };
+}
+
+/**
+ * THE WARNING'S ONE FUNCTION (W4, stop 5; rulings 6.2, 6.6): who holds the
+ * issuer seat AND the mediator seat on this asset, under its policy — one entry
+ * per person, in the seats' own order (oldest grant first, `listAssetSeats`),
+ * the reader marked so the words can say *you* — or null where nobody does,
+ * so a page with no overlap reads exactly as it did before W4. An auditor's
+ * seat conflicts with nothing. The three surfaces — the seats page, the
+ * Overview's Seats card, the case page's decision card — draw from this one
+ * answer; the words are `words.ts`'s.
+ */
+export function dutiesWarning(policy: AssetPolicy, liveSeats: readonly AssetSeat[], readerUserId: string): DutiesWarning | null {
+  const people = liveSeats
+    .filter((seat) => seat.roles.includes("issuer") && seat.roles.includes("mediator"))
+    .map((seat) => ({ userId: seat.userId, name: seat.name, you: seat.userId === readerUserId }));
+  return people.length === 0 ? null : { duties: policy.duties, since: policy.since, people };
 }
 
 /** One row of the Inbox: the Mediate tab's row, with the asset it belongs to (W3 §4.9). */

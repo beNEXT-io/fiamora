@@ -2,12 +2,21 @@ import { OnChainCard } from "./on-chain-card";
 import { Card } from "./shared";
 import { Table, type TableColumn } from "./table";
 import { TermsCard } from "./terms-card";
+import { Toned } from "./toned";
 import { ASSET_WORDS, SEAT_WORDS, type OnChainCardView, type TermsCardView } from "./words";
 
-/** The Overview's Seats card (desk chore 6, §3.1), all finished words: a row per person — the person, the roles — and the link to the seats page. */
+/**
+ * The Overview's Seats card (desk chore 6, §3.1), all finished words: a row per person — the person, the roles — and
+ * the link to the seats page; since W4 (ruling 6.4; addendum 1, G) the asset's duties policy, its word, in the aside
+ * before the link, for everyone who reads the card — it concerns every seat holder.
+ */
 export interface SeatsCardView {
   rows: readonly { key: string; person: string; roles: string }[];
   link: { text: string; href: string };
+  /** *duties: permit with warning* — finished on the server. */
+  duties: string;
+  /** The overlap, one line per person, beneath the rows — none where nobody holds the issuer and mediator seats (§3.3). */
+  warning: readonly string[];
 }
 
 /** The card's list: two columns no label names — a list of names, not a register — the first the drawing's 126 px, less the cell's 16 (A2). */
@@ -59,10 +68,13 @@ export function OverviewTab({
         <Card
           title={SEAT_WORDS.seats}
           aside={
-            // DRAWN DARK (desk chore 6, the reading's C): the card's aside is muted, the link is not.
-            <a href={seats.link.href} className="text-neutral-900 underline underline-offset-4">
-              {seats.link.text}
-            </a>
+            // THE POLICY'S WORD, MUTED, THEN THE LINK DRAWN DARK (W4, addendum 1, G; desk chore 6, the reading's C).
+            <>
+              <span>{seats.duties}</span> ·{" "}
+              <a href={seats.link.href} className="text-neutral-900 underline underline-offset-4">
+                {seats.link.text}
+              </a>
+            </>
           }
         >
           {seats.rows.length === 0 ? (
@@ -70,6 +82,12 @@ export function OverviewTab({
           ) : (
             <Table cols={SEATS_CARD} rows={seats.rows.map((row) => ({ key: row.key, cells: [{ muted: row.person }, row.roles] }))} />
           )}
+          {/* W4 (§3.3): THE OVERLAP, ONE LINE, on the page a person lands on — amber, never modal. */}
+          {seats.warning.map((line) => (
+            <p key={line}>
+              <Toned line={{ text: line, tone: "amber" }} />
+            </p>
+          ))}
         </Card>
         <OnChainCard view={onChain} />
       </div>

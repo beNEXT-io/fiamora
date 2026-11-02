@@ -63,6 +63,7 @@ describe("issuance writers", () => {
   async function reset() {
     const tenants = [[TENANT_ONE, TENANT_TWO]];
     await owner.query(`delete from events where tenant_id = any($1::uuid[])`, tenants);
+    await owner.query(`delete from asset_policies where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from assets where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from legal_entities where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from memberships where user_id = any($1::uuid[])`, [

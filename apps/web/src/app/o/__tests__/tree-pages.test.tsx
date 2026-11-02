@@ -55,10 +55,11 @@ import type { Pool } from "pg";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ownerPool, plantDefaultPolicies } from "@/db/__tests__/helpers";
 import { maskIssuedInviteLink } from "@/app/_lib/invite-link-display";
 import { authEnv } from "@/auth/env";
 import { OWNER_OR_ADMIN_ONLY } from "@/modules/platform";
+import { type W4Asset, type W4Person, leftOfW4World, plantW4World, resetPolicies, sweepW4World, w4World } from "@/test/w4-world";
 // THE COPY CONTROL'S ROUTE, read from the control (rule 15).
 import { INVITE_LINK_ROUTE } from "../_components/copy-invite-link";
 import { BANNERS } from "../_components/shared";
@@ -85,6 +86,28 @@ vi.mock("next/navigation", () => ({
   },
   useSearchParams: () => new URLSearchParams(),
 }));
+
+/**
+ * THE OPERATOR'S TWO LISTS, COUNTED (W4 commit 8b): `listAssets` and `listLegalEntities` read every asset and every entity
+ * of the operator — the shell's tree, for the owner or an admin. Passed through untouched and counted, so a test can say
+ * that a page the issuer seat opens never asked for them: under `next dev` what a page awaits reaches its source, and
+ * Nadia's publish page carried A's entity there until 8b.
+ */
+const operatorLists = vi.hoisted(() => ({ assets: 0, entities: 0 }));
+vi.mock("@/modules/platform", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/platform")>();
+  return {
+    ...actual,
+    listAssets: (...args: Parameters<typeof actual.listAssets>) => {
+      operatorLists.assets += 1;
+      return actual.listAssets(...args);
+    },
+    listLegalEntities: (...args: Parameters<typeof actual.listLegalEntities>) => {
+      operatorLists.entities += 1;
+      return actual.listLegalEntities(...args);
+    },
+  };
+});
 
 vi.mock("next/headers", () => ({
   // BY BASE NAME: over https the store is asked for `__Host-…`, over http for the bare name (W3, R-26).
@@ -185,6 +208,7 @@ async function sweep(): Promise<void> {
     "rulesets",
     "marketplaces",
     "seats",
+    "asset_policies",
     "assets",
     "legal_entities",
     "memberships",
@@ -304,6 +328,8 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
        values ($1, $2, $3, $4, 'equity_share', 5000, $5), ($6, $2, $3, $7, 'bond_note', 1000, $8), ($9, $10, $11, $12, 'fund_unit', 100, $13)`,
       [ASSET.x, TENANT.here, ENTITY.here, ASSET_NAME.x, at(0), ASSET.y, ASSET_NAME.y, at(1), ASSET.z, TENANT.elsewhere, ENTITY.elsewhere, ASSET_NAME.z, at(0)],
     );
+    // W4 (addendum 1, A): each asset's v1, as 0064 would have written it — `permit`, the platform's.
+    await plantDefaultPolicies(owner, [TENANT.here, TENANT.elsewhere]);
     await owner.query(`insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'issuer', $4)`, [
       TENANT.here,
       ASSET.x,
@@ -625,8 +651,13 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
       expect(only).toMatch(/<input(?=[^>]*\bname="name")(?![^>]*\bvalue=)[^>]*>/);
       expect(only).toMatch(/<input(?=[^>]*\bname="pricePerToken")(?![^>]*\bvalue=)[^>]*>/);
       expect(anchors(html)).toContainEqual([path(`assets/${ASSET.x}?tab=offerings`), ISSUER_WORDS.cancel]);
-      // THE ISSUER SEAT READS THE OFFERINGS AND WRITES NONE (the brief §6.5): the form page refuses it.
-      for (const person of REFUSED) await expect(form(person, ASSET.x), person).rejects.toThrow("NEXT_NOT_FOUND");
+      // W4 (ruling 6.5): THE ISSUER SEAT'S OWN WRITE — the form page admits it on its own asset, its crumb the asset alone
+      // (the seat's way in is the menu's; `offeringTrail`'s precedent); on another asset, the one refusal. The rest as before.
+      const seat = await form("issuer", ASSET.x);
+      expect(crumbOf(seat)).toEqual([[path(`assets/${ASSET.x}`), ASSET_NAME.x]]);
+      expect(hidden(actionForms(seat)[0] as string)).toEqual({ slug: SLUG.here, assetId: ASSET.x });
+      await expect(form("issuer", ASSET.y)).rejects.toThrow("NEXT_NOT_FOUND");
+      for (const person of REFUSED.filter((p) => p !== "issuer")) await expect(form(person, ASSET.x), person).rejects.toThrow("NEXT_NOT_FOUND");
       await expect(form("owner", ASSET.z)).rejects.toThrow("NEXT_NOT_FOUND");
       expect(await refusal("assets/[assetId]/offerings/new/not-found")).toEqual([OWNER_OR_ADMIN_ONLY]);
     });
@@ -641,6 +672,12 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
       );
       expect(await rowsNamed("offerings", "name", "DC4 Pages Y Abroad")).toEqual([]);
       expect(words(await form("owner", ASSET.y, { msg: "offering_unknown_marketplace" }))).toContain(banner("offering_unknown_marketplace"));
+      // W4 (ruling 6.5; addendum 1, B): THE ISSUER SEAT DRAFTS ON ITS OWN ASSET — no membership, its seat the standing —
+      // and lands where the owner lands; on another asset it is answered on that form's page, whose gate then refuses it.
+      expect(await post("issuer", draftOffering, fields(ASSET.x, "DC4 Pages X By The Seat"))).toBe(path(`assets/${ASSET.x}?tab=offerings&msg=offering_created`));
+      expect(await rowsNamed("offerings", "name", "DC4 Pages X By The Seat")).toEqual([TENANT.here]);
+      expect(await post("issuer", draftOffering, fields(ASSET.y, "DC4 Pages Y By The Seat"))).toBe(path(`assets/${ASSET.y}/offerings/new?msg=no_tenant`));
+      expect(await rowsNamed("offerings", "name", "DC4 Pages Y By The Seat")).toEqual([]);
     });
 
     it("refuses an asset that is not this desk's — the other operator's — as offering_unknown_asset, on the entities list, writing nothing: its own form page would only say the page is not here", async () => {
@@ -902,9 +939,14 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
       }
     });
 
-    it("is the one refusal for everyone and everything else — the issuer seat, a member, another operator's owner, a stranger; the draft under another asset's address, a live offering, another operator's, nobody's, an id that is not one", async () => {
+    it("is the one refusal for everyone and everything else — a member, another operator's owner, a stranger, the issuer seat on another asset; the draft under another asset's address, a live offering, another operator's, nobody's, an id that is not one", async () => {
       await expect(page(null, ASSET.x, OFFERING.draft)).rejects.toThrow("NEXT_REDIRECT /sign-in");
-      for (const person of REFUSED) await expect(page(person, ASSET.x, OFFERING.draft), person).rejects.toThrow("NEXT_NOT_FOUND");
+      for (const person of REFUSED.filter((p) => p !== "issuer")) await expect(page(person, ASSET.x, OFFERING.draft), person).rejects.toThrow("NEXT_NOT_FOUND");
+      // W4 (ruling 6.5): THE ISSUER SEAT PUBLISHES ITS OWN ASSET'S DRAFT — the page admits it on x, its crumb the asset
+      // alone; the draft asked for under y, where it holds nothing, is the one refusal.
+      const seat = await page("issuer", ASSET.x, OFFERING.draft);
+      expect(crumbOf(seat)).toEqual([[path(`assets/${ASSET.x}`), ASSET_NAME.x]]);
+      await expect(page("issuer", ASSET.y, OFFERING.draft)).rejects.toThrow("NEXT_NOT_FOUND");
       for (const [assetId, offeringId, why] of [
         [ASSET.y, OFFERING.draft, "the draft under another asset's address"],
         [ASSET.x, OFFERING.x, "a live offering"],
@@ -963,5 +1005,292 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
       expect(await post("owner", publishDraft, fields({ rulesetVersion: RULESET.shelved.version }))).toBe(offeringsTab(ASSET.x, "offering_published"));
       expect(await post("owner", publishDraft, fields({ mediatorRequirementReason: "" }))).toBe(offeringsTab(ASSET.x, "offering_published"));
     });
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * SPEC-0005 W4 — THE POLICY PAGE AND ITS ACT (the order's stop 3; ruling 6.4;
+ * addendum 1, I). `…/seats/policy`, in `act-page.tsx`'s shape: the crumb, the
+ * heading, the current policy, two radios with the brief's sentences, a
+ * reason, *Record policy*, *Cancel*. Its act answers a refusal on the form and
+ * a success on the seats page. The duties world under `d07e4a04` (rule 27).
+ * ══════════════════════════════════════════════════════════════════════════ */
+
+/** A page's radios, as a browser reads them: each value, whether it is checked, and the sentence in its label (the policy page's; the publish page's, addendum 2). */
+const radiosOf = (html: string): { value: string; checked: boolean; sentence: string }[] =>
+  [...html.matchAll(/<label\b[^>]*>([\s\S]*?)<\/label>/g)]
+    .map((m) => m[1] ?? "")
+    .filter((label) => /type="radio"/.test(label))
+    .map((label) => ({
+      value: /value="([^"]*)"/.exec(label)?.[1] ?? "",
+      checked: /<input[^>]*\schecked=""/.test(label),
+      sentence: words(label).join(" "),
+    }));
+
+describe("W4 — the policy page: read, and its act posted from its own form", () => {
+  const W = w4World("d07e4a04");
+  let w4owner: Pool;
+  const slug = W.tenants.halford.slug;
+  const assetUrl = `/o/${slug}/assets/${W.assets.a.id}`;
+  const seatsUrl = `${assetUrl}/seats`;
+  const policyUrl = `${seatsUrl}/policy`;
+  const PAGE = "assets/[assetId]/seats/policy/page";
+
+  async function openPolicy(person: W4Person, assetId: string = W.assets.a.id, query: Query = {}): Promise<string> {
+    const { default: render } = await moved<{ default: Page<{ slug: string; assetId: string }> }>(PAGE);
+    who.userId = W.people[person].id;
+    who.email = W.people[person].email;
+    return renderToStaticMarkup(await render({ params: Promise.resolve({ slug, assetId }), searchParams: Promise.resolve(query) }));
+  }
+
+  async function postPolicy(person: W4Person, fields: Record<string, string>): Promise<string> {
+    const { recordAssetPolicy } = await moved<{ recordAssetPolicy: Action }>("assets/[assetId]/actions");
+    who.userId = W.people[person].id;
+    who.email = W.people[person].email;
+    const body = new FormData();
+    for (const [name, value] of Object.entries(fields)) body.append(name, value);
+    try {
+      await recordAssetPolicy(body);
+    } catch (cause) {
+      const match = /^NEXT_REDIRECT (.+)$/.exec(cause instanceof Error ? cause.message : String(cause));
+      if (match) return match[1] as string;
+      throw cause;
+    }
+    throw new Error("the action returned instead of redirecting");
+  }
+
+  /** The one form on the page, its hidden fields as a browser carries them. */
+  const formOf = (html: string): Record<string, string> => {
+    const found = actionForms(html).filter((form) => /name="duties"/.test(form));
+    expect(found, "the policy form").toHaveLength(1);
+    return hidden(found[0] as string);
+  };
+
+  const versions = async () =>
+    (await w4owner.query(`select version, duties, reason from asset_policies where asset_id = $1 order by version`, [W.assets.a.id])).rows;
+
+  beforeAll(async () => {
+    w4owner = ownerPool();
+    await plantW4World(w4owner, W);
+  });
+
+  afterAll(async () => {
+    await sweepW4World(w4owner, W);
+    expect(await leftOfW4World(w4owner, W)).toEqual({ tenants: 0, users: 0, policies: 0 });
+    await w4owner.end();
+  });
+
+  it("the owner reads it: the crumb to the seats page, the heading, the current policy, two radios with their sentences — the current one checked — a reason required, *Record policy*, *Cancel*", async () => {
+    const html = await openPolicy("martin");
+    expect(crumbOf(html)).toEqual([
+      [`/o/${slug}/entities`, ISSUER_WORDS.legalEntities],
+      [`/o/${slug}/entities/${W.entities.walkthrough.id}`, W.entities.walkthrough.name],
+      [assetUrl, W.assets.a.name],
+      [seatsUrl, "Seats"],
+    ]);
+    expect(html).toMatch(/<h1[^>]*>Change the duties policy<\/h1>/);
+    expect(words(html)).toContain("permit with warning · v1 · the default");
+    expect(radiosOf(html)).toEqual([
+      {
+        value: "permit",
+        checked: true,
+        sentence: "permit with warning: one person may hold the issuer and mediator seats on this asset; the desk says so wherever it matters",
+      },
+      { value: "forbid", checked: false, sentence: "forbid: no person may hold both; an invitation or acceptance that would make it so is refused" },
+    ]);
+    expect(html).toMatch(/<textarea[^>]*name="reason"[^>]*required=""/);
+    expect(html).toMatch(/<button[^>]*type="submit"[^>]*>Record policy<\/button>/);
+    expect(anchors(html)).toContainEqual([seatsUrl, "Cancel"]);
+    // THE VERSION THE PAGE SHOWS rides hidden (W4's review): the act refuses a press made after someone else recorded.
+    expect(formOf(html)).toEqual({ slug, assetId: W.assets.a.id, basedOn: "1" });
+  });
+
+  it("a page drawn before someone else recorded: its press goes back to the form with the version sentence, and nothing is recorded over the newer policy (W4's review)", async () => {
+    const stale = formOf(await openPolicy("rae"));
+    const fresh = formOf(await openPolicy("martin"));
+    try {
+      expect(await postPolicy("martin", { ...fresh, duties: "forbid", reason: "recorded first" })).toBe(`${seatsUrl}?msg=policy_recorded&version=2`);
+      // Rae's page still shows v1: her press is refused, never recorded as v3 over a forbid she never saw.
+      expect(await postPolicy("rae", { ...stale, duties: "permit", reason: "a page drawn at v1" })).toBe(`${policyUrl}?msg=policy_version`);
+      expect(words(await openPolicy("rae", W.assets.a.id, { msg: "policy_version" }))).toContain(
+        "someone recorded a policy since this page was drawn — the one in force is above; choose again",
+      );
+      // A CRAFTED POST that names no version, or a version that is not one, is not understood.
+      const unversioned = Object.fromEntries(Object.entries(stale).filter(([name]) => name !== "basedOn"));
+      expect(await postPolicy("martin", { ...unversioned, duties: "permit", reason: "a reason" })).toBe(`${policyUrl}?msg=policy_invalid`);
+      expect(await postPolicy("martin", { ...stale, basedOn: "two", duties: "permit", reason: "a reason" })).toBe(`${policyUrl}?msg=policy_invalid`);
+      expect(await versions()).toEqual([
+        { version: 1, duties: "permit", reason: "the default, written by a test" },
+        { version: 2, duties: "forbid", reason: "recorded first" },
+      ]);
+    } finally {
+      await resetPolicies(w4owner, W);
+    }
+  });
+
+  it("a blank reason goes back to the form with its sentence, and nothing is recorded; a word that is neither goes back too", async () => {
+    const carried = formOf(await openPolicy("martin"));
+    expect(await postPolicy("martin", { ...carried, duties: "forbid", reason: "   " })).toBe(`${policyUrl}?msg=policy_reason`);
+    expect(words(await openPolicy("martin", W.assets.a.id, { msg: "policy_reason" }))).toContain("a reason is required — nothing was recorded");
+    expect(await postPolicy("martin", { ...carried, duties: "allow", reason: "a reason" })).toBe(`${policyUrl}?msg=policy_invalid`);
+    expect(await versions()).toEqual([{ version: 1, duties: "permit", reason: "the default, written by a test" }]);
+  });
+
+  it("success lands on the seats page with the banner's code and the version — the record is the act's, the recorder the session's", async () => {
+    const carried = formOf(await openPolicy("martin"));
+    try {
+      expect(await postPolicy("martin", { ...carried, duties: "forbid", reason: "two firms now share this asset" })).toBe(`${seatsUrl}?msg=policy_recorded&version=2`);
+      expect(await versions()).toEqual([
+        { version: 1, duties: "permit", reason: "the default, written by a test" },
+        { version: 2, duties: "forbid", reason: "two firms now share this asset" },
+      ]);
+      // THE CURRENT ONE CHECKED, the next time the page is read.
+      expect(radiosOf(await openPolicy("rae")).map((radio) => [radio.value, radio.checked])).toEqual([
+        ["permit", false],
+        ["forbid", true],
+      ]);
+    } finally {
+      await resetPolicies(w4owner, W);
+    }
+  });
+
+  it("a seat holder's crafted post is answered on the seats page with the owner-only sentence, and nothing is recorded", async () => {
+    const carried = formOf(await openPolicy("martin"));
+    for (const person of ["priya", "nadia", "tom"] as const) {
+      expect(await postPolicy(person, { ...carried, duties: "forbid", reason: "a reason" }), person).toBe(`${seatsUrl}?msg=seat_owner_only`);
+    }
+    expect(await versions()).toEqual([{ version: 1, duties: "permit", reason: "the default, written by a test" }]);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * SPEC-0005 W4 — PUBLISHING A DRAFT AND A NEW OFFERING, THE ISSUER SEAT'S OWN
+ * WRITES (the order's stop 7; ruling 6.5; addendum 1, B, K): through
+ * `issuerOrAdminFrom`, the platform's half through `assertMemberOrIssuer`. The
+ * duties world under `d07e4a06` (rule 27): Nadia B's issuer seat and nothing
+ * else; Priya B's mediator; Lee a plain member.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("W4 — Publish and New offering for the issuer seat on its own asset: Nadia admitted on B and refused on A; a mediator's seat and a plain member refused", () => {
+  const W = w4World("d07e4a06");
+  let w4owner: Pool;
+  const slug = W.tenants.halford.slug;
+  const tab = (asset: W4Asset) => `/o/${slug}/assets/${W.assets[asset].id}?tab=offerings`;
+
+  async function postW(person: W4Person, actionPath: string, name: string, fields: Record<string, string>): Promise<string> {
+    const action = (await moved<Record<string, Action>>(actionPath))[name] as Action;
+    who.userId = W.people[person].id;
+    who.email = W.people[person].email;
+    const body = new FormData();
+    for (const [key, value] of Object.entries(fields)) body.append(key, value);
+    try {
+      await action(body);
+    } catch (cause) {
+      const match = /^NEXT_REDIRECT (.+)$/.exec(cause instanceof Error ? cause.message : String(cause));
+      if (match) return match[1] as string;
+      throw cause;
+    }
+    throw new Error("the action returned instead of redirecting");
+  }
+
+  const publish = (person: W4Person, asset: "a" | "b", over: Record<string, string> = {}) =>
+    postW(person, "assets/[assetId]/actions", "publishDraft", {
+      slug,
+      assetId: W.assets[asset].id,
+      offeringId: W.drafts[asset].id,
+      rulesetVersion: W.ruleset.version,
+      mediatorRequired: "true",
+      mediatorRequirementReason: "this offering's regime requires a review of every subscription",
+      ...over,
+    });
+  /** A draft's publish page, as a W4 person reads it. */
+  const publishPageOf = (asset: "a" | "b") => `/o/${slug}/assets/${W.assets[asset].id}/offerings/${W.drafts[asset].id}/publish`;
+  /** A page under the operator, as a W4 person reads it. */
+  async function openAs(person: W4Person, pagePath: string, params: Record<string, string>): Promise<string> {
+    const { default: render } = await moved<{ default: Page<Record<string, string>> }>(pagePath);
+    who.userId = W.people[person].id;
+    who.email = W.people[person].email;
+    return renderToStaticMarkup(await render({ params: Promise.resolve({ slug, ...params }), searchParams: Promise.resolve({}) }));
+  }
+  const openPublish = (person: W4Person, asset: "a" | "b") =>
+    openAs(person, "assets/[assetId]/offerings/[offeringId]/publish/page", { assetId: W.assets[asset].id, offeringId: W.drafts[asset].id });
+  const draft = (person: W4Person, asset: W4Asset, name: string) =>
+    postW(person, "assets/[assetId]/offerings/new/actions", "draftOffering", {
+      slug,
+      assetId: W.assets[asset].id,
+      marketplaceId: W.venue.id,
+      name,
+      pricePerToken: "1.00",
+      tokensOffered: "10",
+    });
+  const statusOf = async (offeringId: string) => (await w4owner.query(`select status from offerings where id = $1`, [offeringId])).rows[0]?.status;
+  const named = async (name: string) => (await w4owner.query(`select asset_id from offerings where name = $1`, [name])).rows.map((row) => row.asset_id);
+
+  beforeAll(async () => {
+    w4owner = ownerPool();
+    await plantW4World(w4owner, W);
+  });
+
+  afterAll(async () => {
+    try {
+      await sweepW4World(w4owner, W);
+      expect(await leftOfW4World(w4owner, W)).toEqual({ tenants: 0, users: 0, policies: 0 });
+    } finally {
+      await w4owner.end();
+    }
+  });
+
+  it("New offering: refused on A for Nadia, on B for B's mediator and for a plain member — each to the form's page, nothing written; admitted for Nadia on B, landing on its Offerings tab", async () => {
+    expect(await draft("nadia", "a", "W4 06 A by Nadia")).toBe(`/o/${slug}/assets/${W.assets.a.id}/offerings/new?msg=no_tenant`);
+    expect(await draft("priya", "b", "W4 06 B by Priya")).toBe(`/o/${slug}/assets/${W.assets.b.id}/offerings/new?msg=no_tenant`);
+    expect(await draft("lee", "b", "W4 06 B by Lee")).toBe(`/o/${slug}/assets/${W.assets.b.id}/offerings/new?msg=no_tenant`);
+    for (const name of ["W4 06 A by Nadia", "W4 06 B by Priya", "W4 06 B by Lee"]) expect(await named(name), name).toEqual([]);
+    expect(await draft("nadia", "b", "W4 06 B by Nadia")).toBe(`${tab("b")}&msg=offering_created`);
+    expect(await named("W4 06 B by Nadia")).toEqual([W.assets.b.id]);
+  });
+
+  it("W4 commit 8b: the issuer seat's three pages — New offering, Publish, Tokenize — read its asset alone, never the operator's lists of assets and entities; the owner's entities page asks for them, the counter's control", async () => {
+    operatorLists.assets = 0;
+    operatorLists.entities = 0;
+    const pages = [
+      await openAs("nadia", "assets/[assetId]/offerings/new/page", { assetId: W.assets.b.id }),
+      await openPublish("nadia", "b"),
+      await openAs("nadia", "assets/[assetId]/tokenize/page", { assetId: W.assets.b.id }),
+    ];
+    // EACH PAGE DREW, its asset named — the count below is of pages that rendered, not of refusals.
+    for (const html of pages) expect(html).toContain(W.assets.b.name);
+    expect({ ...operatorLists }, "a page the issuer seat opens asked for the operator's every asset or entity").toEqual({ assets: 0, entities: 0 });
+    // THE CONTROL: the counter sees a call where one is made — the owner's entities list reads both.
+    await openAs("martin", "entities/page", {});
+    expect(operatorLists.assets, "the counter saw the entities page's asset read").toBeGreaterThan(0);
+    expect(operatorLists.entities, "the counter saw the entities page's entity read").toBeGreaterThan(0);
+  });
+
+  it("R-55 (addendum 2, C): Nadia's publish page draws the one choice, checked, and the sentence beneath it; Martin's — the owner, and A's issuer — draws the two, neither checked, and no sentence", async () => {
+    const seat = await openPublish("nadia", "b");
+    expect(radiosOf(seat)).toEqual([{ value: "true", checked: true, sentence: "a mediator is required" }]);
+    expect(words(seat)).toContain(banner("offering_requires_mediator"));
+    const owner = await openPublish("martin", "a");
+    expect(radiosOf(owner)).toEqual([
+      { value: "true", checked: false, sentence: "a mediator is required" },
+      { value: "false", checked: false, sentence: "not required" },
+    ]);
+    expect(words(owner)).not.toContain(banner("offering_requires_mediator"));
+  });
+
+  it("R-55: a crafted *not required* from Nadia's session goes back to her publish page with the ruling's code — never read as *required*; the draft still a draft", async () => {
+    expect(await publish("nadia", "b", { mediatorRequired: "false", mediatorRequirementReason: "a crafted post asks for no review" })).toBe(
+      `${publishPageOf("b")}?msg=offering_requires_mediator`,
+    );
+    expect(await statusOf(W.drafts.b.id)).toBe("draft");
+  });
+
+  it("Publish: refused on A's draft for Nadia, on B's for B's mediator and for a plain member — each on the tab, the drafts still drafts; admitted for Nadia on B's, live", async () => {
+    expect(await publish("nadia", "a")).toBe(`${tab("a")}&msg=no_tenant`);
+    expect(await publish("priya", "b")).toBe(`${tab("b")}&msg=no_tenant`);
+    expect(await publish("lee", "b")).toBe(`${tab("b")}&msg=no_tenant`);
+    expect(await statusOf(W.drafts.a.id)).toBe("draft");
+    expect(await statusOf(W.drafts.b.id)).toBe("draft");
+    expect(await publish("nadia", "b")).toBe(`${tab("b")}&msg=offering_published`);
+    expect(await statusOf(W.drafts.b.id)).toBe("live");
   });
 });
