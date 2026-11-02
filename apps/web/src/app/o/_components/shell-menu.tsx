@@ -58,7 +58,9 @@ export type MenuStanding =
  * the pathname alone: *Legal entities* is bold beneath an entity's page and
  * beneath every asset's; an entity beneath its own pages and its assets'; an
  * asset beneath its offerings and orders, which sit under its address (§2.5)
- * — a seat holder's asset word too. No *Console* until R1 builds it.
+ * — a seat holder's asset word too. *Console* is never a word of the desk's
+ * menu (R1a): a person who holds a platform seat finds it in the profile
+ * block, and the console's own shell draws its own sections.
  */
 export function shellMenu(slug: string, awaiting: number, standing: MenuStanding): MenuSection[] {
   const desk: MenuSection = {
@@ -125,7 +127,10 @@ export interface Profile {
   role: string;
   /** Every operator they stand in, oldest first (`listStanding`). */
   operators: readonly ProfileOperator[];
-  /** R1a, COMMIT 0: whether the session holds a live platform seat — the *Console* row is not drawn yet. */
+  /**
+   * Whether the session holds a live platform seat (R1a, stop 5; ruling 3.2's combined case): the block then draws
+   * *Console* above *Sign out*, a plain anchor to `/console`. The console's own shell passes false — it is there.
+   */
   console: boolean;
 }
 
@@ -175,8 +180,11 @@ const PLAIN = "hover:bg-neutral-200";
  * here, the operators they stand in — this one text with a tick, every other
  * a plain anchor to its Desk, the switch a navigation — and *Sign out*: a
  * plain form naming the route, not a server action, so there is nothing for
- * the closure trap to bind. No other rows: *Profile & settings* and
- * *Preferences* wait for their pages.
+ * the closure trap to bind. One more row for a session holding a live
+ * platform seat (R1a): *Console*, above *Sign out*, a plain anchor. The
+ * operators' heading is drawn over a list and never over nothing — the
+ * console's own block, for staff who stand in no operator, has none. No other
+ * rows: *Profile & settings* and *Preferences* wait for their pages.
  */
 export function ShellMenu({ sections, current, profile }: { sections: readonly MenuSection[]; current: string | null; profile: Profile }) {
   return (
@@ -197,25 +205,32 @@ export function ShellMenu({ sections, current, profile }: { sections: readonly M
             <p className="text-neutral-600">{profile.email}</p>
             <p className="text-xs text-neutral-600">{profile.role}</p>
           </div>
-          <div className="flex flex-col gap-1">
-            <p className="text-xs uppercase tracking-wide text-neutral-600">{SHELL_WORDS.operator}</p>
-            <ul className="flex flex-col gap-1">
-              {profile.operators.map((operator) => (
-                <li key={operator.href}>
-                  {operator.current ? (
-                    <span aria-current="true" className="block font-semibold">
-                      {`${operator.name} ${PROFILE_TICK}`}
-                    </span>
-                  ) : (
-                    <a href={operator.href} className="block underline underline-offset-4">
-                      {operator.name}
-                    </a>
-                  )}
-                  <span className="block text-xs text-neutral-600">{operator.line}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
+          {profile.operators.length > 0 ? (
+            <div className="flex flex-col gap-1">
+              <p className="text-xs uppercase tracking-wide text-neutral-600">{SHELL_WORDS.operator}</p>
+              <ul className="flex flex-col gap-1">
+                {profile.operators.map((operator) => (
+                  <li key={operator.href}>
+                    {operator.current ? (
+                      <span aria-current="true" className="block font-semibold">
+                        {`${operator.name} ${PROFILE_TICK}`}
+                      </span>
+                    ) : (
+                      <a href={operator.href} className="block underline underline-offset-4">
+                        {operator.name}
+                      </a>
+                    )}
+                    <span className="block text-xs text-neutral-600">{operator.line}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {profile.console ? (
+            <a href="/console" className="block underline underline-offset-4">
+              {SHELL_WORDS.console}
+            </a>
+          ) : null}
           <form action="/api/auth/sign-out" method="post">
             <button type="submit" className="rounded border border-neutral-300 px-2 py-1">
               {SHELL_WORDS.signOut}

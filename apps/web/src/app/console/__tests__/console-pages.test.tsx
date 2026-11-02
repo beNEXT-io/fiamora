@@ -220,11 +220,19 @@ describe("R1a — the console's pages, for a person who holds a live platform se
   it("New operator: the form — a name, a slug, the owner's address, a note — and Cancel back to the operators", async () => {
     as("sam", "/console/operators/new");
     const html = await newOperator();
-    expect(html).toMatch(/<input[^>]*name="name"[^>]*required/);
-    expect(html).toMatch(/<input[^>]*name="name"[^>]*maxLength="120"|<input[^>]*maxLength="120"[^>]*name="name"/);
-    expect(html).toMatch(/<input[^>]*name="slug"[^>]*required/);
-    expect(html).toMatch(/<input[^>]*type="email"[^>]*name="ownerEmail"|<input[^>]*name="ownerEmail"[^>]*type="email"/);
-    expect(html).toMatch(/<textarea[^>]*name="note"[^>]*maxLength="200"|<textarea[^>]*maxLength="200"[^>]*name="note"/);
+    // Each control's own tag, whole, whatever order React writes its attributes in.
+    const control = (element: "input" | "textarea", name: string) => {
+      const found = [...html.matchAll(new RegExp(`<${element}\\b[^>]*>`, "g"))].map((m) => m[0]).find((tag) => tag.includes(`name="${name}"`));
+      expect(found, `the form's ${name}`).toBeDefined();
+      return found ?? "";
+    };
+    expect(control("input", "name")).toContain('required=""');
+    expect(control("input", "name")).toContain('maxLength="120"');
+    expect(control("input", "slug")).toContain('required=""');
+    expect(control("input", "ownerEmail")).toContain('type="email"');
+    expect(control("input", "ownerEmail")).toContain('required=""');
+    expect(control("textarea", "note")).toContain('maxLength="200"');
+    expect(control("textarea", "note"), "the note is optional").not.toContain("required");
     expect(anchors(html)).toContainEqual(["/console/operators", OPERATOR_FORM.cancel]);
     expect(words(html)).toContain(OPERATOR_FORM.submit);
   });

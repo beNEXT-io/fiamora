@@ -109,9 +109,9 @@ export const CHOOSER_WORDS = {
   nothing: "Nothing to open: you hold no seat and no membership anywhere.",
   /** …and, for an invitee holding the hop cookie, the way back to the venue (addendum 1, item 3). */
   continueTo: "Continue to",
-  /** R1a, COMMIT 0: the third list's heading, for a session holding a live platform seat, and its one row. */
-  console: "",
-  consoleRow: "",
+  /** R1a (stop 5): the third list's heading, for a session holding a live platform seat, and its one row — a plain anchor to `/console`. */
+  console: "The console",
+  consoleRow: "Console",
 } as const;
 
 /**
@@ -275,8 +275,8 @@ export const SHELL_WORDS = {
   operator: "Operator",
   signOut: "Sign out",
   profile: "Profile",
-  /** R1a, COMMIT 0: the profile block's row to the console, for a session holding a live platform seat. */
-  console: "",
+  /** R1a (stop 5): the profile block's row to the console, for a session holding a live platform seat — a plain anchor to `/console`. */
+  console: "Console",
 } as const;
 
 /** The tick beside the operator the person is in, in the profile block's list (desk chore 3, §4). */
@@ -1997,9 +1997,19 @@ export function onChainAsOf(observed: ServiceObservation | null, now: Date): Ton
  * a finding; a supply the chain disagrees with is its row's.
  */
 export function onChainFindings(health: ServiceHealth, now: Date): string[] {
+  return [...(health.failed > 0 ? [`${count(health.failed, "job")} failing in the operator's queue`] : []), ...serviceFindings(health.observed, now)];
+}
+
+/**
+ * WHAT THE SERVICE SAYS OF ITSELF THAT NEEDS A PERSON (SPEC-0005 R1a; addendum
+ * 1, K): `onChainFindings` without its queue line — the pulse past 120 s, the
+ * watcher's halt, a replica root that does not match, a root past its window.
+ * One text, two callers (rule 9): the Desk's aside leads with its operator's
+ * queue and asks this; the console, whose queue is every operator's and has
+ * its own card, asks this once per instance.
+ */
+export function serviceFindings(observed: ServiceObservation | null, now: Date): string[] {
   const findings: string[] = [];
-  if (health.failed > 0) findings.push(`${count(health.failed, "job")} failing in the operator's queue`);
-  const observed = health.observed;
   if (observed === null || neverBeaten(observed.heartbeatAt)) return findings;
   const since = secondsSince(observed.heartbeatAt, now);
   if (since > STALE_AFTER_SECONDS) findings.push(`no pulse for ${ageWords(observed.heartbeatAt, now)} — is chain-gateway serve running?`);
@@ -2359,6 +2369,41 @@ export interface EvidenceView {
 }
 
 /**
+ * THE VERSION PAIR'S ROW (SPEC-0005 R1a; rule 9) — the evidence page's, and the
+ * console's gateway card's: the pair in words, amber on a MISMATCH, or *not
+ * recorded — why*. Lifted out of `evidenceView` so the two pages say one text.
+ */
+export function versionPairRow(observed: ServiceObservation | null): { key: string } & ToneLine {
+  return observed?.runtimeSpecVersion != null && observed.dartRev
+    ? { key: EVIDENCE_WORDS.keyRows.versionPair, text: versionPairLine(observed), tone: mismatched(observed) ? "amber" : "plain" }
+    : { key: EVIDENCE_WORDS.keyRows.versionPair, text: notRecorded(EVIDENCE_WORDS.why.versionPair), tone: "muted" };
+}
+
+/**
+ * THE WORKER'S ROWS (SPEC-0005 R1a; rule 9) — the evidence page's, and the
+ * console's gateway card's: the heartbeat and its age, the watcher (the halt,
+ * amber, with its block and sentence), and the replica root — its agreement
+ * and the last synced block — with the two roots' ages against their windows.
+ */
+export function workerRows(observed: ServiceObservation | null, now: Date): ({ key: string } & ToneLine)[] {
+  const named = EVIDENCE_WORDS.keyRows;
+  const rows: ({ key: string } & ToneLine)[] = [
+    { key: named.workerHeartbeat, ...heartbeatLine(observed?.heartbeatAt ?? null, now) },
+    { key: named.watcher, ...watcherLine(observed, now) },
+  ];
+  if (observed === null || observed.rootMatches === null) {
+    rows.push({ key: named.replicaRoot, text: notRecorded(EVIDENCE_WORDS.why.replica), tone: "muted" });
+    return rows;
+  }
+  rows.push(
+    { key: named.replicaRoot, ...replicaLine(observed) },
+    { key: named.accountRootAge, ...rootAgeLine(observed.accountRootAgeSeconds, ACCOUNT_ROOT_WINDOW, observed.heartbeatAt, now) },
+    { key: named.assetRootAge, ...rootAgeLine(observed.assetRootAgeSeconds, ASSET_ROOT_WINDOW, observed.heartbeatAt, now) },
+  );
+  return rows;
+}
+
+/**
  * THE EVIDENCE PAGE'S VIEW (the brief §3.2): everything the panel said, with
  * full precision, under §3.2's keys in §3.2's order — the panel's words byte
  * for byte (A5), its reds amber (§C). THE ACT FIRST, THE CORRECTION SECOND
@@ -2374,11 +2419,7 @@ export function evidenceView(panel: ChainPanelView, now: Date): EvidenceView {
   const why = EVIDENCE_WORDS.why;
 
   const keys: ({ key: string } & ToneLine)[] = [];
-  keys.push(
-    observed?.runtimeSpecVersion != null && observed.dartRev
-      ? { key: named.versionPair, text: versionPairLine(observed), tone: mismatched(observed) ? "amber" : "plain" }
-      : { key: named.versionPair, text: notRecorded(why.versionPair), tone: "muted" },
-  );
+  keys.push(versionPairRow(observed));
   if (issuerKeys) {
     keys.push(
       { key: named.issuerAccount, text: truncate(issuerKeys.accountKey), tone: "plain" },
@@ -2393,17 +2434,7 @@ export function evidenceView(panel: ChainPanelView, now: Date): EvidenceView {
     for (const seat of seats) keys.push({ key: `seat ${seat.seatIndex}`, text: `${roleOf(seat)} · ${truncate(seat.encryptionKey)}`, tone: "plain" });
     keys.push({ key: named.freeSeats, text: freeSeatsLine(seats.length, maxSeats), tone: "plain" });
   }
-  keys.push({ key: named.workerHeartbeat, ...heartbeatLine(observed?.heartbeatAt ?? null, now) });
-  keys.push({ key: named.watcher, ...watcherLine(observed, now) });
-  if (observed === null || observed.rootMatches === null) {
-    keys.push({ key: named.replicaRoot, text: notRecorded(why.replica), tone: "muted" });
-  } else {
-    keys.push(
-      { key: named.replicaRoot, ...replicaLine(observed) },
-      { key: named.accountRootAge, ...rootAgeLine(observed.accountRootAgeSeconds, ACCOUNT_ROOT_WINDOW, observed.heartbeatAt, now) },
-      { key: named.assetRootAge, ...rootAgeLine(observed.assetRootAgeSeconds, ASSET_ROOT_WINDOW, observed.heartbeatAt, now) },
-    );
-  }
+  keys.push(...workerRows(observed, now));
   keys.push({ key: named.jobs, text: jobsLine(health), tone: "plain" });
 
   return {

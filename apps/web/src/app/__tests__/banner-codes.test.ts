@@ -111,8 +111,17 @@ const INTERPOLATED = /[?&](?:msg|error)=[a-z0-9_]*\$\{/g;
  * chooser reads back with `redeemMessageOf` into `SEAT_WORDS[…]`
  * (`w3-words.test.ts` holds the chooser to reading by key), so a code nothing
  * can render does not compile.
+ *
+ * THE TENTH, AND THE DECISION FOR IT (SPEC-0005 R1a, stop 5): New operator's
+ * act — `?msg=${message}` in `console/operators/new/actions.ts`, a refusal by
+ * name. The value is typed `ConsoleMessage`, a key of `CONSOLE_MESSAGES` in
+ * `console/_components/words.ts`, the map the form page reads back with
+ * `consoleMessageOf`; `CONSOLE_MESSAGES` is itself typed to hold a sentence for
+ * every `OperatorRefusalCode`, so a code nothing can render does not compile;
+ * and `console-pages.test.tsx` posts refusals through the action and finds
+ * their sentences on the form page.
  */
-const EXPECTED_INTERPOLATED = 9;
+const EXPECTED_INTERPOLATED = 10;
 
 /** Every source file under `src/app` — the only place banners live or travel. */
 async function appSources(): Promise<string[]> {

@@ -17,10 +17,11 @@ export {
   OperatorRefusal,
   createOperator,
   listOperators,
+  readConsoleGateway,
   readConsoleHome,
   resolveConsole,
 } from "./console";
-export type { ConsoleHome, ConsolePerson, ConsoleSeat, OperatorMade, OperatorRefusalCode, OperatorRow } from "./console";
+export type { ConsoleGateway, ConsoleHome, ConsolePerson, ConsoleSeat, OperatorMade, OperatorRefusalCode, OperatorRow } from "./console";
 /** THE ONE EXPIRY RULE (desk chore 4): an invitation's page judges *expired* by the rule the redeem refuses by. */
 export { judgeExpiry };
 import { db, withInvitationToken, withPublicSlug, withTenant, withUser } from "@/db";
@@ -38,6 +39,7 @@ import {
   holds,
   offerings,
   orders,
+  platformSeats,
   referrals,
   seatInvitations,
   seats,
@@ -719,7 +721,11 @@ export interface Standing {
   operators: OperatorStanding[];
   /** Oldest venue first. */
   venues: VenueStanding[];
-  /** R1a, COMMIT 0: whether the person holds a live platform seat — always false until commit 2. */
+  /**
+   * Whether the person holds a live platform seat (R1a) — read through 0065's self-read, before any tenant is
+   * bound. Not standing AT an operator: platform staff are not an operator's people (the charter's §2). It adds a
+   * landing (`/console`, for a seat and nothing else), a row in the profile block and a list on the chooser.
+   */
   platform: boolean;
 }
 
@@ -763,6 +769,12 @@ export async function listStanding(userId: string): Promise<Standing> {
       .select({ tenantId: participations.tenantId, marketplaceId: participations.marketplaceId })
       .from(participations)
       .where(eq(participations.userId, person)),
+    // R1a: a LIVE platform seat, by 0065's self-read — a revoked one is history, as a revoked desk seat is.
+    platform: await tx
+      .select({ id: platformSeats.id })
+      .from(platformSeats)
+      .where(and(eq(platformSeats.userId, person), isNull(platformSeats.revokedAt)))
+      .limit(1),
   }));
 
   const operatorIds = [...new Set([...own.seats, ...own.memberships].map((row) => row.tenantId))].sort();
@@ -824,13 +836,12 @@ export async function listStanding(userId: string): Promise<Standing> {
     venues: venues
       .sort(oldestFirst((row) => row.marketplaceId))
       .map((row) => ({ marketplaceId: row.marketplaceId, name: row.name, slug: row.slug })),
-    // R1a, COMMIT 0: the platform seat is not read yet.
-    platform: false,
+    platform: own.platform.length > 0,
   };
 }
 
-/** Where sign-in lands a person: a desk, the chooser, or a venue (desk chore 1: there is no fourth). */
-export type Landing = "/o" | `/o/${string}/desk` | `/m/${string}`;
+/** Where sign-in lands a person: a desk, the chooser, a venue (desk chore 1), or the console (R1a) — there is no fifth. */
+export type Landing = "/o" | `/o/${string}/desk` | `/m/${string}` | "/console";
 
 /**
  * Where a standing already read lands its person — or NULL FOR NONE AT ALL
@@ -846,6 +857,9 @@ export function landingOf(standing: Standing): Landing | null {
   const [venue] = venues;
   if (venue && venues.length === 1) return `/m/${encodeURIComponent(venue.slug)}`;
   if (venues.length > 1) return "/o";
+  // R1a: a live platform seat and no operator and no venue — the console. With either, the standing lands where it
+  // says, and the console is a row of the profile block (ruling 3.2's combined case).
+  if (standing.platform) return "/console";
   return null;
 }
 
@@ -853,7 +867,8 @@ export function landingOf(standing: Standing): Landing | null {
  * Where sign-in lands a person (SPEC-0005 C1b, the brief's rule): any seat or
  * membership at exactly one operator → that desk; at several → the chooser;
  * none, but a participation on exactly one venue → that venue; on several →
- * the chooser; nothing at all → the chooser too, whose empty state says so
+ * the chooser; none of those but a live platform seat → the console (R1a);
+ * nothing at all → the chooser too, whose empty state says so
  * (desk chore 1 — the legacy issuer page it once answered is retired). One
  * function, used by sign-in's completion, by `/sign-in`'s "already signed in"
  * redirect and by `/`, so none of them can disagree; the fork reads the
