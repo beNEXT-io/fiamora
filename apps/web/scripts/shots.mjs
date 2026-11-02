@@ -279,6 +279,14 @@ if (DC9_RUN && !CHAIN_RUN) throw new Error("SHOTS_SET=desk-chore-9 is the chain 
  */
 const CC4_RUN = process.env.SHOTS_SET === "chain-chore-4";
 if (CC4_RUN && !CHAIN_RUN) throw new Error("SHOTS_SET=chain-chore-4 is the chain run's: set SHOTS_CHAIN=1, on a database with the fixture's chain layer");
+/**
+ * W4 — A SET OF ITS OWN (the order §0.9; addendum 1, C, L): `SHOTS_SET=w4` on the chain run takes the duties policy's
+ * nine pictures — A's Duties card, its policy page, the warning under permit and under forbid, the Overview's Seats
+ * card, the case page's duties row (an issuer seat staged for Martin on B, the file named so), the invitation refused
+ * by the policy, and Nadia's Desk and B's Offerings tab — into `docs/gates/w4/`.
+ */
+const W4_RUN = process.env.SHOTS_SET === "w4";
+if (W4_RUN && !CHAIN_RUN) throw new Error("SHOTS_SET=w4 is the chain run's: set SHOTS_CHAIN=1, on a database with the fixture's chain layer");
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
   : path.resolve(
@@ -288,7 +296,15 @@ const OUT = process.env.SHOTS_OUT
       "..",
       "docs",
       "gates",
-      ...(CC3_RUN ? ["chain-chore-3"] : DC9_RUN ? ["desk-chore-9"] : CC4_RUN ? ["chain-chore-4"] : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
+      ...(CC3_RUN
+        ? ["chain-chore-3"]
+        : DC9_RUN
+          ? ["desk-chore-9"]
+          : CC4_RUN
+            ? ["chain-chore-4"]
+            : W4_RUN
+              ? ["w4"]
+              : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
     );
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
@@ -3527,6 +3543,194 @@ const CC4_PEOPLE = [
   },
 ];
 
+/**
+ * W4 — THE DUTIES POLICY'S NINE (the order §0.9; addendum 1, C, L), on the chain run, the fixture's A and B as it
+ * plants them: Martin issuer and mediator on A, Nadia B's issuer and nothing else. Taken in the order the state
+ * allows — A at v1: the Duties card (w4-01), the policy page (w4-02), the warning beneath the live seats (w4-03), the
+ * Overview's Seats card with its aside and its line (w4-05); forbid recorded THROUGH THE POLICY PAGE'S FORM (v2): the
+ * warning's forbid form, *revoke one* (w4-04), and Priya — A's mediator — invited to A's issuer seat under it, refused
+ * by the policy's sentence beneath the form (w4-07); then permit recorded again (v3) through the same form. Martin on
+ * B's W1 referred case with an issuer seat STAGED for him on B — named in the picture's file, so nobody reading
+ * `docs/gates/w4/` thinks Riverside has two issuers (addendum 1, C) — the decision card's duties row (w4-06), the seat
+ * removed by its id after it, the seat census equal. Then Nadia: her Desk (w4-08), and B's Offerings tab with *Publish*
+ * on the layer's Tranche 1 draft and *New offering* drawn, neither pressed (w4-09; addendum 1, L). A's two versions
+ * stay on the scratch; the fixture's replay before the next run resets them. The fixture's ids are read from
+ * `deskFixture()`, never typed (rule 15).
+ */
+const FIXTURE_W4 = deskFixture();
+const W4_A = `/o/halford-demo/assets/${FIXTURE_W4.assets.A.id}`;
+const W4_B = `/o/halford-demo/assets/${FIXTURE_W4.assets.B.id}`;
+const W4_REFERRED = `${W4_B}/cases/${FIXTURE_W4.chain.w1.cases.find((c) => c.key === "referred").id}`;
+const W4_TRANCHE = FIXTURE_W4.chain.tranche.id;
+const W4_PERMIT_YOU = "you hold the issuer and mediator seats on this asset — this operator permits it; a real operator would not";
+const W4_FORBID_YOU = "you hold the issuer and mediator seats on this asset — the policy forbids it since v2; revoke one";
+const W4_CASE_ROW = "you hold the issuer seat on this asset — the operator's policy permits you to decide; a real operator would not";
+const W4_REFUSAL = "The policy forbids one person holding the issuer and mediator seats on this asset.";
+/** The issuer seat w4-06 stages for Martin on B — in the fixture's seats' group, past TOM_SEAT_ON_B's — and removes by its id. */
+const MARTIN_ISSUER_ON_B = { id: "de5cf1a7-0009-4000-8000-0000000000c9", note: "staged by the shots for w4-06, and removed after it" };
+let seatsBeforeMartinOnB = null;
+
+async function stageMartinOnB() {
+  await withDatabase(async (client) => {
+    seatsBeforeMartinOnB = await everySeat(client);
+    const { rows } = await client.query(
+      `select a.tenant_id, a.id as asset_id, martin.id as martin
+         from assets a join tenants t on t.id = a.tenant_id join users martin on martin.email = 'martin@halford.demo'
+        where t.slug = 'halford-demo' and a.name = $1`,
+      [B],
+    );
+    assert(rows.length === 1, `no single ${B} at halford-demo, or no Martin, to stage his issuer seat on — is the fixture planted?`);
+    await client.query(
+      `insert into seats (id, tenant_id, asset_id, user_id, role, granted_by, note) values ($1, $2, $3, $4, 'issuer', $4, $5)`,
+      [MARTIN_ISSUER_ON_B.id, rows[0].tenant_id, rows[0].asset_id, rows[0].martin, MARTIN_ISSUER_ON_B.note],
+    );
+  });
+  log(`staged an issuer seat for Martin on ${B} — for w4-06 alone (the seats before: ${seatsBeforeMartinOnB.length})`);
+}
+
+/** Deletes Martin's staged seat by its id; then asks broader than the delete (rule 10): by its id, or a live issuer seat of his on B. */
+async function unstageMartinOnB() {
+  return withDatabase(async (client) => {
+    const { rowCount } = await client.query(`delete from seats where id = $1`, [MARTIN_ISSUER_ON_B.id]);
+    const { rows } = await client.query(
+      `select count(*)::int as left
+         from seats s join users u on u.id = s.user_id join assets a on a.id = s.asset_id
+        where s.id = $1 or (u.email = 'martin@halford.demo' and a.name = $2 and s.role = 'issuer' and s.revoked_at is null)`,
+      [MARTIN_ISSUER_ON_B.id, B],
+    );
+    assert(rows[0].left === 0, `Martin's issuer seat staged on ${B} outlived its picture: ${rows[0].left} seat(s)`);
+    return { removed: rowCount ?? 0, seats: await everySeat(client) };
+  });
+}
+
+/** After w4-06: the seat removed, and the seats as they were before it was staged — said, both. */
+async function endMartinOnB() {
+  const { removed, seats } = await unstageMartinOnB();
+  assert(removed === 1, `Martin's staged seat on ${B} was not the one row removed after its picture: ${removed}`);
+  assert(JSON.stringify(seats) === JSON.stringify(seatsBeforeMartinOnB), `the seats after Martin's staged seat went are not the seats before it`);
+  seatsBeforeMartinOnB = null;
+  log(`✓ Martin's staged issuer seat on ${B} deleted after w4-06 — the seats (${seats.length}) as before it`);
+}
+
+/** After w4-07: permit recorded again (v3) THROUGH THE POLICY PAGE'S FORM, in a page of its own, its banner read back. */
+async function restorePermit(page, where) {
+  const own = await page.context().newPage();
+  try {
+    await own.goto(`${ORIGIN}${W4_A}/seats/policy`, { waitUntil: "networkidle" });
+    await submit(own, { fields: { reason: "the pictures' permit, again" }, check: { duties: "permit" }, button: "Record policy", lands: "policy_recorded" }, where);
+    const said = words(await own.locator("body").innerText());
+    assert(said.some((line) => line.includes("Policy recorded — v3, permit with warning.")), `${where}: permit again does not read v3 — ${JSON.stringify(said)}`);
+  } finally {
+    await own.close();
+  }
+  log("✓ permit recorded again through the policy page (v3) — A as the fixture planted it, its history three rows");
+}
+
+/** In the run's `finally`, whatever the run reached: a run that failed under forbid leaves A at permit (a fourth record, the platform's). */
+async function permitIfForbidden() {
+  await withDatabase(async (client) => {
+    const { rows } = await client.query(
+      `select p.tenant_id, p.asset_id, p.version, p.duties from asset_policies p join assets a on a.id = p.asset_id join tenants t on t.id = a.tenant_id
+        where t.slug = 'halford-demo' and a.name = $1 order by p.version desc limit 1`,
+      [A],
+    );
+    if (rows[0]?.duties !== "forbid") return;
+    await client.query(
+      `insert into asset_policies (tenant_id, asset_id, version, duties, author_user_id, reason) values ($1, $2, $3, 'permit', null, 'the shots'' finally: back to permit')`,
+      [rows[0].tenant_id, rows[0].asset_id, rows[0].version + 1],
+    );
+    log(`put ${A} back to permit — a run that stopped under forbid (v${rows[0].version + 1})`);
+  });
+}
+
+const W4_PEOPLE = [
+  {
+    who: "martin",
+    email: "martin@halford.demo",
+    landing: { path: "/o/halford-demo/desk", never: ABC_ONLY },
+    shots: [
+      {
+        name: "w4-01-martin-asset-a-seats-duties-card-v1",
+        path: () => `${W4_A}/seats`,
+        status: 200,
+        contains: ["Duties", "permit with warning · v1 · the default", "Change the policy", '"the default, written by the fixture"'],
+        anchorsInclude: [[`${W4_A}/seats/policy`, "Change the policy"]],
+        never: ABC_ONLY,
+      },
+      {
+        name: "w4-02-martin-asset-a-seats-policy-page",
+        path: () => `${W4_A}/seats/policy`,
+        status: 200,
+        contains: [
+          "Change the duties policy",
+          "permit with warning · v1 · the default",
+          "permit with warning: one person may hold the issuer and mediator seats on this asset; the desk says so wherever it matters",
+          "forbid: no person may hold both; an invitation or acceptance that would make it so is refused",
+          "Record policy",
+        ],
+        htmlIncludes: ['name="duties"'],
+        never: ABC_ONLY,
+      },
+      {
+        // FRAMED ON THE LIVE SEATS CARD, the warning beneath its rows: w4-01 is this page in this state, whole.
+        name: "w4-03-martin-asset-a-seats-warning-permit",
+        path: () => `${W4_A}/seats`,
+        status: 200,
+        contains: [W4_PERMIT_YOU],
+        never: ABC_ONLY,
+        frame: 'section[aria-label="Live seats"]',
+      },
+      { name: "w4-05-martin-asset-a-overview-seats-card-duties", path: () => W4_A, status: 200, contains: ["duties: permit with warning", W4_PERMIT_YOU], never: ABC_ONLY },
+      {
+        name: "w4-04-martin-asset-a-seats-warning-forbid-revoke-one",
+        path: () => `${W4_A}/seats/policy`,
+        status: 200,
+        submit: { fields: { reason: "the pictures' forbid" }, check: { duties: "forbid" }, button: "Record policy", lands: "policy_recorded" },
+        contains: ["Policy recorded — v2, forbid.", W4_FORBID_YOU, "forbid · v2 · Martin H."],
+        never: ABC_ONLY,
+      },
+      {
+        name: "w4-07-martin-asset-a-seats-invite-refused-by-the-policy",
+        path: () => `${W4_A}/seats`,
+        status: 200,
+        submit: { fields: { email: "priya@halford.demo" }, choose: { role: "issuer" }, button: "Invite", lands: "seat_duties" },
+        contains: [W4_REFUSAL],
+        never: ABC_ONLY,
+        after: restorePermit,
+      },
+      {
+        name: "w4-06-martin-asset-b-case-referred-duties-row-staged-issuer-seat",
+        path: () => W4_REFERRED,
+        status: 200,
+        before: stageMartinOnB,
+        contains: [W4_CASE_ROW],
+        never: ABC_ONLY,
+        after: endMartinOnB,
+      },
+    ],
+  },
+  {
+    who: "nadia",
+    email: "nadia@halford.demo",
+    // THE ISSUER SEAT AND NOTHING ELSE: one operator, one asset — her Desk, never A's name nor ABC's.
+    landing: { path: "/o/halford-demo/desk", never: ["Walkthrough", ...ABC_ONLY] },
+    shots: [
+      { name: "w4-08-nadia-desk", path: () => "/o/halford-demo/desk", status: 200, contains: [B, "issuer"], never: ["Walkthrough", ...ABC_ONLY] },
+      {
+        name: "w4-09-nadia-asset-b-offerings-tab-her-acts",
+        path: () => `${W4_B}?tab=offerings`,
+        status: 200,
+        contains: ["Publish", "New offering"],
+        anchorsInclude: [
+          [`${W4_B}/offerings/${W4_TRANCHE}/publish`, "Publish"],
+          [`${W4_B}/offerings/new`, "New offering"],
+        ],
+        never: ["Walkthrough", ...ABC_ONLY],
+      },
+    ],
+  },
+];
+
 const log = (message) => console.log(`  ${message}`);
 
 let output = "";
@@ -3616,11 +3820,13 @@ async function act(page, { button, reason, note, hours, lands }, where) {
  * sent from — desk chore 6). The Invitations page's mask exists only after a
  * link is minted, so the picture of it mints one; the seats page's likewise.
  */
-async function submit(page, { fields, choose = {}, button, lands, shows }, where) {
+async function submit(page, { fields, choose = {}, check = {}, button, lands, shows }, where) {
   const form = page.locator("form", { has: page.locator(`button[type="submit"]:text-is("${button}")`) });
   assert((await form.count()) === 1, `${where}: no single form whose button reads ${button}`);
   for (const [name, value] of Object.entries(fields)) await form.locator(`[name="${name}"]`).fill(value);
   for (const [name, value] of Object.entries(choose)) await form.locator(`select[name="${name}"]`).selectOption(value);
+  // A CHOICE OF A FEW, PRESSED AS A PERSON PRESSES IT (W4): the radio of that name and value.
+  for (const [name, value] of Object.entries(check)) await form.locator(`input[type="radio"][name="${name}"][value="${value}"]`).check();
   const landed =
     shows === undefined
       ? page.waitForURL(typeof lands === "function" ? lands : (url) => url.searchParams.get("msg") === lands, { timeout: 15_000 })
@@ -3739,6 +3945,11 @@ try {
       const leftover = await leftoverOnCleared();
       if (leftover > 0) log(`deleted ${leftover} row(s) of a hold laid on the cleared case, left by an interrupted run`);
     }
+    // …AND MARTIN'S ISSUER SEAT STAGED ON B FOR w4-06, and A left under forbid, by an interrupted W4 run: put right first.
+    if (W4_RUN) {
+      if ((await unstageMartinOnB()).removed > 0) log(`deleted Martin's issuer seat staged on ${B}, left by an interrupted run`);
+      await permitIfForbidden();
+    }
     // THE CURSOR THE AUDIT'S DEFAULT BLOCK READS, planted through the harness — with its refusal of a live gateway.
     heldCursor = await holdCursor({ interpreter: { block: BigInt(CURSOR), at: new Date() } });
     log(`holding the interpreter's cursor at block ${CURSOR} for the run, through the harness`);
@@ -3754,7 +3965,7 @@ try {
   /** The pictures showing a record list at its default key column (desk chore 8a, A3). */
   let recorded = 0;
 
-  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
+  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : W4_RUN ? W4_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
 
     // THE LANDING — checked, not photographed: C1b's pictures stand; this is
@@ -3826,7 +4037,15 @@ try {
         }
       }
       const file = `${PREFIX}${shot.name}.png`;
-      await page.screenshot({ path: path.join(OUT, file), fullPage: true });
+      if (shot.frame) {
+        // A PICTURE OF ONE CARD (W4): the page is still checked whole above, but the picture is of the card it is
+        // about. Two subjects on one page in one state are one full-page picture under two names, with one sum.
+        const framed = page.locator(shot.frame);
+        assert((await framed.count()) === 1, `${at}: no single ${shot.frame} to frame the picture on`);
+        await framed.screenshot({ path: path.join(OUT, file) });
+      } else {
+        await page.screenshot({ path: path.join(OUT, file), fullPage: true });
+      }
       await shot.after?.(page, at);
       await page.close();
       taken += 1;
@@ -3923,6 +4142,17 @@ try {
     if (CC4_RUN) {
       await unlayClearedHold().catch((cause) => {
         console.error(`✗ the hold laid on the cleared case may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+        process.exitCode = 1;
+      });
+    }
+    // W4: Martin's issuer seat staged on B for w4-06, by its id; and A back to permit if the run stopped under forbid.
+    if (W4_RUN) {
+      await unstageMartinOnB().catch((cause) => {
+        console.error(`✗ Martin's issuer seat staged on ${B} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+        process.exitCode = 1;
+      });
+      await permitIfForbidden().catch((cause) => {
+        console.error(`✗ ${A} may be left under forbid: ${cause instanceof Error ? cause.message : cause}`);
         process.exitCode = 1;
       });
     }

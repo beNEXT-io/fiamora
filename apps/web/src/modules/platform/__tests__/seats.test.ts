@@ -852,6 +852,16 @@ const W4_TENANT = W4.tenants.halford.id;
 const assetOf = (asset: W4Asset) => W4.assets[asset].id;
 const tenantOf = (asset: W4Asset) => W4.tenants[W4.assets[asset].tenant].id;
 let w4owner: Pool;
+/**
+ * THE WORLD, PLANTED ONCE FOR EVERY W4 DESCRIBE THAT NEEDS IT — each asks, so one run by name (`-t`) still finds it:
+ * a mutation's red must be the assertion's, never a world a skipped describe would have planted.
+ */
+let w4planted: Promise<void> | undefined;
+const w4ready = (): Promise<void> =>
+  (w4planted ??= (async () => {
+    w4owner = ownerPool();
+    await plantW4World(w4owner, W4);
+  })());
 
 /** The desk of a W4 person at Halford — the resolver's, never built by hand. */
 const deskOf = (person: W4Person, slug = W4.tenants.halford.slug): Promise<Desk> => resolveDesk(W4.people[person].id, slug);
@@ -875,10 +885,7 @@ async function versionsOf(asset: W4Asset): Promise<number[]> {
 }
 
 describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolicy (stops 1 and 2)", () => {
-  beforeAll(async () => {
-    w4owner = ownerPool();
-    await plantW4World(w4owner, W4);
-  });
+  beforeAll(w4ready);
 
   beforeEach(async () => {
     await resetPolicies(w4owner, W4);
@@ -1030,6 +1037,7 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
 });
 
 describe("W4 — the warning's one function: dutiesWarning (stop 5)", () => {
+  beforeAll(w4ready);
   const permit = { version: 1, duties: "permit" as const, since: 1, author: null, reason: "the default", recordedAt: new Date(0) };
   const forbid = { version: 3, duties: "forbid" as const, since: 2, author: "Martin H.", reason: "two firms", recordedAt: new Date(0) };
 
@@ -1069,6 +1077,7 @@ describe("W4 — the warning's one function: dutiesWarning (stop 5)", () => {
 });
 
 describe("W4 — under forbid, an invitation or an acceptance that would make one person issuer and mediator is refused (stop 6)", () => {
+  beforeAll(w4ready);
   beforeEach(async () => {
     await resetPolicies(w4owner, W4);
     await w4owner.query(`delete from seat_invitations where tenant_id = any($1::uuid[])`, [Object.values(W4.tenants).map((t) => t.id)]);
@@ -1157,6 +1166,7 @@ describe("W4 — the issuer seat's own writes, the platform's half: a membership
     tokensOffered: 10n,
   });
 
+  beforeAll(w4ready);
   afterAll(async () => {
     await w4owner.query(`delete from events where tenant_id = $1 and stream like 'offering:%'`, [W4_TENANT]);
     await w4owner.query(`delete from offerings where tenant_id = $1 and name like '% by the seat'`, [W4_TENANT]);
@@ -1183,6 +1193,7 @@ describe("W4 — the issuer seat's own writes, the platform's half: a membership
 
 describe("W4 — the sweep", () => {
   it("leaves nothing of the duties world behind — a check broader than the delete (rule 10)", async () => {
+    await w4ready();
     await sweepW4World(w4owner, W4);
     expect(await leftOfW4World(w4owner, W4)).toEqual({ tenants: 0, users: 0, policies: 0 });
     await w4owner.end();
