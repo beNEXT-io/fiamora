@@ -437,12 +437,15 @@ export async function recordAssetPolicy(formData: FormData): Promise<void> {
 
   const word = z.enum(DUTIES).safeParse(duties);
   if (!word.success) redirect(`${formPage}?msg=policy_invalid`);
+  // THE VERSION THE PAGE SHOWED (W4's review): the act refuses a form drawn before someone else recorded.
+  const basedOn = z.coerce.number().int().min(1).safeParse(formData.get("basedOn") ?? "");
+  if (!basedOn.success) redirect(`${formPage}?msg=policy_invalid`);
 
   // LITERAL REDIRECTS, NOT AN INTERPOLATED CODE: `banner-codes` reads codes only as literal text, so each is written
   // out where it is emitted — each a key of `POLICY_WORDS`, read back on the page it lands on.
   let recorded: { version: number } | undefined;
   try {
-    recorded = await recordPolicy(desk, assetId, { duties: word.data, reason, actorUserId: session.userId });
+    recorded = await recordPolicy(desk, assetId, { duties: word.data, reason, actorUserId: session.userId, basedOn: basedOn.data });
   } catch (cause) {
     if (cause instanceof PolicyActRefusal && cause.reason === "reason") redirect(`${formPage}?msg=policy_reason`);
     if (cause instanceof PolicyActRefusal) redirect(`${formPage}?msg=policy_version`);

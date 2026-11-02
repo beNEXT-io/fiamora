@@ -921,16 +921,16 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
 
   it("records the next version with its author and its reason, trimmed; the history newest first; `since` the run's first version; the event on the asset's stream", async () => {
     const desk = await deskOf("martin");
-    expect(await recordPolicy(desk, assetOf("a"), { duties: "forbid", reason: "  two firms now share this asset  ", actorUserId: W4.people.martin.id })).toEqual({
+    expect(await recordPolicy(desk, assetOf("a"), { duties: "forbid", reason: "  two firms now share this asset  ", actorUserId: W4.people.martin.id, basedOn: 1 })).toEqual({
       version: 2,
       duties: "forbid",
     });
     expect(await policyOf(W4_TENANT, assetOf("a"))).toMatchObject({ version: 2, duties: "forbid", since: 2, author: "Martin H.", reason: "two firms now share this asset" });
     // A second forbid is v3 — and it forbids SINCE v2: the run began there.
-    await recordPolicy(desk, assetOf("a"), { duties: "forbid", reason: "the auditor asked again", actorUserId: W4.people.martin.id });
+    await recordPolicy(desk, assetOf("a"), { duties: "forbid", reason: "the auditor asked again", actorUserId: W4.people.martin.id, basedOn: 2 });
     expect(await policyOf(W4_TENANT, assetOf("a"))).toMatchObject({ version: 3, duties: "forbid", since: 2 });
     // An admin records too; permit again starts a run of its own.
-    await recordPolicy(await deskOf("rae"), assetOf("a"), { duties: "permit", reason: "back to the demo's posture", actorUserId: W4.people.rae.id });
+    await recordPolicy(await deskOf("rae"), assetOf("a"), { duties: "permit", reason: "back to the demo's posture", actorUserId: W4.people.rae.id, basedOn: 3 });
     expect(await policyOf(W4_TENANT, assetOf("a"))).toMatchObject({ version: 4, duties: "permit", since: 4, author: "Rae R." });
     expect((await policyHistory(W4_TENANT, assetOf("a"))).map((p) => [p.version, p.duties, p.author])).toEqual([
       [4, "permit", "Rae R."],
@@ -946,12 +946,44 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
     ]);
     // B is untouched: a policy is one asset's.
     expect(await versionsOf("b")).toEqual([1]);
+    // AND B'S NEXT IS B'S OWN (W4's review; rule 16): A at v4 is the tenant's highest version — the row an act reading
+    // the tenant's policies unfiltered would take — and B, at v1, records its v2.
+    const { rows: highest } = await w4owner.query<{ asset_id: string; version: number }>(
+      `select asset_id, version from asset_policies where tenant_id = $1 order by version desc limit 2`,
+      [W4_TENANT],
+    );
+    expect(highest.map((row) => [row.asset_id, row.version])).toEqual([
+      [assetOf("a"), 4],
+      [assetOf("a"), 3],
+    ]);
+    expect(await recordPolicy(desk, assetOf("b"), { duties: "forbid", reason: "B's own", actorUserId: W4.people.martin.id, basedOn: 1 })).toEqual({
+      version: 2,
+      duties: "forbid",
+    });
+    expect(await versionsOf("b")).toEqual([1, 2]);
+  });
+
+  it("refuses a form based on a version that is no longer the one in force — PolicyActRefusal('version'), nothing written: a page drawn before another's record never records over it (W4's review)", async () => {
+    // Rae's page was drawn at v1; Martin records forbid (v2) before she presses.
+    await recordPolicy(await deskOf("martin"), assetOf("a"), { duties: "forbid", reason: "recorded first", actorUserId: W4.people.martin.id, basedOn: 1 });
+    for (const basedOn of [1, 3]) {
+      await expect(
+        recordPolicy(await deskOf("rae"), assetOf("a"), { duties: "permit", reason: "a page drawn elsewhere", actorUserId: W4.people.rae.id, basedOn }),
+        String(basedOn),
+      ).rejects.toMatchObject({ name: "PolicyActRefusal", reason: "version" });
+    }
+    // A version that is not one is not a form the act understands.
+    await expect(
+      recordPolicy(await deskOf("rae"), assetOf("a"), { duties: "permit", reason: "a reason", actorUserId: W4.people.rae.id, basedOn: 0 }),
+    ).rejects.toBeInstanceOf(InvalidRequestError);
+    expect(await versionsOf("a")).toEqual([1, 2]);
+    expect((await policyEvents("a")).map((event) => event.payload.version)).toEqual([2]);
   });
 
   it("refuses a blank reason — PolicyActRefusal('reason') — and writes nothing", async () => {
     const desk = await deskOf("martin");
     for (const reason of ["", "   "]) {
-      await expect(recordPolicy(desk, assetOf("a"), { duties: "forbid", reason, actorUserId: W4.people.martin.id })).rejects.toMatchObject({
+      await expect(recordPolicy(desk, assetOf("a"), { duties: "forbid", reason, actorUserId: W4.people.martin.id, basedOn: 1 })).rejects.toMatchObject({
         name: "PolicyActRefusal",
         reason: "reason",
       });
@@ -963,7 +995,7 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
   it("refuses an asset that is not this desk's — another operator's, nobody's, not an id — with the one DeskRefusal, and writes nothing", async () => {
     const desk = await deskOf("martin");
     for (const assetId of [assetOf("c"), W4.id("0004", "ee"), "not-an-id"]) {
-      await expect(recordPolicy(desk, assetId, { duties: "forbid", reason: "a reason", actorUserId: W4.people.martin.id }), assetId).rejects.toBeInstanceOf(DeskRefusal);
+      await expect(recordPolicy(desk, assetId, { duties: "forbid", reason: "a reason", actorUserId: W4.people.martin.id, basedOn: 1 }), assetId).rejects.toBeInstanceOf(DeskRefusal);
     }
     expect(await versionsOf("c")).toEqual([1]);
   });
@@ -971,7 +1003,7 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
   it("refuses everyone who is not the owner or an admin — a mediator, the issuer seat, an auditor, a plain member — with the one DeskRefusal", async () => {
     for (const person of ["priya", "nadia", "tom", "lee"] as const) {
       const desk = await deskOf(person);
-      await expect(recordPolicy(desk, assetOf(person === "nadia" ? "b" : "a"), { duties: "forbid", reason: "a reason", actorUserId: W4.people[person].id }), person).rejects.toBeInstanceOf(
+      await expect(recordPolicy(desk, assetOf(person === "nadia" ? "b" : "a"), { duties: "forbid", reason: "a reason", actorUserId: W4.people[person].id, basedOn: 1 }), person).rejects.toBeInstanceOf(
         DeskRefusal,
       );
     }
@@ -989,7 +1021,8 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
         `insert into asset_policies (tenant_id, asset_id, version, duties, author_user_id, reason) values ($1, $2, 2, 'forbid', $3, 'the first to press')`,
         [W4_TENANT, assetOf("a"), W4.people.rae.id],
       );
-      const act = recordPolicy(await deskOf("martin"), assetOf("a"), { duties: "permit", reason: "the second to press", actorUserId: W4.people.martin.id });
+      // `basedOn` 1, the version this act reads: the held v2 is uncommitted, so only the key can refuse it.
+      const act = recordPolicy(await deskOf("martin"), assetOf("a"), { duties: "permit", reason: "the second to press", actorUserId: W4.people.martin.id, basedOn: 1 });
       const outcome = act.then(
         (value) => ({ value }),
         (error: unknown) => ({ error }),
@@ -1147,6 +1180,72 @@ describe("W4 — under forbid, an invitation or an acceptance that would make on
       await w4owner.query(`delete from seats where user_id = $1 and asset_id = $2 and role = 'issuer'`, [W4.people.priya.id, assetOf("b")]);
     }
   });
+
+  it("asks about THIS asset alone — A forbids, B permits: the policy read and the seats read are the asset's own (W4's review; rule 16)", async () => {
+    await recordAsOwner(w4owner, W4, "a", "forbid", "A alone forbids");
+    // THE DECOY WINS: A's v2 is the tenant's one highest version — the row a policy read without its asset would take.
+    const { rows: highest } = await w4owner.query<{ asset_id: string; version: number }>(
+      `select asset_id, version from asset_policies where tenant_id = $1 order by version desc limit 2`,
+      [W4_TENANT],
+    );
+    expect(highest.map((row) => [row.asset_id, row.version])).toEqual([
+      [assetOf("a"), 2],
+      [expect.any(String), 1],
+    ]);
+    // B permits: Nadia, B's issuer, invited to mediate on B is admitted — A's forbid is not B's.
+    await expect(invite("b", W4.people.nadia.email, "mediator")).resolves.toMatchObject({ invitationId: expect.any(String) });
+    // A forbids, but Nadia's issuer seat is B's: invited to mediate on A she makes no overlap there, and is admitted —
+    // a seats read without its asset would find her among the tenant's issuers and refuse her.
+    await expect(invite("a", W4.people.nadia.email, "mediator")).resolves.toMatchObject({ invitationId: expect.any(String) });
+    // THE CONTROL: A forbids in earnest — Priya, A's mediator, invited to A's issuer seat is refused.
+    await expect(invite("a", W4.people.priya.email, "issuer")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "duties" });
+  });
+
+  it("two acceptances at once cannot make the overlap — the second waits on the asset, then reads the first's seat and is refused (W4's review)", async () => {
+    await recordAsOwner(w4owner, W4, "b", "forbid", "B forbids");
+    // Lee holds no seat anywhere: under forbid both of his invitations are admitted — one per role, so both can be pending.
+    const issuer = await invite("b", W4.people.lee.email, "issuer");
+    const mediator = await invite("b", W4.people.lee.email, "mediator");
+    const held = await w4owner.connect();
+    try {
+      // RACE MADE DETERMINISTIC: while this transaction holds `seats`, an acceptance gets as far as its write and waits
+      // there. Without the asset's lock both get that far having read no counterpart — and both would write.
+      await held.query("begin");
+      await held.query("lock table seats in share row exclusive mode");
+      const outcomes = [issuer, mediator].map((minted) =>
+        redeemSeatInvitation({ token: minted.token, userId: W4.people.lee.id, email: W4.people.lee.email }).then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error }),
+        ),
+      );
+      for (let tries = 0; ; tries++) {
+        const { rows } = await w4owner.query<{ n: number }>(
+          `select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and pid <> pg_backend_pid()`,
+        );
+        if ((rows[0]?.n ?? 0) >= 2) break;
+        // BOUNDED INSIDE THE TEST'S OWN TIMEOUT: an acceptance that never waits fails here, and `finally` lets go.
+        if (tries > 40) throw new Error("the two acceptances never both waited");
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      await held.query("commit");
+      const settled = await Promise.all(outcomes);
+      expect(settled.filter((outcome) => "value" in outcome)).toHaveLength(1);
+      expect(settled.flatMap((outcome) => ("error" in outcome ? [outcome.error] : []))).toEqual([
+        expect.objectContaining({ name: "SeatRedeemRefusal", reason: "duties" }),
+      ]);
+      const { rows } = await w4owner.query(`select count(*)::int as n from seats where user_id = $1 and asset_id = $2 and revoked_at is null`, [
+        W4.people.lee.id,
+        assetOf("b"),
+      ]);
+      expect(rows).toEqual([{ n: 1 }]);
+    } finally {
+      await held.query("rollback").catch(() => {});
+      held.release();
+      // RULE 10: A REGRESSION HERE WRITES TWO SEATS — the invitations first, which name the seats they became; then the seats.
+      await w4owner.query(`delete from seat_invitations where id = any($1::uuid[])`, [[issuer.invitationId, mediator.invitationId]]);
+      await w4owner.query(`delete from seats where user_id = $1 and asset_id = $2`, [W4.people.lee.id, assetOf("b")]);
+    }
+  }, 15_000);
 
   it("the classes are the seats' own — SeatActRefusal and SeatRedeemRefusal, whose reasons the pages map", () => {
     expect(new SeatActRefusal("duties").reason).toBe("duties");

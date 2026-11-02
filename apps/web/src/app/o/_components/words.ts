@@ -459,9 +459,11 @@ export const POLICY_WORDS = {
   cancel: "Cancel",
   // THE ACT'S REFUSALS (stop 3; addendum 1, I), on the policy page — beside the seats' own map, never `ACT_MESSAGES`.
   policy_reason: "a reason is required — nothing was recorded",
-  policy_version: "someone recorded a policy a moment ago — read it and try again",
+  policy_version: "someone recorded a policy since this page was drawn — the one in force is above; choose again",
   policy_invalid: "the form was not understood — choose permit with warning or forbid; nothing was recorded",
-  policy_failed: "the policy could not be recorded — nothing was recorded; try again",
+  // NEVER "NOTHING WAS RECORDED" (W4's review): the event is written after the version commits, so a fault there
+  // leaves the version standing — the facts line above says what is in force, whichever way it went.
+  policy_failed: "the act did not finish — the policy in force is the one above; if it is not your choice, try again",
   // THE ACT'S SUCCESS, on the seats page — its lead words; the version and its word follow, from the history (`policyRecordedBanner`).
   policy_recorded: "Policy recorded",
 } as const;

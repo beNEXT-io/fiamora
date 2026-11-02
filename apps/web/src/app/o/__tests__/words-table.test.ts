@@ -2904,10 +2904,12 @@ describe("W4 — the duties policy's words, by name: the card, the page, the ban
   it("the policy page's four refusals, each by its key — never the case acts' map", () => {
     expect(POLICY_WORDS).toMatchObject({
       policy_reason: "a reason is required — nothing was recorded",
-      policy_version: "someone recorded a policy a moment ago — read it and try again",
+      policy_version: "someone recorded a policy since this page was drawn — the one in force is above; choose again",
       policy_invalid: "the form was not understood — choose permit with warning or forbid; nothing was recorded",
-      policy_failed: "the policy could not be recorded — nothing was recorded; try again",
+      // W4's review: never "nothing was recorded" — the event follows the commit, and a fault there leaves the version.
+      policy_failed: "the act did not finish — the policy in force is the one above; if it is not your choice, try again",
     });
+    expect(POLICY_WORDS.policy_failed, "a fault after the commit leaves the version: the sentence must not deny it").not.toMatch(/nothing was/);
     expect(["policy_reason", "policy_version", "policy_invalid", "policy_failed"].map((key) => policyMessageOf(key))).toEqual([
       "policy_reason",
       "policy_version",

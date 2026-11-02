@@ -67,10 +67,22 @@ GRANT SELECT, INSERT ON asset_policies TO fiamora_app;--> statement-breakpoint
 -- ================================================================
 -- V1 FOR EVERY ASSET THAT EXISTS — so behaviour changes for nobody on the day
 -- this lands (ruling 6.1). `permit`, the platform's (author null), in the
--- migration's own words. The house's first migration to insert rows; it runs
--- as the owner, which bypasses row security, so the read is every tenant's
--- assets and the write lands under each asset's own tenant.
+-- migration's own words. The house's first migration to insert rows. It reads
+-- every tenant's assets and writes under each asset's own tenant only because
+-- the migrator BYPASSES row security — a superuser, or a role with BYPASSRLS.
+-- Owning the tables is not enough: FORCE binds the owner too (W4's review),
+-- and a bound migrator would read no assets, write no v1 and pass the guard
+-- below on nothing. So it is asked first, and refused by name.
 -- ================================================================
+DO $$
+BEGIN
+  IF NOT (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user) THEN
+    RAISE EXCEPTION
+      'W4 (0064): the migrator % is bound by row security — FORCE binds an owner too — so the v1 backfill would read '
+      'no assets; migrate as a role that bypasses row security', current_user;
+  END IF;
+END $$;--> statement-breakpoint
+
 INSERT INTO asset_policies (tenant_id, asset_id, version, duties, author_user_id, reason)
 SELECT tenant_id, id, 1, 'permit', NULL, 'the default, written by migration 0064'
   FROM assets;--> statement-breakpoint

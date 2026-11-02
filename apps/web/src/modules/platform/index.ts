@@ -9514,7 +9514,8 @@ const seatRedeemSchema = z.object({
  * nothing is written.
  *
  * ACCEPTANCE IS ONE TRANSACTION: the row re-read FOR UPDATE under its tenant
- * (two redeems of one link serialise on it), the seat (`granted_by` the
+ * (two redeems of one link serialise on it), then the asset's row FOR UPDATE
+ * (two acceptances on one asset serialise on it — W4's review), the seat (`granted_by` the
  * inviter, `note` naming the invitation) — or, where a live seat of that role
  * is already the person's, THAT seat and no second (idempotent against a live
  * seat; the race the mint's read leaves open is harmless) — and the
@@ -9541,6 +9542,11 @@ export async function redeemSeatInvitation(request: { token: string; userId: str
     if (!row || row.state === "accepted") throw new SeatRedeemRefusal("accepted");
     if (row.state === "withdrawn") throw new SeatRedeemRefusal("withdrawn");
     if (judgeExpiry(row.expiresAt, now) === "expired") throw new SeatRedeemRefusal("expired");
+
+    // ONE ACCEPTANCE AT A TIME ON THIS ASSET (W4's review): its row FOR UPDATE, as `publishOffering` takes it. Two
+    // invitations of one person — the issuer's and the mediator's — accepted at once would otherwise both read no
+    // counterpart and both write, the overlap `forbid` refuses. The second waits here, then reads the first's seat.
+    await tx.select({ id: assets.id }).from(assets).where(eq(assets.id, invitation.assetId)).for("update");
 
     const [live] = await tx
       .select({ id: seats.id })
@@ -9732,6 +9738,8 @@ const policyRecordSchema = z.object({
   duties: z.enum(DUTIES),
   reason: z.string().max(1000),
   actorUserId: z.string().uuid(),
+  /** The version the form showed — a version is never below 1. */
+  basedOn: z.number().int().min(1),
 });
 
 /**
@@ -9746,6 +9754,11 @@ const policyRecordSchema = z.object({
  * refuses the second by name (`PolicyActRefusal("version")`), never a silent
  * overwrite and never a lock the desk holds.
  *
+ * AND THE FORM SAYS WHAT IT WAS BASED ON (W4's review): `basedOn`, the version
+ * the page showed. A page opened before someone else recorded is refused by the
+ * same name rather than recording over a policy its reader never saw — the key
+ * referees the moment, `basedOn` the minutes before it.
+ *
  * THE EVENT AFTER THE TRANSACTION, as the seats' acts write theirs
  * (`recordEvent` commits on its own; addendum 1, J): `AssetPolicyRecorded` on
  * `asset:<id>`, carrying the version, the word, the author and the reason.
@@ -9753,7 +9766,7 @@ const policyRecordSchema = z.object({
 export async function recordPolicy(
   desk: Desk,
   assetId: string,
-  request: { duties: Duties; reason: string; actorUserId: string },
+  request: { duties: Duties; reason: string; actorUserId: string; basedOn: number },
 ): Promise<{ version: number; duties: Duties }> {
   const tenantId = ownerOrAdminTenant(desk);
   const wanted = z.string().uuid().safeParse(assetId);
@@ -9774,6 +9787,8 @@ export async function recordPolicy(
         .orderBy(desc(assetPolicies.version))
         .limit(1);
       if (!current) throw new AssetPolicyMissing(wanted.data);
+      // A STALE PAGE IS REFUSED, NOT OBEYED: someone recorded since this form was drawn.
+      if (current.version !== input.basedOn) throw new PolicyActRefusal("version");
       const next = current.version + 1;
       await tx.insert(assetPolicies).values({
         tenantId,

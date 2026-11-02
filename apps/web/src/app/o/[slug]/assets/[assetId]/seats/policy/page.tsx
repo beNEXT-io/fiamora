@@ -31,8 +31,9 @@ import { recordAssetPolicy } from "../../actions";
  *
  * POSTED: `recordAssetPolicy`, unbound, the form's hidden fields its own. A
  * refusal of the form — a blank reason, a word that is neither, a version
- * recorded a moment ago by someone else, a fault — comes back HERE with its
- * sentence; success lands on the seats page with the version recorded.
+ * recorded by someone else since this page was drawn (`basedOn`, the version
+ * shown, hidden), a fault — comes back HERE with its sentence; success lands
+ * on the seats page with the version recorded.
  *
  * Rendered on demand, never prerendered: one person's view of one tenant's data.
  */
@@ -90,7 +91,8 @@ export default async function PolicyPage({
       }
       form={{
         action: recordAssetPolicy,
-        hidden: { slug: operator.slug, assetId: asset.id },
+        // `basedOn`, the version this page shows: a press after someone else recorded is refused, never obeyed.
+        hidden: { slug: operator.slug, assetId: asset.id, basedOn: String(current.version) },
         radios: {
           name: "duties",
           options: DUTIES.map((duties) => ({

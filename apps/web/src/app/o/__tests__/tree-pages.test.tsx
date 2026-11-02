@@ -1078,7 +1078,31 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
     expect(html).toMatch(/<textarea[^>]*name="reason"[^>]*required=""/);
     expect(html).toMatch(/<button[^>]*type="submit"[^>]*>Record policy<\/button>/);
     expect(anchors(html)).toContainEqual([seatsUrl, "Cancel"]);
-    expect(formOf(html)).toMatchObject({ slug, assetId: W.assets.a.id });
+    // THE VERSION THE PAGE SHOWS rides hidden (W4's review): the act refuses a press made after someone else recorded.
+    expect(formOf(html)).toEqual({ slug, assetId: W.assets.a.id, basedOn: "1" });
+  });
+
+  it("a page drawn before someone else recorded: its press goes back to the form with the version sentence, and nothing is recorded over the newer policy (W4's review)", async () => {
+    const stale = formOf(await openPolicy("rae"));
+    const fresh = formOf(await openPolicy("martin"));
+    try {
+      expect(await postPolicy("martin", { ...fresh, duties: "forbid", reason: "recorded first" })).toBe(`${seatsUrl}?msg=policy_recorded&version=2`);
+      // Rae's page still shows v1: her press is refused, never recorded as v3 over a forbid she never saw.
+      expect(await postPolicy("rae", { ...stale, duties: "permit", reason: "a page drawn at v1" })).toBe(`${policyUrl}?msg=policy_version`);
+      expect(words(await openPolicy("rae", W.assets.a.id, { msg: "policy_version" }))).toContain(
+        "someone recorded a policy since this page was drawn — the one in force is above; choose again",
+      );
+      // A CRAFTED POST that names no version, or a version that is not one, is not understood.
+      const unversioned = Object.fromEntries(Object.entries(stale).filter(([name]) => name !== "basedOn"));
+      expect(await postPolicy("martin", { ...unversioned, duties: "permit", reason: "a reason" })).toBe(`${policyUrl}?msg=policy_invalid`);
+      expect(await postPolicy("martin", { ...stale, basedOn: "two", duties: "permit", reason: "a reason" })).toBe(`${policyUrl}?msg=policy_invalid`);
+      expect(await versions()).toEqual([
+        { version: 1, duties: "permit", reason: "the default, written by a test" },
+        { version: 2, duties: "forbid", reason: "recorded first" },
+      ]);
+    } finally {
+      await resetPolicies(w4owner, W);
+    }
   });
 
   it("a blank reason goes back to the form with its sentence, and nothing is recorded; a word that is neither goes back too", async () => {
