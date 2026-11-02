@@ -31,15 +31,19 @@ import { ON_CHAIN_SPANS, appPool, ownerPool, plantChainHalf, plantDefaultPolicie
 import { UNDER_GATE } from "@/test/gate";
 import {
   ConsoleRefusal,
+  DeskRefusal,
+  InvalidRequestError,
   NO_PLATFORM_SEAT,
   OperatorRefusal,
   createOperator,
+  getOrCreateUserFromOidc,
   landingFor,
   landingOf,
   listOperators,
   listStanding,
   readConsoleHome,
   resolveConsole,
+  resolveDesk,
 } from "@/modules/platform";
 
 const id = (group: string, n: string) => `c0a501e0-${group}-4000-8000-0000000000${n}`;
@@ -465,5 +469,70 @@ describe("R1a, stop 4 — createOperator: one transaction, its TenantCreated ins
     const before = await census();
     await expect(createOperator(made({ name: "R1a Console Four Again", slug: "r1a-console-four" }), PERSON.sam)).rejects.toMatchObject({ code: "slug_taken" });
     expect(await census()).toEqual(before);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * SPEC-0001's A1, A3 AND A17 — WHAT STILL HOLDS, NOW THAT AN OPERATOR IS MADE
+ * FROM THE CONSOLE (R1a, stop 6: `provisioning.test.ts` retired with sign-in's
+ * branch; its cases that still hold move here). The user row is sign-in's and
+ * unchanged; the tenant's bootstrap is `createOperator`'s, under RLS as the
+ * runtime role (A17); and the tenant a desk binds still comes from the
+ * person's own membership, proven at the slug (A3).
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("SPEC-0001 A1, A3, A17 — the user row, the bootstrap, the context, with the operator made from the console", () => {
+  const identity = (local: string) => ({ subject: `subject-${local}`, email: `${local}@r1a-console.invalid`, emailVerified: true, issuer: "urn:fiamora:stub" });
+  const slugOf = async (tenantId: string) => ((await owner.query(`select slug from tenants where id = $1`, [tenantId])).rows[0] as { slug: string }).slug;
+
+  it("A1 · creates exactly one user on first sign-in, and reuses it — the subject recorded, never keyed on; the address case-insensitive", async () => {
+    const first = await getOrCreateUserFromOidc(identity("a1-user"));
+    expect(first.created).toBe(true);
+    const again = await getOrCreateUserFromOidc(identity("a1-user"));
+    expect(again).toEqual({ userId: first.userId, created: false });
+    const upper = await getOrCreateUserFromOidc({ ...identity("a1-user"), email: "A1-USER@R1A-CONSOLE.INVALID" });
+    expect(upper.userId).toBe(first.userId);
+    const { rows } = await owner.query(`select count(*)::int as n, min(oidc_subject) as subject, min(oidc_issuer) as issuer from users where email = $1`, [
+      "a1-user@r1a-console.invalid",
+    ]);
+    expect(rows).toEqual([{ n: 1, subject: "subject-a1-user", issuer: "urn:fiamora:stub" }]);
+  });
+
+  it("A1 · rejects a malformed identity at the boundary", async () => {
+    await expect(getOrCreateUserFromOidc({ subject: "s", email: "nope", issuer: "i" })).rejects.toThrow(InvalidRequestError);
+  });
+
+  it("A1 · signing in by an address the console made an owner of finds THAT row — the owner's user is not made twice", async () => {
+    const made = await createOperator({ name: "R1a Console A1 Ltd", slug: "r1a-console-a1", ownerEmail: "a1-owner@r1a-console.invalid", note: null }, PERSON.sam);
+    const signedIn = await getOrCreateUserFromOidc(identity("a1-owner"));
+    expect(signedIn).toEqual({ userId: made.ownerUserId, created: false });
+  });
+
+  it("A17 · bootstraps the tenant under RLS as the least-privileged role — never the admin connection", async () => {
+    const app = appPool();
+    try {
+      const { rows } = await app.query(`select current_user, rolsuper, rolbypassrls from pg_roles where rolname = current_user`);
+      expect(rows[0]).toMatchObject({ current_user: "fiamora_app", rolsuper: false, rolbypassrls: false });
+    } finally {
+      await app.end();
+    }
+    // The insert that establishes a tenant is itself policy-checked (FOR ALL, WITH CHECK): this passing at all is the
+    // generate-id-then-set-context pattern working as the runtime role.
+    await expect(
+      createOperator({ name: "R1a Console A17 Ltd", slug: "r1a-console-a17", ownerEmail: "a17-owner@r1a-console.invalid", note: null }, PERSON.sam),
+    ).resolves.toMatchObject({ slug: "r1a-console-a17" });
+  });
+
+  it("A3 · the made owner resolves at their own operator's slug — and another person's slug, or a tenant id where the user id goes, is the one refusal", async () => {
+    const victim = await createOperator({ name: "R1a Console A3 Victim", slug: "r1a-console-a3-victim", ownerEmail: "a3-victim@r1a-console.invalid", note: null }, PERSON.sam);
+    const attacker = await createOperator({ name: "R1a Console A3 Other", slug: "r1a-console-a3-other", ownerEmail: "a3-other@r1a-console.invalid", note: null }, PERSON.sam);
+    const own = await resolveDesk(victim.ownerUserId, await slugOf(victim.tenantId));
+    expect(own).toMatchObject({ tenantId: victim.tenantId, membership: "owner" });
+    await expect(resolveDesk(attacker.ownerUserId, "r1a-console-a3-victim")).rejects.toBeInstanceOf(DeskRefusal);
+    await expect(resolveDesk(victim.tenantId, "r1a-console-a3-victim")).rejects.toBeInstanceOf(DeskRefusal);
+  });
+
+  it("A3 · a user with no membership has no standing at all", async () => {
+    const { userId } = await getOrCreateUserFromOidc(identity("a3-none"));
+    expect(await listStanding(userId)).toEqual({ operators: [], venues: [], platform: false });
   });
 });

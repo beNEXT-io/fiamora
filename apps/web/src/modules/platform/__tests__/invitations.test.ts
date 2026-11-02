@@ -8,9 +8,9 @@ import {
   InvitationVenueMismatchError,
   UnknownInvitationError,
   createInvitation,
+  createOperator,
   declareCategorisation,
   getOrCreateUserFromOidc,
-  provisionTenantForUser,
   readInvitationByToken,
   redeemInvitation,
 } from "../index";
@@ -70,9 +70,13 @@ describe("invitations and participations", () => {
     await owner.query(`delete from participations where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from invitations where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from marketplaces where tenant_id = any($1::uuid[])`, tenants);
-    // By USER, not by tenant: some tests exercise the issuer path, which
-    // provisions tenants of its own — and a membership left behind there blocks
-    // the user delete below with a foreign key nobody was looking for.
+    // By USER, not by tenant: a test makes an operator of its own from the
+    // console (R1a) — and a membership, an event or a platform seat left behind
+    // there blocks the deletes below with a foreign key nobody was looking for.
+    await owner.query(`delete from events where tenant_id in (select id from tenants where slug like 'inv-%')`);
+    await owner.query(
+      `delete from platform_seats where user_id in (select id from users where email like 'inv-%@example.invalid')`,
+    );
     await owner.query(
       `delete from verdicts where subject_id in
          (select id from users where email like 'inv-%@example.invalid')`,
@@ -356,25 +360,17 @@ describe("invitations and participations", () => {
       expect(memberships.rows[0].n, "an investor is not staff anywhere").toBe(0);
     });
 
-    it("the ISSUER path still does provision one — both routes explicit", async () => {
-      // Asserted beside its inverse deliberately (invariant 1). Two provisioning
-      // routes exist; each test alone would leave the other implied.
-      const userId = await anInvestor("inv-issuer@example.invalid");
-      const before = await owner.query(`select count(*)::int as n from tenants`);
+    // R1a (stop 6): "the ISSUER path still does provision one" is retired with sign-in's branch — no sign-in
+    // provisions an operator any more; its inverse, a stranger's sign-in writing nothing, is completion.test's 3.
 
-      await provisionTenantForUser({ userId, email: "inv-issuer@example.invalid" });
-
-      const after = await owner.query(`select count(*)::int as n from tenants`);
-      expect(after.rows[0].n).toBe(before.rows[0].n + 1);
-    });
-
-    it("permits redemption AFTER a cold sign-in provisioned a tenant", async () => {
-      // The recovery leg. Refuse ambiguity at provisioning time; permit
-      // unambiguous redemption after — arrival order is commutative by design,
-      // and B2a's email binding still applies, so a late redemption is exactly
-      // as vetted as the happy path.
+    it("permits redemption by a person who already owns an operator — arrival order commutative (R1a: the operator made from the console)", async () => {
+      // The recovery leg. Permit unambiguous redemption by a person who holds an operator already — arrival order
+      // is commutative by design, and B2a's email binding still applies, so a late redemption is exactly as vetted
+      // as the happy path. Before R1a a cold sign-in made that operator; now only the console does.
       const userId = await anInvestor();
-      await provisionTenantForUser({ userId, email: INVITEE });
+      const staff = await owner.query(`insert into users (email) values ('inv-staff@example.invalid') returning id`);
+      await owner.query(`insert into platform_seats (user_id, note) values ($1, 'the invitations test')`, [staff.rows[0].id]);
+      await createOperator({ name: "Inv Cold Ltd", slug: "inv-t-cold", ownerEmail: INVITEE, note: null }, staff.rows[0].id);
       const { token } = await anInvitation();
 
       await expect(redeemInvitation({ token, userId, email: INVITEE })).resolves.toMatchObject({

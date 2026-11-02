@@ -262,6 +262,8 @@ describe("what it plants — the brief's list, under this file's names", () => {
       await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenants]);
     }
     await owner.query(`delete from tenants where id = any($1::uuid[])`, [tenants]);
+    // R1a: a platform seat before its person — Sam F.'s, the fixture's sixth.
+    await owner.query(`delete from platform_seats where user_id in (select id from users where email like '%fixture-test.invalid')`);
     await owner.query(`delete from users where email like '%fixture-test.invalid'`);
   }
 
@@ -315,10 +317,11 @@ describe("what it plants — the brief's list, under this file's names", () => {
   it("plants every row but the one it found, and says which", () => {
     expect(first.report.found).toEqual(["person priya@halford.fixture-test.invalid"]);
     expect(first.report.planted).toHaveLength(
-      // operators, people, memberships, issuers, assets, their v1 policies (W4), marketplace, invitation, participation, seats
-      // — five people since W4 (Nadia K.), Priya the one found; nine seats (Nadia's on B, `0a`).
-      2 + 4 + 2 + 3 + 3 + 3 + 1 + 1 + 1 + 9,
+      // operators, people, the platform seat (R1a), memberships, issuers, assets, their v1 policies (W4), marketplace,
+      // invitation, participation, seats — six people since R1a (Sam F.), Priya the one found; nine seats (Nadia's on B, `0a`).
+      2 + 5 + 1 + 2 + 3 + 3 + 3 + 1 + 1 + 1 + 9,
     );
+    expect(first.report.planted).toContain("platform seat sam@fiamora.fixture-test.invalid");
   });
 
   it("changes nothing on a second run, and says so", () => {
@@ -537,6 +540,9 @@ describe("what it plants — the brief's list, under this file's names", () => {
       "                 Walkthrough Ordinaries (fixture-test-halford-demo) · mediator",
       "                 Riverside Loan Notes (fixture-test-halford-demo) · mediator, auditor",
       "                 Cinecity Fund units (fixture-test-abc-fintech) · mediator",
+      // R1a: Sam F. — one platform seat and nothing else; platform staff are not an operator's people.
+      "    Sam F.     sam@fiamora.fixture-test.invalid a platform seat — the console",
+      "                 holds no seat",
       "    Tom R.     tom@halford.fixture-test.invalid a participation on /m/fixture-test-abc-fintech — not a seat",
       "                 Walkthrough Ordinaries (fixture-test-halford-demo) · auditor",
     ]);
@@ -666,6 +672,10 @@ async function c1dSweep() {
     await c1dOwner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenants]);
   }
   await c1dOwner.query(`delete from tenants where id = any($1::uuid[])`, [tenants]);
+  // R1a: a platform seat before its person — Sam F.'s, the fixture's sixth.
+  await c1dOwner.query(
+    `delete from platform_seats where user_id in (select id from users where email like '%fixture-c1d.invalid' or id::text like 'de5cc1d0-%')`,
+  );
   await c1dOwner.query(`delete from users where email like '%fixture-c1d.invalid' or id::text like 'de5cc1d0-%'`);
   await c1dOwner.query(`delete from chain_service_status where instance like 'fixture-c1d%'`);
 }
@@ -713,8 +723,9 @@ describe("C1d — the platform layer, and the pure halves of the chain layer's g
     expect(second.lines).toContain(`  the platform layer — planted 0, already there ${PLATFORM_LABELS.length}:`);
     for (const label of PLATFORM_LABELS) expect(second.lines).toContain(`    already there: ${label}`);
     // THE BASE LAYER'S ROWS — `plant`'s, which the line counts; the platform layer's own are its labels above. Thirty
-    // since W4: Nadia K., her seat on B, and each of the three assets' v1 duties policy beside the twenty-five.
-    expect(second.lines).toContain("  nothing changed: all 30 rows were already there.");
+    // since W4: Nadia K., her seat on B, and each of the three assets' v1 duties policy beside the twenty-five; and
+    // thirty-two since R1a — Sam F. and his platform seat.
+    expect(second.lines).toContain("  nothing changed: all 32 rows were already there.");
 
     // A THIRD TIME, the layer's own function inside a transaction that rolls
     // back: still nothing to plant.

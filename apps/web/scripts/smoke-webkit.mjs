@@ -30,17 +30,20 @@
  */
 import { spawn } from "node:child_process";
 import { sweepFixtures } from "./sweep-fixtures.mjs";
+import { shellGateDatabaseThenEnv, verdict } from "./_gate-target.mjs";
 import { createServer } from "node:http";
 import { createServer as createTlsServer } from "node:https";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { webkit } from "@playwright/test";
 
 // Same mechanism smoke.mjs uses, for the same reason it needed it: without this
 // the cleanup below finds no MIGRATION_DATABASE_URL and silently skips, and
 // every run leaves another tenant behind. A no-op that reports success is the
-// failure mode this whole sweep keeps running into.
-if (existsSync(".env")) process.loadEnvFile(".env");
+// failure mode this whole sweep keeps running into. AND THE SHELL'S NAME FOR THE
+// GATE'S DATABASE IS TAKEN FIRST (R1a): the run seats its staff by SQL there and
+// nowhere else, and a line in `.env` must never name a database for a plant.
+const SHELL_GATE_DATABASE = (shellGateDatabaseThenEnv() ?? "").trim();
 
 const PORT = Number(process.env.SMOKE_WEBKIT_PORT ?? 3310);
 const ORIGIN = `https://localhost:${PORT}`;
@@ -163,14 +166,65 @@ async function submitForm(page, field, value) {
 }
 
 /**
- * The provisioned operator's address, learned from where sign-in landed
- * (desk chore 1): the landing is `/o/<slug>/desk`, and the tree's pages sit
- * beside it (desk chore 4).
+ * The run's operator's address (desk chore 4: the tree's pages sit beside its
+ * desk). Since R1a it is the slug the console's form gave it — sign-in
+ * provisions nothing — and the owner's sign-in lands on its desk.
  */
 let operatorPath = "";
 
+/**
+ * THE STAFF SEAT, BY SQL, ON THE SHELL'S GATE DATABASE ALONE (R1a, stop 8):
+ * `smoke.mjs`'s opening, here too — the first seat anywhere is granted from
+ * outside, and the run's is its own; under the guard the chain rows use (5(g)).
+ * Where the shell names none the run stops here: no seat, no operator. Inside
+ * the sweep's `webkit-%@example.invalid`, so it goes with the run's people.
+ */
+async function seatStaff(email) {
+  const url = process.env.MIGRATION_DATABASE_URL;
+  const named =
+    SHELL_GATE_DATABASE === ""
+      ? { ok: false, reason: "the shell names no gate database" }
+      : verdict(SHELL_GATE_DATABASE, url ?? "postgres://unset/unset", "from the shell or .env", false);
+  assert(named.ok, `the webkit smoke seats its platform staff by SQL on the shell's gate database alone, and ${named.reason} — no seat, no operator`);
+  const { Client } = await import("pg");
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  try {
+    await client.query(`insert into users (email) values ($1) on conflict (email) do nothing`, [email]);
+    const { rows } = await client.query(
+      `insert into platform_seats (user_id, note) select id, 'the webkit smoke''s staff seat' from users where email = $1 returning id`,
+      [email],
+    );
+    assert(rows.length === 1, `the staff seat for ${email} was not written`);
+  } finally {
+    await client.end();
+  }
+}
+
+/** Both sign-in steps for `email`, in WebKit, from wherever `page` stands on `/sign-in`; resolves once it has left. */
+async function signInThrough(page, email) {
+  const cursor = output.length;
+  // Each click is scoped to the form that owns the field. The code step renders
+  // THREE forms — submit, resend, use-a-different-address — so a bare
+  // `button[type="submit"]` is ambiguous, and the ambiguity is silent: the
+  // first version of this script resent the code instead of submitting it, and
+  // reported a dropped session cookie.
+  await submitForm(page, 'input[name="email"]', email);
+  await page.waitForURL(/sent=1/);
+  await submitForm(page, 'input[name="code"]', await waitForCode(cursor));
+  await page.waitForURL((url) => !url.pathname.startsWith("/sign-in"), { timeout: 15_000 });
+  // Settle before navigating away: sign-in lands via a redirect, and a `goto`
+  // issued while that is still in flight is cancelled by it.
+  await page.waitForLoadState("networkidle");
+}
+
 async function signIn() {
   const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  const stamp = Date.now();
+  const staffEmail = `webkit-staff-${stamp}@example.invalid`;
+  const ownerEmail = `webkit-${stamp}@example.invalid`;
+  const slug = `webkit-${stamp}`;
+  await seatStaff(staffEmail);
 
   // The root is a signpost: an anonymous visitor lands on the sign-in form.
   await page.goto(`${ORIGIN}/`);
@@ -179,29 +233,44 @@ async function signIn() {
     `/ sent an anonymous visitor to ${page.url()} instead of /sign-in`,
   );
 
-  const cursor = output.length;
-  // Each click is scoped to the form that owns the field. The code step renders
-  // THREE forms — submit, resend, use-a-different-address — so a bare
-  // `button[type="submit"]` is ambiguous, and the ambiguity is silent: the
-  // first version of this script resent the code instead of submitting it, and
-  // reported a dropped session cookie.
-  await submitForm(page, 'input[name="email"]', `webkit-${Date.now()}@example.invalid`);
-  await page.waitForURL(/sent=1/);
+  // THE STAFF, IN WEBKIT, OVER HTTPS: the console — and the operator made
+  // through its own form, as a person would (R1a).
+  await signInThrough(page, staffEmail);
+  assert(new URL(page.url()).pathname === "/console", `the staff's sign-in left WebKit at ${page.url()}, not /console — the session cookie was almost certainly dropped`);
+  // SETTLED, as every hop here is: `next dev` compiles the new route and reloads the open page under the navigation.
+  await gotoSettled(page, `${ORIGIN}/console/operators/new`);
+  await page.fill('input[name="name"]', `WebKit ${stamp}`);
+  await page.fill('input[name="slug"]', slug);
+  await page.fill('input[name="ownerEmail"]', ownerEmail);
+  await page.locator('form:has(input[name="slug"]) button[type="submit"]').first().click();
+  await page.waitForURL((url) => url.pathname === "/console/operators" && url.searchParams.get("made") === slug, { timeout: 15_000 });
+  log(`the console made the run's operator in WebKit: ${slug}`);
 
-  await submitForm(page, 'input[name="code"]', await waitForCode(cursor));
-  await page.waitForURL((url) => !url.pathname.startsWith("/sign-in"), { timeout: 15_000 });
-  // Settle before navigating away: sign-in lands on the provisioned
-  // operator's desk via a redirect (desk chore 1), and a `goto` issued while
-  // that is still in flight is cancelled by it.
+  // The staff sign out from the profile block, as a person does — the block opened by its summary. THE ROUTE WARMED
+  // FIRST: its first request compiles it, and `next dev` reloads the open page as it does — which cut the first post
+  // short, its clearing cookie never applied (a dev-server artefact, measured). A GET compiles the POST-only route and
+  // answers 405, signing nobody out; the page is settled again before the click.
+  const warmed = await page.request.get(`${ORIGIN}/api/auth/sign-out`);
+  assert(warmed.status() === 405, `the sign-out route answered ${warmed.status()} to a GET — it should take a POST alone`);
   await page.waitForLoadState("networkidle");
+  await gotoSettled(page, page.url());
+  await page.locator("summary[aria-label]").first().click();
+  await page.locator('form[action="/api/auth/sign-out"] button[type="submit"]').click();
+  // `next dev` compiles the route and may reload the open page under the post: settle, then ask for /sign-in — which a
+  // session that survived would redirect straight back to the console.
+  await page.waitForLoadState("networkidle");
+  await gotoSettled(page, `${ORIGIN}/sign-in`);
+  assert(new URL(page.url()).pathname === "/sign-in", `after Sign out WebKit was at ${page.url()} — the staff's session survived it`);
 
+  // THE OWNER: the desk the console made for this address.
+  await signInThrough(page, ownerEmail);
   assert(
-    /^\/o\/[^/]+\/desk$/.test(new URL(page.url()).pathname),
-    `after the code, WebKit was at ${page.url()} rather than its desk — ` +
+    new URL(page.url()).pathname === `/o/${slug}/desk`,
+    `after the code, WebKit was at ${page.url()} rather than the owner's desk — ` +
       "the session cookie was almost certainly dropped",
   );
-  operatorPath = new URL(page.url()).pathname.replace(/\/desk$/, "");
-  log("signed in end to end, in WebKit, over https");
+  operatorPath = `/o/${slug}`;
+  log("signed in end to end, in WebKit, over https — staff to the console, the owner to the desk it made");
   return page;
 }
 
@@ -618,9 +687,10 @@ function assertSeatAccepted({ address, jar, reload, assetPath, assetName }) {
 /* ------------------------------------------------------------------ */
 
 /**
- * Removes the users and tenants this run provisioned.
+ * Removes the users, the staff seat and the tenant this run made (R1a: the
+ * operator from the console's form, the seat by SQL).
  *
- * Each run signs in with a fresh address, so without this every run leaves a
+ * Each run signs in with fresh addresses, so without this every run leaves a
  * tenant behind — three had already accumulated before anyone looked. Matched
  * on the `webkit-` email prefix rather than on ids, because a run that dies
  * mid-flight never gets to report what it created.

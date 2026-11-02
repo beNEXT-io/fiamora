@@ -1,10 +1,12 @@
 /**
- * THE DESK'S FIXTURE — two operators, three assets, five people and their
+ * THE DESK'S FIXTURE — two operators, three assets, six people and their
  * seats (SPEC-0005 C1a; `docs/specs/SPEC-0005-seat-model.md` §4, the brief's
  * list of people and e-mails; W4 added the fifth, Nadia K. — an officer of
  * Riverside Developments Ltd, issuer on B and nothing else, so the demo shows a
  * professional who is not the operator doing the issuer's work — and each
- * asset's v1 duties policy, `permit`, the platform's).
+ * asset's v1 duties policy, `permit`, the platform's; R1a added the sixth, Sam
+ * F. — platform staff, one platform seat and nothing else, so the console has
+ * a person who is not an operator's).
  *
  *   FIXTURE_DATABASE=fiamora pnpm fixture:desk
  *
@@ -47,8 +49,9 @@
  * the app's role could not delete a seat if it tried, and the owner does not
  * here. The one deletion is the tidy-up below (`unseat`, C1b): a membership
  * sign-in gave one of the fixture's people in an operator of their own,
- * before sign-in learned to land by standing. Putting the demo BACK is the
- * console's "Reset the demo" (R1), not this.
+ * before sign-in learned to land by standing. Putting the demo BACK is
+ * nobody's yet: the console's reset is parked (item 81, 2 Nov; R1a struck it
+ * from the charter's §12), and this is not it.
  *
  * # The platform layer (C1d) — planted on every run
  *
@@ -265,7 +268,16 @@ export function deskFixture({
     // W4 (ruling 6.7): an officer of Riverside Developments Ltd — issuer on B and nothing else at Halford: no
     // membership, no other seat. The professional who is not the operator, doing the issuer's own writes (3.5).
     nadia: { id: id("0002", "05"), email: `nadia@halford.${emailSuffix}`, displayName: "Nadia K." },
+    // R1a (stop 7): platform staff — one platform seat and nothing else: no membership, no seat, no participation.
+    // The charter's §2, *platform staff are not an operator's people*, made flesh for the pictures and a dev server.
+    sam: { id: id("0002", "06"), email: `sam@fiamora.${emailSuffix}`, displayName: "Sam F." },
   };
+  /**
+   * THE PLATFORM SEATS (R1a, 0065): Sam's, the fixture's own — `granted_by` null, as a bootstrap's is (nobody inside
+   * granted it), its note *the fixture*, its clock the fixed one. Group 0029. The founder's own seat is the
+   * bootstrap's (`pnpm console:seat`), never the fixture's (ruling 3.2).
+   */
+  const platformSeats = [{ id: id("0029", "01"), person: "sam", note: "the fixture", grantedAt: at(2) }];
   const memberships = [
     { id: id("0003", "01"), operator: "halford", person: "martin", role: "owner", createdAt: at(2) },
     { id: id("0003", "02"), operator: "abc", person: "ade", role: "owner", createdAt: at(3) },
@@ -787,6 +799,7 @@ export function deskFixture({
   return {
     operators,
     people,
+    platformSeats,
     memberships,
     entities,
     assets,
@@ -815,7 +828,7 @@ export function deskFixture({
 export function refusal({ nodeEnv, url, named, source }) {
   if (nodeEnv === "production") {
     return (
-      "NODE_ENV is production. The desk's fixture is four people who sign in through the stub " +
+      "NODE_ENV is production. The desk's fixture is six people who sign in through the stub " +
       "provider and a demo operator for them to sit in; it is not planted in production, whatever " +
       "else is set."
     );
@@ -883,6 +896,20 @@ export async function plant(client, fixture) {
         person.email,
         person.displayName,
         at(1),
+      ]);
+    }
+  }
+
+  // R1a: A PLATFORM SEAT BY ITS PERSON — one live seat per person (`platform_seats_live_key`), found or planted.
+  for (const platformSeat of fixture.platformSeats) {
+    const holder = people[platformSeat.person];
+    const existing = await one(`select id from platform_seats where user_id = $1 and revoked_at is null`, [holder.id]);
+    if (settle(platformSeat, existing, `platform seat ${holder.email}`)) {
+      await client.query(`insert into platform_seats (id, user_id, granted_by, granted_at, note) values ($1, $2, null, $3, $4)`, [
+        platformSeat.id,
+        holder.id,
+        platformSeat.grantedAt,
+        platformSeat.note,
       ]);
     }
   }
@@ -1048,7 +1075,8 @@ export async function plant(client, fixture) {
  * TenantCreated event stays (append-only, iron rule 3); everything else must
  * hold zero. A tenant holding anything else is LEFT, and the line names what
  * it holds. The tenant row itself stays either way: an empty, memberless
- * tenant is harmless, and R1's Reset the demo will drop it.
+ * tenant is harmless (the console's reset that would drop it is parked —
+ * item 81).
  *
  * Runs inside the fixture's transaction, after the fixture settles, under
  * the same four refusals. A second run finds nothing and says so.
@@ -1154,11 +1182,15 @@ export async function readBack(client, fixture) {
       [userIds, tenantIds],
     )
   ).rows;
-  return { operators, assets, people, memberships, participations, seats, offerings };
+  // R1a: the live platform seats the fixture's people hold.
+  const platformSeats = (
+    await client.query(`select user_id from platform_seats where user_id = any($1::uuid[]) and revoked_at is null order by granted_at, id`, [userIds])
+  ).rows;
+  return { operators, assets, people, memberships, participations, seats, offerings, platformSeats };
 }
 
 /** The lines the founder reads, from `readBack`'s rows. */
-export function describeFixture({ operators, assets, people, memberships, participations, seats, offerings = [] }) {
+export function describeFixture({ operators, assets, people, memberships, participations, seats, offerings = [], platformSeats = [] }) {
   const lines = [];
   const pad = (text, width) => String(text).padEnd(width);
   lines.push("  operators");
@@ -1172,7 +1204,11 @@ export function describeFixture({ operators, assets, people, memberships, partic
       const key = `${s.asset} (${s.operator})`;
       held.set(key, [...(held.get(key) ?? []), s.role]);
     }
-    const belongs = memberships.filter((m) => m.user_id === p.id).map((m) => `${m.role} of ${m.operator}`);
+    const belongs = [
+      ...memberships.filter((m) => m.user_id === p.id).map((m) => `${m.role} of ${m.operator}`),
+      // R1a: staff, not an operator's people — the console, said beside the rest.
+      ...platformSeats.filter((s) => s.user_id === p.id).map(() => "a platform seat — the console"),
+    ];
     const invests = participations
       .filter((x) => x.user_id === p.id)
       .map((x) =>

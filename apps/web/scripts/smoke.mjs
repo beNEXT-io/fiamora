@@ -432,12 +432,58 @@ try {
   assertActionsUnbound(signInHtml, "/sign-in");
   log("/sign-in renders");
 
-  // 2. Ask for a code. Both steps are server actions with no JSON route behind
-  //    them, so this drives the actual form the way a browser with no
-  //    JavaScript does — which is the only way to reach them at all.
-  const email = "smoke@example.com";
+  // THE PRODUCTION JOURNEY (SPEC-0005 R1a, stop 8; addendum 1, N). Sign-in
+  // provisions nothing now: an operator is made from the console, by a person
+  // who holds a platform seat, and nowhere else. So the run opens as the
+  // platform does — its staff seated, the operator made through the console's
+  // own form, the owner signing in and landing on its desk, a stranger landing
+  // on the chooser with nothing made — and then goes on as it always has, on
+  // the operator it made.
+  //
+  // THE RUN'S OWN NAMES, minted first: every address and slug below is this
+  // run's, so no two runs share one, and the sweep's `smoke%@example.com`
+  // takes them all. Lower-cased where it is a slug, because `SLUG_PATTERN` is.
+  const runId = randomUUID().slice(0, 8).toUpperCase();
+  const run = runId.toLowerCase();
+  const staffEmail = `smoke-staff-${run}@example.com`;
+  const email = `smoke-${run}@example.com`;
+  const operatorName = `Smoke ${runId}`;
+  const tenantSlug = `smoke-${run}`;
+  const otherEmail = `smoke-other-${run}@example.com`;
+  const otherName = `Smoke Other ${runId}`;
+  const otherSlugMade = `smoke-other-${run}`;
+  const strangerEmail = `smoke-stranger-${run}@example.com`;
+
+  // THE STAFF SEAT, BY SQL, ON THE SHELL'S GATE DATABASE ALONE — the first seat
+  // anywhere is granted from outside (`pnpm console:seat`), and the smoke's is
+  // its own. Under the guard the chain rows use: the database the shell names
+  // as the gate's (5(g)). Where the shell names none the smoke STOPS HERE (rule
+  // 29): no seat, no operator, and a smoke that skipped its opening and went on
+  // would be the quiet kind of lie (addendum 1, N — desk chore 10's E, one step
+  // earlier). The seat goes with the run's people at the sweep.
+  {
+    const named =
+      SHELL_GATE_DATABASE === ""
+        ? { ok: false, reason: "the shell names no gate database" }
+        : verdict(SHELL_GATE_DATABASE, process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset", "from the shell or .env", false);
+    assert(
+      named.ok,
+      `the smoke seats its platform staff by SQL on the shell's gate database alone, and ${named.reason} — no seat, no operator; name it as CHAIN_GATE_DATABASE`,
+    );
+    await sql(`insert into users (email) values ($1) on conflict (email) do nothing`, [staffEmail]);
+    const [seated] = await sql(
+      `insert into platform_seats (user_id, note) select id, 'the smoke''s staff seat' from users where email = $1 returning id`,
+      [staffEmail],
+    );
+    assert(seated?.id, `the staff seat for ${staffEmail} was not written`);
+    log(`seated the run's platform staff by SQL on ${SHELL_GATE_DATABASE}: ${staffEmail}`);
+  }
+
+  // 2. Ask for a code — as the staff. Both steps are server actions with no
+  //    JSON route behind them, so this drives the actual form the way a browser
+  //    with no JavaScript does — which is the only way to reach them at all.
   const codeCursor = output.length;
-  const requested = await submitForm(signInHtml, "", { email });
+  const requested = await submitForm(signInHtml, "", { email: staffEmail });
   assert(
     requested.location.endsWith("/sign-in?sent=1"),
     `requesting a code redirected to ${requested.location} instead of ?sent=1`,
@@ -446,7 +492,7 @@ try {
   assert(pendingSet !== undefined, "requesting a code set no pending sign-in cookie");
   const pendingCookie = pendingSet.split(";")[0];
   assert(
-    !pendingSet.includes(email),
+    !pendingSet.includes(staffEmail),
     "the pending cookie carries the address in readable form — it must be encrypted",
   );
   assert(/HttpOnly/i.test(pendingSet), "the pending cookie is not HttpOnly");
@@ -462,20 +508,15 @@ try {
   const codeForm = await (
     await fetch(`${ORIGIN}/sign-in?sent=1`, { headers: { cookie: pendingCookie } })
   ).text();
-  assert(says(codeForm, email), "the code-entry form did not name the pending address");
+  assert(says(codeForm, staffEmail), "the code-entry form did not name the pending address");
 
   const submitted = await submitForm(codeForm, pendingCookie, { code });
   const location = submitted.location;
   const setCookie = cookieNamed(submitted.cookies, "fiamora_session");
 
-  // THE LANDING (desk chore 1): a stranger is provisioned an operator, as
-  // ever, and lands on that operator's desk. The Location is where this run
-  // learns the slug — the address's local part and a random suffix — and every
-  // later step that names the operator's pages names it.
-  const landedOn = /^(?:https?:\/\/[^/]+)?\/o\/([^/?#]+)\/desk$/.exec(location);
-  assert(landedOn !== null, `submitting the code redirected to ${location || "(nothing)"} instead of a desk`);
-  const tenantSlug = decodeURIComponent(landedOn[1]);
-  assert(/^smoke-[0-9a-f]{6}$/.test(tenantSlug), `the landing's operator is ${tenantSlug}, not one provisioned for this address`);
+  // THE STAFF'S LANDING (R1a): a live platform seat and no operator and no
+  // venue — the console.
+  assert(/^(?:https?:\/\/[^/]+)?\/console$/.test(location), `the staff's sign-in redirected to ${location || "(nothing)"} instead of /console`);
   assert(setCookie !== undefined, "submitting the code set no session cookie");
 
   // The pending cookie must be cleared in the same response: a spent
@@ -485,19 +526,69 @@ try {
     clearedPending !== undefined && /Max-Age=0/i.test(clearedPending),
     "the pending sign-in cookie was not cleared once it had been spent",
   );
-  log(`code accepted, redirects to the provisioned operator's desk (/o/${tenantSlug}/desk), sets a session and clears the attempt`);
+  log("code accepted, the staff land on /console, a session set and the attempt cleared");
 
   // 5. The cookie's security attributes, asserted rather than assumed.
   assertCookieShape(setCookie, "fiamora_session");
   assertCookieShape(pendingSet, "fiamora_pending");
 
-  // 6. The session actually round-trips. This is the step that fails when the
-  //    client would have refused the cookie, or when provisioning threw.
-  const cookie = setCookie.split(";")[0];
+  // 6. The session round-trips, on the console — and the console makes the
+  //    run's two operators through its own form, as a person would.
+  const staff = setCookie.split(";")[0];
   // P44 — the session's NAME, for the guard-the-guard on the dev cookie-jar
   // carve-out. The VALUES the sweeps look for are per response — see
   // `sessionValuesOf`, and the mutation that made it so.
-  const sessionName = cookie.slice(0, cookie.indexOf("="));
+  const sessionName = staff.slice(0, staff.indexOf("="));
+  const consoleHome = await fetch(`${ORIGIN}/console`, { headers: { cookie: staff }, redirect: "manual" });
+  assert(consoleHome.status === 200, `/console returned ${consoleHome.status} to the staff`);
+  const consoleHtml = await consoleHome.text();
+  assertActionsUnbound(consoleHtml, "/console");
+  assert(says(consoleHtml, staffEmail), "/console did not render the signed-in identity");
+  const newOperatorUrl = "/console/operators/new";
+  const readNewOperator = async () => {
+    const html = await (await fetch(`${ORIGIN}${newOperatorUrl}`, { headers: { cookie: staff } })).text();
+    assertActionsUnbound(html, newOperatorUrl);
+    return html;
+  };
+  for (const [name, slugMade, owner] of [
+    [operatorName, tenantSlug, email],
+    [otherName, otherSlugMade, otherEmail],
+  ]) {
+    const made = await submitForm(await readNewOperator(), staff, { name, slug: slugMade, ownerEmail: owner, note: "the smoke's operator" }, newOperatorUrl);
+    assert(made.location.endsWith(`/console/operators?made=${slugMade}`), `New operator redirected to ${made.location || "(nothing)"}, not the operators page`);
+    const madeHtml = await (await fetch(`${ORIGIN}/console/operators?made=${slugMade}`, { headers: { cookie: staff } })).text();
+    assertActionsUnbound(madeHtml, "/console/operators");
+    assert(says(madeHtml, name) && says(madeHtml, owner) && madeHtml.includes('role="status"'), `the operators page did not say ${name} was made, for ${owner}`);
+  }
+  // A SLUG SOMEONE HOLDS is the database's answer, said on the form, nothing made.
+  const slugHeld = await submitForm(await readNewOperator(), staff, { name: "Smoke Squatter", slug: tenantSlug, ownerEmail: strangerEmail, note: "" }, newOperatorUrl);
+  assert(slugHeld.location.endsWith(`${newOperatorUrl}?msg=operator_slug_taken`), `a taken slug redirected to ${slugHeld.location || "(nothing)"}`);
+  log(`the console made the run's two operators through its form — ${tenantSlug}, ${otherSlugMade} — and refused a taken slug by name`);
+
+  // The staff sign out; the operator's owner signs in.
+  const staffOut = await fetch(`${ORIGIN}/api/auth/sign-out`, { method: "POST", headers: { cookie: staff }, redirect: "manual" });
+  assert(staffOut.status === 303, `the staff's sign-out returned ${staffOut.status}, expected 303`);
+
+  // THE OWNER'S LANDING (R1a; 478's shape): the desk of the operator the
+  // console made for this address — by its slug, not a mailbox's.
+  const owned = await signInAs(email);
+  const cookie = owned.cookie;
+  const landedOn = /^(?:https?:\/\/[^/]+)?\/o\/([^/?#]+)\/desk$/.exec(owned.location);
+  assert(landedOn !== null && decodeURIComponent(landedOn[1]) === tenantSlug, `the owner's sign-in landed on ${owned.location || "(nothing)"}, not /o/${tenantSlug}/desk`);
+  log(`the owner signs in and lands on the desk the console made: /o/${tenantSlug}/desk`);
+
+  // A STRANGER IS MADE NOTHING (R-27): the chooser's one sentence, and the
+  // tenants as they were — counted on the owner connection, as the sweep counts.
+  {
+    const before = await countRows("tenants", "true");
+    const stranger = await signInAs(strangerEmail);
+    assert(/^(?:https?:\/\/[^/]+)?\/o$/.test(stranger.location), `a stranger's sign-in landed on ${stranger.location || "(nothing)"}, not the chooser`);
+    const chooser = await (await fetch(`${ORIGIN}/o`, { headers: { cookie: stranger.cookie } })).text();
+    assert(says(chooser, chooserNothing), "the chooser did not say its one sentence to a stranger");
+    assert((await countRows("tenants", "true")) === before, "a stranger's sign-in made a TENANT — sign-in provisions nothing (R-27)");
+    log("a stranger signs in and lands on the chooser's one sentence — no operator made (R-27)");
+  }
+
   const deskUrl = `/o/${encodeURIComponent(tenantSlug)}/desk`;
   const desk = await fetch(`${ORIGIN}${deskUrl}`, {
     headers: { cookie },
@@ -507,9 +598,9 @@ try {
   const deskHtml = await desk.text();
   assertActionsUnbound(deskHtml, deskUrl);
   assert(says(deskHtml, email), `${deskUrl} did not render the signed-in identity`);
-  // The provisioned operator's name is the address's local part: the desk is its.
-  assert(deskHtml.includes(">smoke<"), `${deskUrl} did not name the provisioned operator`);
-  log("the desk renders the identity under the provisioned operator");
+  // The operator's name is the one the console's form gave it: the desk is its.
+  assert(deskHtml.includes(`>${operatorName}<`), `${deskUrl} did not name its operator, ${operatorName}`);
+  log("the desk renders the identity under the operator the console made");
   assertShell(deskHtml, deskUrl, tenantSlug, "desk");
   log("the desk wears the shell: the side menu, the owner's sections, Desk its current word (W3; desk chore 3)");
   // THE PROFILE BLOCK'S OPERATORS (desk chore 3 §4, §8): every operator the
@@ -521,10 +612,11 @@ try {
     const ticked = [...block.matchAll(/aria-current="true"[^>]*>([^<]*)</g)].map((match) => match[1]);
     const others = [...block.matchAll(/<a [^>]*href="([^"]*)"/g)].map((match) => match[1]);
     assert(
-      ticked.length === 1 && ticked[0] === `smoke ${SHELL.tick}`,
+      ticked.length === 1 && ticked[0] === `${operatorName} ${SHELL.tick}`,
       `${deskUrl}: the profile block ticks ${JSON.stringify(ticked)}, not this operator alone`,
     );
-    // This run's person stands in the one operator it provisioned: no other row.
+    // This run's owner stands in the one operator the console made for them: no other row — and no Console row,
+    // for they hold no platform seat (R1a).
     assert(others.length === 0, `${deskUrl}: the profile block lists operators the person does not stand in: ${JSON.stringify(others)}`);
     log("the profile block lists the operators the person stands in — this one, ticked (desk chore 3)");
   }
@@ -591,13 +683,13 @@ try {
     `re-submitting an own slug redirected to ${ownDuplicate.location} instead of the form's ?error=slug_exists`,
   );
 
-  // 9. A9 proper — a slug held by ANOTHER tenant. This needs a second signed-in
-  //    user, because one sign-in yields one tenant and the cross-tenant path is
-  //    the one that goes through the unique constraint. Their operator's slug
-  //    is learned from where their sign-in landed them (addendum 1, item 2).
-  const { cookie: other, location: otherLanding } = await signInAs("smoke-other@example.com");
+  // 9. A9 proper — a slug held by ANOTHER tenant. This needs a second operator's
+  //    signed-in owner, because the cross-tenant path is the one that goes
+  //    through the unique constraint: the console made it in the opening, and
+  //    its owner lands on its desk as the first did (R1a).
+  const { cookie: other, location: otherLanding } = await signInAs(otherEmail);
   const otherSlug = /\/o\/([^/?#]+)\/desk$/.exec(otherLanding)?.[1];
-  assert(otherSlug !== undefined, `the second sign-in landed on ${otherLanding || "(nothing)"}, not a desk`);
+  assert(otherSlug === otherSlugMade, `the second owner's sign-in landed on ${otherLanding || "(nothing)"}, not /o/${otherSlugMade}/desk`);
   const otherNewMarketplaceUrl = `/o/${otherSlug}/marketplaces/new`;
   const otherHtml = await (await fetch(`${ORIGIN}${otherNewMarketplaceUrl}`, { headers: { cookie: other } })).text();
   const taken = await submitForm(
@@ -636,10 +728,10 @@ try {
   // [source: a 404] THE SOURCE, NOT THE MARKUP (desk chore 4): a 404's shell would be in the payload alone.
   assert(!drawsMenu(strangerHtml), `${deskUrl} drew the shell's menu for a person with no standing`);
   // [source: a 404] THE OPERATOR'S NAME IS NOT SENT, in either spelling (gate chore 3; addendum 1, A2). As drawn,
-  // `>smoke<` — which this 404 never draws under `next dev`, so that half stands for the day `--start` serves a page —
-  // and as the payload spells a drawn string, `"smoke"`, where a name sent to a stranger would be today.
+  // `>Smoke ⟨run⟩<` — which this 404 never draws under `next dev`, so that half stands for the day `--start` serves a
+  // page — and as the payload spells a drawn string, `"Smoke ⟨run⟩"`, where a name sent to a stranger would be today.
   assert(
-    !strangerHtml.includes(">smoke<") && !pageSource(strangerHtml, MODE).includes('"smoke"'),
+    !strangerHtml.includes(`>${operatorName}<`) && !pageSource(strangerHtml, MODE).includes(`"${operatorName}"`),
     `${deskUrl} named its operator to a person with no standing`,
   );
   log("a person with no standing at a desk reads its one sentence, 404, and no menu (W3)");
@@ -702,10 +794,10 @@ try {
     );
   }
   log("the issuance page's old address answers 308 to the entities list (desk chore 4)");
-  // Every fixture below is unique to this run. Shared names made the <select>
-  // lookups ambiguous across runs — the asset attached to a previous run's
-  // entity, and B17 then correctly refused it as a duplicate.
-  const runId = randomUUID().slice(0, 8).toUpperCase();
+  // Every fixture below is unique to this run — `runId`, minted in the opening
+  // (R1a). Shared names made the <select> lookups ambiguous across runs — the
+  // asset attached to a previous run's entity, and B17 then correctly refused
+  // it as a duplicate.
   const entityName = `Smoke Holdings ${runId} Ltd`;
   const assetName = `Ordinary Shares ${runId}`;
   const offeringName = `Smoke Series A ${runId}`;
@@ -3867,8 +3959,10 @@ if (!process.exitCode) console.log("\n✓ smoke passed\n");
 /**
  * Removes what this run created.
  *
- * Every run signs in three throwaway users, provisions them a tenant each and
- * creates a marketplace — and until this existed, none of it was ever removed.
+ * Every run seats its staff, makes two operators from the console, signs in
+ * their owners and a stranger, and creates a marketplace (R1a; before it,
+ * sign-in provisioned a tenant for each throwaway user) — and until this
+ * existed, none of it was ever removed.
  * A developer's database accumulated nineteen "Smoke Market" rows, which is
  * noise in exactly the place you go to check whether the app works.
  *
@@ -4158,7 +4252,9 @@ function assertCookieShape(setCookie, base) {
  * something goes WRONG: resend a code, use a different address. So an invitee
  * whose code went to spam completed sign-in on the issuer path and was
  * provisioned their own tenant. Invariant 1 failing silently, reachable by
- * anyone unlucky with their inbox.
+ * anyone unlucky with their inbox. Since R1a sign-in provisions nothing, so
+ * the same hole would now land them on the chooser — the venue they were
+ * joining lost — which is still a failure, and still this guard's to catch.
  *
  * ONE COMPONENT IS NOT THE GUARANTEE. `FlowMarker` stops the ternary being
  * hand-copied a fourth time, but JSX cannot make a missing hidden input
@@ -4185,7 +4281,7 @@ function assertFlowMarkerPresent(html, where) {
     assert(
       /name="flow"/.test(body),
       `form #${i + 1} on ${where} carries no flow marker — an invitee who uses it ` +
-        "completes sign-in on the ISSUER path and is provisioned a tenant (invariant 1).",
+        "completes sign-in on the plain path and loses the venue they were joining.",
     );
   });
   // Otherwise a page that rendered no forms at all — a refusal, a redirect, a

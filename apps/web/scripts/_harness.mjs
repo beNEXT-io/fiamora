@@ -293,8 +293,9 @@ export function createHarness({ origin, readOutput = () => "", noteCookies, isAl
 
     const text = await response.text();
     // The addresses the actions redirect to: an operator's page beneath its slug — any of the tree's
-    // since desk chore 4, the entities, an asset and its tab, the library, the form pages — or sign-in.
-    const inline = text.match(/\/(?:o\/[a-z0-9-]+(?:\/[a-z0-9-]+)+|sign-in)\?[a-z_0-9=&]+/);
+    // since desk chore 4, the entities, an asset and its tab, the library, the form pages — the console's
+    // pages (R1a: New operator's act lands on the operators page or back on its form), or sign-in.
+    const inline = text.match(/\/(?:o\/[a-z0-9-]+(?:\/[a-z0-9-]+)+|console(?:\/[a-z0-9-]+)*|sign-in)\?[a-z_0-9=&-]+/);
     if (inline) return { status: response.status, location: inline[0], cookies };
     throw new Error(`the form at ${formUrl} returned ${response.status} with no redirect`);
   }

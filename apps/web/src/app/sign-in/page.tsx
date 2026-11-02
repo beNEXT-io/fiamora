@@ -17,16 +17,7 @@ import {
   sessionCookie,
   startSignIn,
 } from "@/auth";
-import {
-  type Landing,
-  getOrCreateUserFromOidc,
-  holdsAnySeat,
-  landingFor,
-  landingOf,
-  listStanding,
-  provisionTenantForUser,
-  recordTenantCreated,
-} from "@/modules/platform";
+import { type Landing, getOrCreateUserFromOidc, landingFor } from "@/modules/platform";
 import { cookies } from "next/headers";
 
 /**
@@ -261,25 +252,23 @@ export default async function SignInPage({
      *                       ended.
      *   marker, NO cookie → REFUSED. The cookie expired or was dropped, and we
      *                       cannot tell which venue this person was joining.
-     *                       Falling through to the issuer path would silently
-     *                       make them an operator — invariant 1 failing quietly,
-     *                       which is far worse than an error they can act on.
-     *   no marker, and    → THE LANDING (SPEC-0005 C1b). A person who already
-     *   standing            holds a seat, a membership or a participation is
-     *                       sent where that standing says — their one desk,
-     *                       the chooser, or their venue — and is NEVER handed
-     *                       a tenant. Sign-in used to provision one for anyone
-     *                       without a membership, which is right for a
-     *                       stranger and was wrong for Priya and Tom, each
-     *                       given an empty operator of their own by the C1a
-     *                       walkthrough (M3 log row 31). The standing is read
-     *                       first, once (`landingOf`); provisioning runs only
-     *                       when it is none at all.
-     *   no marker, nothing → the issuer path: a tenant of their own, exactly as
-     *                       before, and then the desk of that tenant — the
-     *                       standing asked again, now one owner membership at
-     *                       one operator (desk chore 1; the legacy page this
-     *                       used to land on is retired).
+     *                       Falling through to the plain landing would lose the
+     *                       venue silently — and until R1a it made them an
+     *                       operator, invariant 1 failing quietly — which is far
+     *                       worse than an error they can act on.
+     *   no marker         → THE LANDING (SPEC-0005 C1b; R1a). A person is sent
+     *                       where their standing says — their one desk, the
+     *                       chooser, their venue, or for platform staff with
+     *                       nothing else the console — and NOBODY is handed a
+     *                       tenant. SIGN-IN PROVISIONS NOTHING (R1a, closing
+     *                       R-27; the charter's P-3): an operator is made from
+     *                       the console and nowhere else, so a stranger, a
+     *                       revoked professional and a person whose only
+     *                       history is a seat invitation land on the same
+     *                       sentence — the chooser's `nothing` — and nothing
+     *                       needs to tell them apart. Sign-in once provisioned
+     *                       an operator for anyone with none, named after the
+     *                       mailbox; that branch and its two helpers are gone.
      *
      * The marker is not a secret and does not need to be: it carries no
      * authority. It says which situation this is, so the ambiguous one can fail
@@ -304,9 +293,9 @@ export default async function SignInPage({
     const hop = wantsInvite ? await readInviteHop() : null;
     if (wantsInvite && !hop) redirect("/sign-in?error=invite_lost");
     // THE SEAT'S MARKER (SPEC-0005 W3 §2), the same shape: with the seat hop
-    // held, no tenant is provisioned and the completion decides the redeem
-    // itself, below (gate chore 3, R-36); with none, `seat_lost` — it never
-    // falls through to the none-at-all branch, which provisions. Read once.
+    // held, the completion decides the redeem itself, below (gate chore 3,
+    // R-36); with none, `seat_lost` — never the plain landing, which would
+    // lose the seat the invitee came for. Read once.
     const wantsSeat = marked === "seat";
     const seatToken = wantsSeat ? await readSeatHop() : null;
     if (wantsSeat && !seatToken) redirect("/sign-in?error=seat_lost");
@@ -324,33 +313,11 @@ export default async function SignInPage({
       ({ userId } = await getOrCreateUserFromOidc(identity));
 
       if (!wantsInvite && !wantsSeat) {
-        // READ ONCE, DECIDED FROM THAT READ (desk chore 1, addendum 1 item 13):
-        // `landingOf` is null for none at all, and only then is anything made.
-        const first = landingOf(await listStanding(userId));
-        if (first !== null) {
-          landing = first;
-        } else if (await holdsAnySeat(userId)) {
-          // A REVOKED PROFESSIONAL IS NOT A STRANGER (W3 §2): a person whose
-          // only rows are seats no longer live lands on the chooser's empty
-          // state, provisioned nothing. A person whose only history is a seat
-          // invitation cannot be told from a stranger by a read the app may
-          // make — R-27, for R1.
-          landing = "/o";
-        } else {
-          // Nothing at all: a tenant of their own, as before. Both calls are
-          // idempotent. The event is recorded here and nowhere else — a person
-          // whose event a crash lost holds the membership next time and lands
-          // on the desk, unrepaired (the charter's R-1; vehicle R1).
-          const { tenantId } = await provisionTenantForUser({ userId, email: identity.email });
-          await recordTenantCreated({
-            tenantId,
-            userId,
-            name: identity.email.split("@")[0] ?? "tenant",
-          });
-          // ASKED AGAIN: the person now holds an owner membership at exactly
-          // one operator, so this is that operator's desk.
-          landing = await landingFor(userId);
-        }
+        // WHERE THE STANDING SAYS, AND NOTHING MADE (R1a, R-27): `landingFor`
+        // reads the standing once and answers the chooser for none at all —
+        // the stranger, the revoked professional and the invitee whose
+        // invitation is all their history read the one sentence alike.
+        landing = await landingFor(userId);
       }
 
       const session = await createSession({ ...identity, userId });

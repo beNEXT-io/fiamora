@@ -131,8 +131,9 @@ export async function sweepFixtures({ url, deleteEmailLike, checkEmailLike, chec
     // Captured BEFORE the memberships go, and by id rather than by a name or
     // slug prefix. The two scripts had guessed differently here — one matched
     // `slug like 'smoke%'`, the other `name like 'webkit-%'` — and a guess that
-    // has to agree with whatever `provisionTenantForUser` derives is a third
-    // thing to keep in step. An id cannot drift.
+    // has to agree with whatever slug a run's operator was made with (by the
+    // console's form since R1a, by sign-in before it) is a third thing to keep
+    // in step. An id cannot drift.
     const { rows: owned } = await client.query(
       `select distinct tenant_id from memberships where user_id in (${mine})`,
       [deleteEmailLike],
@@ -156,13 +157,22 @@ export async function sweepFixtures({ url, deleteEmailLike, checkEmailLike, chec
         where id = any($1::uuid[]) and id not in (select tenant_id from memberships)`,
       [tenantIds],
     );
+    // A PLATFORM SEAT BEFORE ITS PEOPLE (R1a, 0065): a run seats its staff by
+    // SQL, and a seat names a user three ways — its person, its granter, its
+    // revoker — outliving none of them. No tenant column: it goes by user.
+    await run(
+      `delete from platform_seats where user_id in (${mine}) or granted_by in (${mine}) or revoked_by in (${mine})`,
+      [deleteEmailLike],
+    );
     await run(`delete from users where email like $1`, [deleteEmailLike]);
 
     const { rows } = await client.query(
       `select
          (select count(*) from users where email like $1)::int as users,
          (select count(*) from tenants
-           where name like $2 or slug like $2)::int as tenants`,
+           where name like $2 or slug like $2)::int as tenants,
+         (select count(*) from platform_seats p join users u on u.id = p.user_id
+           where u.email like $1)::int as platform_seats`,
       [checkEmailLike, checkLabelLike],
     );
     const left = Object.entries(rows[0]).filter(([, n]) => n > 0);

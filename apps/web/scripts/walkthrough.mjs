@@ -246,7 +246,26 @@ const { waitForBoot, submitForm, signInAs } = createHarness({
   isAlive: () => (server.exitCode === null ? true : server.exitCode),
 });
 
+/**
+ * R-59 (SPEC-0005 R1a; addendum 1, F): THE OPENING STOOD ON SIGN-IN'S
+ * PROVISIONING. Step 0 signed a fresh address in and was handed an operator of
+ * its own; since R1a sign-in provisions nothing, and an operator is made from
+ * the console alone. A rewrite in the smoke's new shape — staff seated, the
+ * operator made through the console's form — would be a claim nothing checks
+ * until it is run live, and this script mints on testnet. So step 0 refuses at
+ * once, naming the row — its server spawned but never waited on, nobody
+ * signed in, no chain dialled; its vehicle is the first chain chore after R1,
+ * where the opening is rewritten and RUN.
+ */
+function refuseTheOpening() {
+  throw new Error(
+    "the walkthrough's opening stood on sign-in's provisioning (R-59); its operator is made from the console from the first chain chore after R1",
+  );
+}
+
 try {
+  // ── 0 · refused at once (R-59) ──────────────────────────────────────────
+  refuseTheOpening();
   log(`booting \`next dev\` on ${ORIGIN}`);
   await waitForBoot();
 
