@@ -20,6 +20,7 @@
     "db:replay": "pnpm --filter web db:replay",
     "db:studio": "pnpm --filter web db:studio",
     "fixture:desk": "pnpm --filter web fixture:desk",
+    "console:seat": "pnpm --filter web console:seat",
     "shots": "pnpm --filter web shots",
     "clean": "rm -rf apps/web/.next",
     "chain:rust": "cd services/chain && export CHAIN_GATE=1 && cargo fmt --check && cargo clippy --all-targets --features harness,namespace-check -- -D warnings && cargo test --features harness,namespace-check && cargo test --features harness,namespace-check --test namespace_clean",

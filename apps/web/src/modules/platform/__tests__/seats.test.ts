@@ -669,7 +669,7 @@ describe("the seat model — a person's seats, the tenant the route names (SPEC-
     ).rejects.toThrow(/permission denied for table seats/);
   });
 
-  it("9 · born secure — row security enabled and forced, two policies, the app's three grants and no fourth", async () => {
+  it("9 · born secure — row security enabled and forced, two policies and the console's read (R1a), the app's three grants and no fourth", async () => {
     const { rows: table } = await owner.query(
       `select relrowsecurity, relforcerowsecurity from pg_class where oid = 'public.seats'::regclass`,
     );
@@ -682,6 +682,8 @@ describe("the seat model — a person's seats, the tenant the route names (SPEC-
         where polrelid = 'public.seats'::regclass order by polname`,
     );
     expect(policies).toEqual([
+      // SPEC-0005 R1a (0065): the console's read, admitted by a live platform seat — SELECT, as every widening is.
+      { polname: "seats_platform_seat_read", cmd: "r" },
       { polname: "seats_self_read", cmd: "r" },
       { polname: "seats_tenant_isolation", cmd: "*" },
     ]);

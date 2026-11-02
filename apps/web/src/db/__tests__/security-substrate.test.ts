@@ -492,12 +492,12 @@ describe("security substrate", () => {
           where c.relnamespace = 'public'::regnamespace and p.polname = c.relname || '_platform_seat_read'
           order by c.relname`,
       );
-      const read = (tbl: string, usingExpr = "platform_seat_held()") => ({ tbl, cmd: "r", roles: "fiamora_app", using_expr: usingExpr, check_expr: "" });
+      const read = (tbl: string, usingExpr = "( SELECT platform_seat_held() AS platform_seat_held)") => ({ tbl, cmd: "r", roles: "fiamora_app", using_expr: usingExpr, check_expr: "" });
       expect(rows).toEqual([
         read("assets"),
         read("chain_assets"),
         read("chain_jobs"),
-        read("events", "((type = 'TenantCreated'::text) AND platform_seat_held())"),
+        read("events", "((type = 'TenantCreated'::text) AND ( SELECT platform_seat_held() AS platform_seat_held))"),
         read("marketplaces"),
         read("memberships"),
         read("seats"),
@@ -1222,7 +1222,7 @@ describe("security substrate", () => {
         cmd: "r",
         permissive: true,
         roles: "fiamora_app",
-        usingExpr: "platform_seat_held()",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
         checkExpr: "",
       },
       {
@@ -1282,7 +1282,7 @@ describe("security substrate", () => {
         cmd: "r",
         permissive: true,
         roles: "fiamora_app",
-        usingExpr: "platform_seat_held()",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
         checkExpr: "",
       },
       {
@@ -1391,7 +1391,7 @@ describe("security substrate", () => {
         cmd: "r",
         permissive: true,
         roles: "fiamora_app",
-        usingExpr: "platform_seat_held()",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
         checkExpr: "",
       },
       {
@@ -1541,7 +1541,7 @@ describe("security substrate", () => {
         cmd: "r",
         permissive: true,
         roles: "fiamora_app",
-        usingExpr: "((type = 'TenantCreated'::text) AND platform_seat_held())",
+        usingExpr: "((type = 'TenantCreated'::text) AND ( SELECT platform_seat_held() AS platform_seat_held))",
         checkExpr: "",
       },
       {
@@ -1653,7 +1653,7 @@ describe("security substrate", () => {
         cmd: "r",
         permissive: true,
         roles: "fiamora_app",
-        usingExpr: "platform_seat_held()",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
         checkExpr: "",
       },
       {
@@ -1682,7 +1682,7 @@ describe("security substrate", () => {
         cmd: "r",
         permissive: true,
         roles: "fiamora_app",
-        usingExpr: "platform_seat_held()",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
         checkExpr: "",
       },
       {
@@ -1766,7 +1766,7 @@ describe("security substrate", () => {
         permissive: true,
         roles: "fiamora_app",
         usingExpr: "",
-        checkExpr: "platform_seat_held()",
+        checkExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
       },
       {
         tbl: "platform_seats",
@@ -1774,7 +1774,7 @@ describe("security substrate", () => {
         cmd: "r",
         permissive: true,
         roles: "fiamora_app",
-        usingExpr: "platform_seat_held()",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
         checkExpr: "",
       },
       {
@@ -1784,8 +1784,8 @@ describe("security substrate", () => {
         cmd: "w",
         permissive: true,
         roles: "fiamora_app",
-        usingExpr: "platform_seat_held()",
-        checkExpr: "platform_seat_held()",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
+        checkExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
       },
       {
         // A person's own seats, live or revoked, under `app.user_id` alone — sign-in, the shell and the
@@ -1848,7 +1848,7 @@ describe("security substrate", () => {
         cmd: "r",
         permissive: true,
         roles: "fiamora_app",
-        usingExpr: "platform_seat_held()",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
         checkExpr: "",
       },
       {
@@ -1881,7 +1881,7 @@ describe("security substrate", () => {
         cmd: "r",
         permissive: true,
         roles: "fiamora_app",
-        usingExpr: "platform_seat_held()",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
         checkExpr: "",
       },
       {
@@ -1995,14 +1995,32 @@ describe("security substrate", () => {
       "tenants_platform_seat_read",
     ] as const;
 
+    /**
+     * WHAT WIDENS, READ FROM BOTH EXPRESSIONS (SPEC-0005 R1a; addendum 1, B —
+     * the finding of the night). A policy widens when EITHER of its
+     * expressions, where it has one, fails to say `app.tenant_id`. This read
+     * `polqual` alone, and a FOR INSERT policy HAS NO USING: its `polqual` is
+     * null, `null not like …` is null, and the row dropped out of both
+     * assertions unseen — never bit, because no policy in the house lacked a
+     * USING before 0065's grant (asked of fiamora_scratch on 2 Nov: none). It
+     * also catches the split a single expression cannot: `USING (tenant) WITH
+     * CHECK (true)`, a read scoped and a write that is not.
+     *
+     * AND `tenants` IS NO LONGER EXEMPT BY NAME. The `relname <> 'tenants'`
+     * clause is from the substring days; `tenants_self_isolation` says
+     * `app.tenant_id` and drops out by its own text, so the exclusion hid
+     * nothing but the first widening on `tenants` — 0065's console read.
+     */
+    const WIDENS = `((p.polqual is not null and pg_get_expr(p.polqual, p.polrelid) not like '%app.tenant_id%')
+               or (p.polwithcheck is not null and pg_get_expr(p.polwithcheck, p.polrelid) not like '%app.tenant_id%'))`;
+
     it("permits exactly the widenings on the allowlist, and keeps them SELECT-only", async () => {
       const { rows } = await owner.query<{ polname: string; cmd: string }>(
         `select p.polname, p.polcmd::text as cmd
            from pg_policy p
            join pg_class c on c.oid = p.polrelid
           where c.relnamespace = 'public'::regnamespace
-            and c.relname <> 'tenants'
-            and pg_get_expr(p.polqual, p.polrelid) not like '%app.tenant_id%'
+            and ${WIDENS}
           order by p.polname`,
       );
 
@@ -2023,8 +2041,18 @@ describe("security substrate", () => {
       // service-write policy is how a global self-report is maintained at all.
       // Narrowed here rather than exempted by name, so a future non-tenant table
       // is covered by the same reasoning instead of a growing list.
-      const tenantScoped = new Set(
-        (
+      //
+      // `platform_seats` (0065) is lawful under this rule for the same reason:
+      // the table has no tenant, so its console's grant and revoke have no
+      // isolation to escape — re-derived from the catalogue here, not exempted.
+      //
+      // AND `tenants`, BY NAME (addendum 1, B): it is tenant-scoped on its OWN
+      // column, `id` — CLAUDE.md's rule 2 — so the `tenant_id` census cannot
+      // find it, and without this line a write widening on `tenants` would be
+      // read as a global table's.
+      const tenantScoped = new Set([
+        "tenants",
+        ...(
           await owner.query<{ relname: string }>(
             `select c.relname from pg_class c
               where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
@@ -2032,15 +2060,14 @@ describe("security substrate", () => {
                              where a.attrelid = c.oid and a.attname = 'tenant_id' and a.attnum > 0)`,
           )
         ).rows.map((r) => r.relname),
-      );
+      ]);
 
       const writeWidenings = (
         await owner.query<{ polname: string; relname: string; cmd: string }>(
           `select p.polname, c.relname, p.polcmd::text as cmd
              from pg_policy p join pg_class c on c.oid = p.polrelid
             where c.relnamespace = 'public'::regnamespace
-              and c.relname <> 'tenants'
-              and pg_get_expr(p.polqual, p.polrelid) not like '%app.tenant_id%'
+              and ${WIDENS}
               and p.polcmd::text <> 'r'`,
         )
       ).rows.filter((r) => tenantScoped.has(r.relname));

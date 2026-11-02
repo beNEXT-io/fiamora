@@ -137,16 +137,87 @@ CREATE POLICY platform_seats_self_read ON platform_seats
 
 CREATE POLICY platform_seats_console_read ON platform_seats
   FOR SELECT TO fiamora_app
-  USING (platform_seat_held());--> statement-breakpoint
+  USING ((SELECT platform_seat_held()));--> statement-breakpoint
 
 CREATE POLICY platform_seats_console_grant ON platform_seats
   FOR INSERT TO fiamora_app
-  WITH CHECK (platform_seat_held());--> statement-breakpoint
+  WITH CHECK ((SELECT platform_seat_held()));--> statement-breakpoint
 
 CREATE POLICY platform_seats_console_revoke ON platform_seats
   FOR UPDATE TO fiamora_app
-  USING (platform_seat_held())
-  WITH CHECK (platform_seat_held());--> statement-breakpoint
+  USING ((SELECT platform_seat_held()))
+  WITH CHECK ((SELECT platform_seat_held()));--> statement-breakpoint
 
 GRANT SELECT, INSERT ON platform_seats TO fiamora_app;--> statement-breakpoint
 GRANT UPDATE (revoked_at, revoked_by, revoke_note) ON platform_seats TO fiamora_app;
+--> statement-breakpoint
+
+-- ================================================================
+-- THE CONSOLE'S READS (the order's stop 2; the brief §2.2; ruling 3.1 (a)).
+--
+-- One SELECT policy per table the console's pages read, named
+-- `<table>_platform_seat_read`, TO fiamora_app, USING the one predicate —
+-- 0019's shape, with the seat where the participation was. The console reads
+-- under `withUser` ALONE and binds no tenant: binding one would make it a
+-- desk. So a person who holds a live platform seat reads every operator's
+-- rows in these tables, and nobody else reads one more row than before.
+--
+-- THE LIST IS WHAT THE PAGES READ, and nothing more (the Builder's reading,
+-- stop 2): the home counts operators, the queue and the live seats; the
+-- Operators page names each operator, its owners and its people, counts its
+-- assets, marketplaces and open jobs, asks the seam how many of its assets
+-- are on chain, and asks the ledger who made it. `users` needs nothing (global
+-- and unpolicied, 0001 §4); `chain_service_status` nothing (the app reads it
+-- whole since 0031). R1b's tables — the custody accounts, the asset seats,
+-- legal entities — wait for 0066: nothing ahead of a page that reads it.
+--
+-- `events` is NARROWED to `TenantCreated`: the one event the Operators page
+-- reads, the record of who made an operator and when. Nothing else a tenant
+-- wrote is the console's to read.
+--
+-- SELECT ALONE. A console policy governs no write: every INSERT, UPDATE and
+-- DELETE on these tables is still the tenant's policy's to judge, by its
+-- WITH CHECK under `app.tenant_id` — the one exception, `createOperator`'s
+-- transaction, binds the new operator's tenant as provisioning always has.
+--
+-- NONE SAYS `app.tenant_id`. The drift guard's allowlist names each one, and
+-- its SELECT-only rule judges each one (`security-substrate.test.ts`).
+--
+-- ASKED ONCE PER STATEMENT, NEVER ONCE PER ROW: every policy here and on
+-- `platform_seats` asks `(SELECT platform_seat_held())` — a scalar sub-select
+-- the planner runs once, as an InitPlan, and reuses. A bare call would be
+-- evaluated for each row a query scans: a SECURITY DEFINER function is never
+-- inlined, and permissive policies are OR'd onto every read of these tables,
+-- the desk's included, whoever reads them.
+-- ================================================================
+CREATE POLICY tenants_platform_seat_read ON tenants
+  FOR SELECT TO fiamora_app
+  USING ((SELECT platform_seat_held()));--> statement-breakpoint
+
+CREATE POLICY memberships_platform_seat_read ON memberships
+  FOR SELECT TO fiamora_app
+  USING ((SELECT platform_seat_held()));--> statement-breakpoint
+
+CREATE POLICY marketplaces_platform_seat_read ON marketplaces
+  FOR SELECT TO fiamora_app
+  USING ((SELECT platform_seat_held()));--> statement-breakpoint
+
+CREATE POLICY assets_platform_seat_read ON assets
+  FOR SELECT TO fiamora_app
+  USING ((SELECT platform_seat_held()));--> statement-breakpoint
+
+CREATE POLICY seats_platform_seat_read ON seats
+  FOR SELECT TO fiamora_app
+  USING ((SELECT platform_seat_held()));--> statement-breakpoint
+
+CREATE POLICY chain_assets_platform_seat_read ON chain_assets
+  FOR SELECT TO fiamora_app
+  USING ((SELECT platform_seat_held()));--> statement-breakpoint
+
+CREATE POLICY chain_jobs_platform_seat_read ON chain_jobs
+  FOR SELECT TO fiamora_app
+  USING ((SELECT platform_seat_held()));--> statement-breakpoint
+
+CREATE POLICY events_platform_seat_read ON events
+  FOR SELECT TO fiamora_app
+  USING (type = 'TenantCreated' AND (SELECT platform_seat_held()));
