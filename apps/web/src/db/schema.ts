@@ -1018,6 +1018,58 @@ export const assetPolicies = pgTable(
   ],
 );
 
+/**
+ * A PLATFORM SEAT (SPEC-0005 R1a, migration 0065; the charter's §2: *a
+ * platform seat (person, platform) opens the console*) — a person's power over
+ * the platform's own page: every operator read, an operator made. NOT a
+ * tenant's: no tenant column and no asset, because the seat is on the
+ * platform. Platform staff are not an operator's people (§2).
+ *
+ * The first is granted from outside — `pnpm console:seat <email> "<reason>"`,
+ * as the migration role, `granted_by` null because nobody inside granted it.
+ * The rest from the console by a person who holds one (R1b), with a reason at
+ * `REASON_FLOOR`; revoked the same way, with one. Revocation is the row's
+ * history: `revoked_at`, `revoked_by` and `revoke_note` written by UPDATE —
+ * the app's UPDATE reaches those three columns and no other (0065) — and the
+ * uniqueness below is PARTIAL, one LIVE seat per person, so a seat can be
+ * granted again as a new row.
+ *
+ * Posture is in the migration: row security enabled and forced, the person's
+ * own SELECT-only read, and the console's read and writes admitted by
+ * `platform_seat_held()` — the one text of the console predicate, which every
+ * console policy on every table asks.
+ */
+export const platformSeats = pgTable(
+  "platform_seats",
+  {
+    id: id(),
+    /** The person — a global identity. */
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    /** Who granted it; NULL for the bootstrap's — nobody inside granted the first. */
+    grantedBy: uuid("granted_by").references(() => users.id),
+    grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Why — the bootstrap's reason, the grant page's (R1b); never blank. */
+    note: text("note").notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokedBy: uuid("revoked_by").references(() => users.id),
+    revokeNote: text("revoke_note"),
+  },
+  (t) => [
+    check("platform_seats_note_present", sql`btrim(${t.note}) <> ''`),
+    /** A revocation is whole or absent: its clock, its author and its reason together. */
+    check(
+      "platform_seats_revocation_whole",
+      sql`(${t.revokedAt} is null) = (${t.revokedBy} is null) and (${t.revokedAt} is null) = (${t.revokeNote} is null)`,
+    ),
+    /** One LIVE seat per person; history is not counted (`seats_live_key`'s shape). */
+    uniqueIndex("platform_seats_live_key")
+      .on(t.userId)
+      .where(sql`${t.revokedAt} is null`),
+  ],
+);
+
 /* ------------------------------------------------------------------ */
 /* ledger module (future Financial Core)                               */
 /* ------------------------------------------------------------------ */

@@ -237,7 +237,7 @@ describe("tenant provisioning", () => {
 
     it("gives a user with no membership no standing at all", async () => {
       const { userId } = await getOrCreateUserFromOidc(identity("prov-a3-none"));
-      expect(await listStanding(userId)).toEqual({ operators: [], venues: [] });
+      expect(await listStanding(userId)).toEqual({ operators: [], venues: [], platform: false });
     });
   });
 

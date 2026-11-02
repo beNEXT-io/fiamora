@@ -109,6 +109,9 @@ export const CHOOSER_WORDS = {
   nothing: "Nothing to open: you hold no seat and no membership anywhere.",
   /** …and, for an invitee holding the hop cookie, the way back to the venue (addendum 1, item 3). */
   continueTo: "Continue to",
+  /** R1a, COMMIT 0: the third list's heading, for a session holding a live platform seat, and its one row. */
+  console: "",
+  consoleRow: "",
 } as const;
 
 /**
@@ -272,6 +275,8 @@ export const SHELL_WORDS = {
   operator: "Operator",
   signOut: "Sign out",
   profile: "Profile",
+  /** R1a, COMMIT 0: the profile block's row to the console, for a session holding a live platform seat. */
+  console: "",
 } as const;
 
 /** The tick beside the operator the person is in, in the profile block's list (desk chore 3, §4). */

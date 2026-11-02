@@ -362,6 +362,151 @@ describe("security substrate", () => {
   });
 
   /**
+   * SPEC-0005 R1a — THE PLATFORM SEAT (migration 0065; addendum 1, A, H).
+   *
+   * Asked of the catalogue, never attempted (rule 3): the app holds SELECT and
+   * INSERT on the table and UPDATE of the revocation's three columns alone, so
+   * a seat's person, its granter and its reason are never rewritten; no
+   * DELETE; the chain role NOTHING. Forced under RLS; its four policies pinned
+   * in the catalogue's pin below and judged by the widening guard.
+   *
+   * THE CONSOLE PREDICATE IS A FUNCTION (the Builder's departure, proven in
+   * 0065's comment): `platform_seat_held()`, SECURITY DEFINER, because a policy
+   * on `platform_seats` that reads `platform_seats` recurses and Postgres
+   * refuses it. SPEC-0001 named the three costs of a definer when it declined
+   * one for 0005 — it bypasses RLS by construction, its search_path must be
+   * pinned, it needs its own audit story. This describe is that story: the
+   * owner bypasses row security (or the function would answer false for
+   * everyone), the path is empty, the body is pinned whole, and EXECUTE is the
+   * app's alone — not PUBLIC's, not the chain role's.
+   */
+  describe("R1a (0065): platform_seats — the app SELECT and INSERT, UPDATE of the revocation alone, the chain role nothing, RLS forced; the console predicate pinned", () => {
+    const TABLE = "platform_seats";
+    /** Every column, by its name, in the census's order. */
+    const COLUMNS = ["granted_at", "granted_by", "id", "note", "revoke_note", "revoked_at", "revoked_by", "user_id"] as const;
+    /** What a revocation writes after the row's birth — the app's UPDATE, column by column. */
+    const REVOCATION: readonly string[] = ["revoke_note", "revoked_at", "revoked_by"];
+
+    it("the grant matrix on platform_seats, both roles — SELECT and INSERT on the table, to the app alone", async () => {
+      const { rows } = await owner.query<{ table_name: string; grantee: string; privs: string }>(
+        `select table_name, grantee, string_agg(privilege_type, ',' order by privilege_type) as privs
+           from information_schema.role_table_grants
+          where table_schema = 'public' and table_name = $1 and grantee in ('fiamora_app', 'fiamora_chain')
+          group by table_name, grantee
+          order by table_name, grantee`,
+        [TABLE],
+      );
+      expect(rows).toEqual([{ table_name: TABLE, grantee: "fiamora_app", privs: "INSERT,SELECT" }]);
+    });
+
+    it("the column census — every column, each role's privileges, asserted whole: UPDATE on the revocation's three, and on nothing else", async () => {
+      const { rows } = await owner.query<{ column_name: string; grantee: string; privs: string }>(
+        `select column_name, grantee, string_agg(privilege_type, ',' order by privilege_type) as privs
+           from information_schema.column_privileges
+          where table_schema = 'public' and table_name = $1 and grantee in ('fiamora_app', 'fiamora_chain')
+          group by column_name, grantee
+          order by column_name collate "C", grantee`,
+        [TABLE],
+      );
+      expect(rows).toEqual(
+        COLUMNS.map((column_name) => ({
+          column_name,
+          grantee: "fiamora_app",
+          privs: REVOCATION.includes(column_name) ? "INSERT,SELECT,UPDATE" : "INSERT,SELECT",
+        })),
+      );
+      // ASKED, NEVER ATTEMPTED (rule 3): the person, the granter and the reason are never rewritten; no row is deleted.
+      const { rows: asked } = await owner.query(
+        `select has_column_privilege('fiamora_app', 'public.platform_seats', 'user_id', 'UPDATE') as user_id,
+                has_column_privilege('fiamora_app', 'public.platform_seats', 'granted_by', 'UPDATE') as granted_by,
+                has_column_privilege('fiamora_app', 'public.platform_seats', 'note', 'UPDATE') as note,
+                has_column_privilege('fiamora_app', 'public.platform_seats', 'revoked_at', 'UPDATE') as revoked_at,
+                has_table_privilege('fiamora_app', 'public.platform_seats', 'DELETE') as delete,
+                has_table_privilege('fiamora_chain', 'public.platform_seats', 'SELECT') as chain`,
+      );
+      expect(asked).toEqual([{ user_id: false, granted_by: false, note: false, revoked_at: true, delete: false, chain: false }]);
+    });
+
+    it("exists, under RLS enabled AND forced — the owner's bypass closed", async () => {
+      const { rows } = await owner.query<{ relname: string; enabled: boolean; forced: boolean }>(
+        `select relname, relrowsecurity as enabled, relforcerowsecurity as forced
+           from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and relname = $1`,
+        [TABLE],
+      );
+      expect(rows).toEqual([{ relname: TABLE, enabled: true, forced: true }]);
+    });
+
+    it("pins every CHECK on platform_seats, in full — a note never blank, a revocation whole or absent — and ONE LIVE seat per person", async () => {
+      const { rows } = await owner.query<{ def: string }>(
+        `select con.conname || ': ' || pg_get_constraintdef(con.oid) as def
+           from pg_constraint con join pg_class c on c.oid = con.conrelid
+          where con.contype in ('c', 'u') and c.relnamespace = 'public'::regnamespace and c.relname = $1
+          union all
+         select indexdef from pg_indexes where schemaname = 'public' and tablename = $1 and indexname <> $1 || '_pkey'
+          order by 1`,
+        [TABLE],
+      );
+      expect(rows.map((r) => r.def)).toEqual([
+        "CREATE UNIQUE INDEX platform_seats_live_key ON public.platform_seats USING btree (user_id) WHERE (revoked_at IS NULL)",
+        "platform_seats_note_present: CHECK ((btrim(note) <> ''::text))",
+        "platform_seats_revocation_whole: CHECK ((((revoked_at IS NULL) = (revoked_by IS NULL)) AND ((revoked_at IS NULL) = (revoke_note IS NULL))))",
+      ]);
+    });
+
+    it("pins the console predicate — SECURITY DEFINER, STABLE, an empty search_path, its body whole, its owner past row security, EXECUTE to the app alone", async () => {
+      const { rows } = await owner.query(
+        `select p.prosecdef as definer, p.provolatile as volatility, p.proconfig as config,
+                pg_get_function_arguments(p.oid) as args, pg_get_function_result(p.oid) as result,
+                regexp_replace(p.prosrc, '\\s+', ' ', 'g') as body,
+                (r.rolsuper or r.rolbypassrls) as owner_bypasses_rls,
+                has_function_privilege('fiamora_app', p.oid, 'EXECUTE') as app,
+                has_function_privilege('fiamora_chain', p.oid, 'EXECUTE') as chain,
+                exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0) as public
+           from pg_proc p join pg_roles r on r.oid = p.proowner
+          where p.pronamespace = 'public'::regnamespace and p.proname = 'platform_seat_held'`,
+      );
+      expect(rows).toEqual([
+        {
+          definer: true,
+          volatility: "s",
+          config: ['search_path=""'],
+          args: "",
+          result: "boolean",
+          body:
+            " SELECT EXISTS ( SELECT 1 FROM public.platform_seats s WHERE s.user_id = nullif(pg_catalog.current_setting('app.user_id', true), '')::uuid AND s.revoked_at IS NULL ) ",
+          owner_bypasses_rls: true,
+          app: true,
+          chain: false,
+          public: false,
+        },
+      ]);
+    });
+
+    it("every console read is FOR SELECT, TO the app alone, and asks the one predicate — events' narrowed to TenantCreated, and no other table's", async () => {
+      const { rows } = await owner.query<{ tbl: string; cmd: string; roles: string; using_expr: string; check_expr: string }>(
+        `select c.relname as tbl, p.polcmd::text as cmd,
+                coalesce((select string_agg(r.rolname, ',' order by r.rolname) from pg_roles r where r.oid = any(p.polroles)), 'PUBLIC') as roles,
+                regexp_replace(coalesce(pg_get_expr(p.polqual, p.polrelid), ''), '\\s+', ' ', 'g') as using_expr,
+                coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '') as check_expr
+           from pg_policy p join pg_class c on c.oid = p.polrelid
+          where c.relnamespace = 'public'::regnamespace and p.polname = c.relname || '_platform_seat_read'
+          order by c.relname`,
+      );
+      const read = (tbl: string, usingExpr = "platform_seat_held()") => ({ tbl, cmd: "r", roles: "fiamora_app", using_expr: usingExpr, check_expr: "" });
+      expect(rows).toEqual([
+        read("assets"),
+        read("chain_assets"),
+        read("chain_jobs"),
+        read("events", "((type = 'TenantCreated'::text) AND platform_seat_held())"),
+        read("marketplaces"),
+        read("memberships"),
+        read("seats"),
+        read("tenants"),
+      ]);
+    });
+  });
+
+  /**
    * SPEC-0005 W2 — THE AUDITOR'S TWO TABLES (migration 0059): decoy (a).
    *
    * Asked of the catalogue, never attempted (rule 3): the app holds SELECT and
@@ -1070,6 +1215,17 @@ describe("security substrate", () => {
         checkExpr: "",
       },
       {
+        // SPEC-0005 R1a (0065) — the console's read: a live platform seat, asked of the one predicate,
+        // `platform_seat_held()`. SELECT alone, to the app alone; it names no `app.tenant_id`.
+        tbl: "assets",
+        polname: "assets_platform_seat_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "platform_seat_held()",
+        checkExpr: "",
+      },
+      {
         tbl: "assets",
         polname: "assets_tenant_isolation",
         cmd: "*",
@@ -1117,6 +1273,17 @@ describe("security substrate", () => {
         roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // SPEC-0005 R1a (0065) — the console's read: a live platform seat, asked of the one predicate,
+        // `platform_seat_held()`. SELECT alone, to the app alone; it names no `app.tenant_id`.
+        tbl: "chain_assets",
+        polname: "chain_assets_platform_seat_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "platform_seat_held()",
+        checkExpr: "",
       },
       {
         // RULING 24, TIER 2. `max_asset_id` bounds the trial decryption and is
@@ -1215,6 +1382,17 @@ describe("security substrate", () => {
         roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // SPEC-0005 R1a (0065) — the console's read: a live platform seat, asked of the one predicate,
+        // `platform_seat_held()`. SELECT alone, to the app alone; it names no `app.tenant_id`.
+        tbl: "chain_jobs",
+        polname: "chain_jobs_platform_seat_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "platform_seat_held()",
+        checkExpr: "",
       },
       {
         // A QUEUE MUST BE VISIBLE TO ITS DRAIN — issue #103, ruled 25 Aug.
@@ -1356,6 +1534,17 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // SPEC-0005 R1a (0065) — narrowed to the one event the Operators page reads: who made an
+        // operator, and when. Nothing else a tenant wrote is the console's to read.
+        tbl: "events",
+        polname: "events_platform_seat_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "((type = 'TenantCreated'::text) AND platform_seat_held())",
+        checkExpr: "",
+      },
+      {
         tbl: "events",
         polname: "events_tenant_isolation",
         cmd: "*",
@@ -1457,6 +1646,17 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // SPEC-0005 R1a (0065) — the console's read: a live platform seat, asked of the one predicate,
+        // `platform_seat_held()`. SELECT alone, to the app alone; it names no `app.tenant_id`.
+        tbl: "marketplaces",
+        polname: "marketplaces_platform_seat_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "platform_seat_held()",
+        checkExpr: "",
+      },
+      {
         tbl: "marketplaces",
         polname: "marketplaces_public_read",
         cmd: "r",
@@ -1473,6 +1673,17 @@ describe("security substrate", () => {
         roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // SPEC-0005 R1a (0065) — the console's read: a live platform seat, asked of the one predicate,
+        // `platform_seat_held()`. SELECT alone, to the app alone; it names no `app.tenant_id`.
+        tbl: "memberships",
+        polname: "memberships_platform_seat_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "platform_seat_held()",
+        checkExpr: "",
       },
       {
         tbl: "memberships",
@@ -1547,6 +1758,47 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // SPEC-0005 R1a (0065) — a seat granted only by a person who holds one (R1b's page). FOR INSERT,
+        // so it has no USING; the widening guard reads its WITH CHECK (addendum 1, B).
+        tbl: "platform_seats",
+        polname: "platform_seats_console_grant",
+        cmd: "a",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "",
+        checkExpr: "platform_seat_held()",
+      },
+      {
+        tbl: "platform_seats",
+        polname: "platform_seats_console_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "platform_seat_held()",
+        checkExpr: "",
+      },
+      {
+        // …and revoked only by one (R1b). FOR UPDATE; never FOR ALL, which would bring DELETE.
+        tbl: "platform_seats",
+        polname: "platform_seats_console_revoke",
+        cmd: "w",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "platform_seat_held()",
+        checkExpr: "platform_seat_held()",
+      },
+      {
+        // A person's own seats, live or revoked, under `app.user_id` alone — sign-in, the shell and the
+        // chooser ask it before any tenant is bound (0056's seats_self_read).
+        tbl: "platform_seats",
+        polname: "platform_seats_self_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(user_id = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid)",
+        checkExpr: "",
+      },
+      {
         // SPEC-0005 W1 (0058) — the house's tenant policy, as 0031 writes it.
         tbl: "referrals",
         polname: "referrals_tenant_isolation",
@@ -1589,6 +1841,17 @@ describe("security substrate", () => {
         checkExpr: "",
       },
       {
+        // SPEC-0005 R1a (0065) — the console's read: a live platform seat, asked of the one predicate,
+        // `platform_seat_held()`. SELECT alone, to the app alone; it names no `app.tenant_id`.
+        tbl: "seats",
+        polname: "seats_platform_seat_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "platform_seat_held()",
+        checkExpr: "",
+      },
+      {
         // SPEC-0005 C1a — the desk's seats, in 0006's shape. A person finds
         // their OWN seats across tenants under `app.user_id`, before any tenant
         // is bound; that read is its own FOR SELECT policy, so the GUC that
@@ -1609,6 +1872,17 @@ describe("security substrate", () => {
         roles: "fiamora_app",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // SPEC-0005 R1a (0065) — the console's read of every operator: the predicate alone, keyed on
+        // nothing; the tenant's own policy stays on its id.
+        tbl: "tenants",
+        polname: "tenants_platform_seat_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "platform_seat_held()",
+        checkExpr: "",
       },
       {
         tbl: "tenants",
@@ -1651,6 +1925,12 @@ describe("security substrate", () => {
      */
     const DELIBERATE_WIDENINGS = [
       "assets_participant_read",
+      // SPEC-0005 R1a (0065). The console's reads: one SELECT policy per table
+      // its pages read, admitted by a live platform seat through the one
+      // predicate, `platform_seat_held()`, and naming no tenant — the console
+      // reads every operator under `withUser` alone. SELECT-only, re-derived
+      // below; `tenants`' and `events`' among them.
+      "assets_platform_seat_read",
       // SPEC-0004 #103. The queue's drain must see the queue: discovery is
       // cross-tenant, action is tenant-scoped. SELECT-only, which is what keeps
       // it inside this list's own second assertion.
@@ -1663,10 +1943,12 @@ describe("security substrate", () => {
       // `chain_jobs_service_drain` below: FOR SELECT, TO fiamora_chain, and
       // every mutation afterwards re-enters `with_tenant`.
       "chain_asset_seats_service_discovery",
+      "chain_assets_platform_seat_read",
       "chain_assets_service_discovery",
       "chain_events_app_read",
       "chain_events_service_write",
       "chain_evidence_service_discovery",
+      "chain_jobs_platform_seat_read",
       "chain_jobs_service_drain",
       // #108's service self-report. Both of its policies widen, because the
       // table has no tenant column to narrow on — see the census entry above.
@@ -1678,22 +1960,39 @@ describe("security substrate", () => {
       // narrow on; `id = 'interpreter'` is its narrowing, SELECT-only.
       "chain_watcher_cursor_app_read_interpreter",
       "chain_watcher_cursor_service_write",
+      "events_platform_seat_read",
       "invitations_token_read",
       "kyc_cases_provider_ref_read",
       "kyc_cases_self_read",
+      "marketplaces_platform_seat_read",
       "marketplaces_public_read",
+      "memberships_platform_seat_read",
       "memberships_self_read",
       "offerings_participant_read",
       "orders_participant_read",
       "participations_self_read",
+      // SPEC-0005 R1a (0065). The platform seat's own four: a person's own
+      // seats under `app.user_id`; and the console's read, grant and revoke,
+      // each asking `platform_seat_held()`. The grant is FOR INSERT, so it has
+      // no USING at all — the guard reads its WITH CHECK (addendum 1, B). The
+      // two writes are lawful under the rule below for the reason
+      // `chain_service_status`'s are: the table has no tenant to escape.
+      "platform_seats_console_grant",
+      "platform_seats_console_read",
+      "platform_seats_console_revoke",
+      "platform_seats_self_read",
       // SPEC-0005 W3 (0060). A seat invitation, found by its token's hash
       // before a tenant is bound — the redeem's one read, as
       // `invitations_token_read` is the marketplace's. SELECT-only.
       "seat_invitations_token_read",
+      "seats_platform_seat_read",
       // SPEC-0005 C1a. A person's seats, found under `app.user_id` before a
       // tenant is bound — the read `resolveDesk` stands on. SELECT-only, which
       // the second assertion below re-derives from the catalogue.
       "seats_self_read",
+      // SPEC-0005 R1a (0065). The first widening on `tenants` — which the guard
+      // once skipped by name (addendum 1, B).
+      "tenants_platform_seat_read",
     ] as const;
 
     it("permits exactly the widenings on the allowlist, and keeps them SELECT-only", async () => {

@@ -55,6 +55,8 @@ describe("W3 (i) — the words: one home, read from it, typed nowhere else", () 
       operator: "Operator",
       signOut: "Sign out",
       profile: "Profile",
+      // R1a (stop 5): the profile block's row to the console, for a session holding a live platform seat.
+      console: "Console",
     });
     expect(DESK_WORDS).toEqual({
       awaiting: "Awaiting you",

@@ -408,6 +408,33 @@ describe("W3 (a), desk chores 3 and 4 — the shell: a side menu and the page be
     expect(words(profile(await shell("lee", HALFORD.slug))).slice(2, 5)).toEqual(["Lee L.", W.people.lee.email, "member"]);
   });
 
+  it("R1a — the profile block draws a Console row above Sign out, a plain anchor to /console, for a session holding a LIVE platform seat; none for a revoked one, none without (ruling 3.2's combined case)", async () => {
+    const without = profile(await shell("martin", HALFORD.slug));
+    expect(anchors(without).map(([href]) => href), "no platform seat, no Console row").not.toContain("/console");
+    expect(words(without)).not.toContain(SHELL_WORDS.console || "Console");
+
+    // THE COMBINED CASE: the operator's owner who is also platform staff — his desk as always, the console a click away.
+    const { rows } = await owner.query(`insert into platform_seats (user_id, note) values ($1, 'the shell test') returning id`, [W.people.martin.id]);
+    const seatId = (rows[0] as { id: string }).id;
+    try {
+      const seated = profile(await shell("martin", HALFORD.slug));
+      expect(anchors(seated)).toContainEqual(["/console", SHELL_WORDS.console]);
+      expect(SHELL_WORDS.console).toBe("Console");
+      // Above Sign out, below the operators: the block's last row before the form.
+      const order = words(seated);
+      expect(order.slice(-2)).toEqual([SHELL_WORDS.console, SHELL_WORDS.signOut]);
+
+      // REVOKED IS NOT HELD: the row goes with the seat.
+      await owner.query(
+        `update platform_seats set revoked_at = now(), revoked_by = $2, revoke_note = 'the shell test, revoked' where id = $1`,
+        [seatId, W.people.martin.id],
+      );
+      expect(anchors(profile(await shell("martin", HALFORD.slug))).map(([href]) => href)).not.toContain("/console");
+    } finally {
+      await owner.query(`delete from platform_seats where id = $1`, [seatId]);
+    }
+  });
+
   it("counts the person's own cases at the operator the slug names, and no other's — nothing on screen is another operator's", async () => {
     // At ABC Priya mediates C, whose one settlement is a stranger's: nothing waits for her there.
     const abc = await shell("priya", ABC.slug);

@@ -196,6 +196,30 @@ export async function recordEvent(request: RecordEventRequest): Promise<RecordEv
   });
 }
 
+/** The executor `withTenant` hands its callback — a caller's own transaction. */
+export type EventTx = Parameters<Parameters<typeof withTenant>[1]>[0];
+
+/** R1a, COMMIT 0: the transaction-taking writer (addendum 1, C). */
+export async function recordEventIn(tx: EventTx, request: RecordEventRequest): Promise<RecordEventResult> {
+  void tx;
+  void request;
+  throw new Error("R1a, COMMIT 0: recordEventIn");
+}
+
+/** One operator's `TenantCreated`, as the console reads it (R1a): who made it, and when. */
+export interface TenantCreation {
+  tenantId: string;
+  /** The person who made the operator — null where the event names nobody. */
+  actorUserId: string | null;
+  at: Date;
+}
+
+/** R1a, COMMIT 0: every operator's creation, for a person who holds a live platform seat. */
+export async function tenantCreations(viewerUserId: string): Promise<TenantCreation[]> {
+  void viewerUserId;
+  throw new Error("R1a, COMMIT 0: tenantCreations");
+}
+
 /* ------------------------------------------------------------------ */
 /* post — the double-entry writer                                      */
 /* ------------------------------------------------------------------ */

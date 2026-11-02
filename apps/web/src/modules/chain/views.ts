@@ -141,6 +141,30 @@ export interface ServiceHealth {
 }
 
 /**
+ * ONE GATEWAY INSTANCE, AS THE CONSOLE DRAWS IT (SPEC-0005 R1a; addendum 1,
+ * D): what one continuous worker last said of itself, with the instance's
+ * name — `gateway` today. A one-shot's row is never one of these.
+ */
+export interface GatewayInstance extends ServiceObservation {
+  readonly instance: string;
+}
+
+/**
+ * THE QUEUE ACROSS EVERY OPERATOR (SPEC-0005 R1a): the console's five
+ * numbers, counted in the request that draws them.
+ */
+export interface QueueAcross {
+  readonly queued: number;
+  readonly running: number;
+  /** Failed with a retry scheduled — failing, and the gateway will try again. */
+  readonly failedRetrying: number;
+  /** Failed with none: a job that yielded to a person's hand (chain chore 4) — ended, the desk's to finish on the case. */
+  readonly failedForHand: number;
+  /** Age of the oldest `queued` job in whole seconds, or null when nothing is queued. */
+  readonly oldestQueuedAgeSeconds: number | null;
+}
+
+/**
  * What the service knows and cannot yet write down.
  *
  * Declared now, unpopulated until #108 is ruled, so the panel's shape does not

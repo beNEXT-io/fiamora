@@ -35,6 +35,7 @@ import type {
   ChainPanelView,
   ChainPartyRef,
   EvidenceRow,
+  GatewayInstance,
   HoldingPosition,
   HoldingsView,
   IngestedSettlementView,
@@ -44,6 +45,7 @@ import type {
   LaidHand,
   MediateJobRead,
   MediationHand,
+  QueueAcross,
   RegisterPosition,
   ServiceHealth,
   SettlementState,
@@ -1637,6 +1639,29 @@ export class ChainSeam {
       oldestQueuedAgeSeconds,
       observed: await this.observation(),
     };
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════
+   * THE CONSOLE'S FOUR READS (SPEC-0005 R1a) — R1a, COMMIT 0: stubs.
+   * ══════════════════════════════════════════════════════════════════════ */
+
+  async serviceObservations(): Promise<GatewayInstance[]> {
+    throw new Error("R1a, COMMIT 0: serviceObservations");
+  }
+
+  async queueAcrossOperators(viewerUserId: string): Promise<QueueAcross> {
+    void viewerUserId;
+    throw new Error("R1a, COMMIT 0: queueAcrossOperators");
+  }
+
+  async queueByTenant(viewerUserId: string): Promise<Map<string, number>> {
+    void viewerUserId;
+    throw new Error("R1a, COMMIT 0: queueByTenant");
+  }
+
+  async onChainByTenant(viewerUserId: string): Promise<Map<string, number>> {
+    void viewerUserId;
+    throw new Error("R1a, COMMIT 0: onChainByTenant");
   }
 
   /**

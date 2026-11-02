@@ -456,6 +456,13 @@
       "when": 1793570954890,
       "tag": "0064_the_assets_duties_policy",
       "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1793657362589,
+      "tag": "0065_the_platform_seat",
+      "breakpoints": true
     }
   ]
 }

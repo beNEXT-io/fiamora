@@ -8,6 +8,19 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { hashToken, judgeExpiry, mintToken } from "./one-time-token";
+import { SLUG_PATTERN, isUniqueViolation } from "./shared";
+
+export {
+  ConsoleRefusal,
+  NO_PLATFORM_SEAT,
+  OPERATOR_REFUSALS,
+  OperatorRefusal,
+  createOperator,
+  listOperators,
+  readConsoleHome,
+  resolveConsole,
+} from "./console";
+export type { ConsoleHome, ConsolePerson, ConsoleSeat, OperatorMade, OperatorRefusalCode, OperatorRow } from "./console";
 /** THE ONE EXPIRY RULE (desk chore 4): an invitation's page judges *expired* by the rule the redeem refuses by. */
 export { judgeExpiry };
 import { db, withInvitationToken, withPublicSlug, withTenant, withUser } from "@/db";
@@ -706,6 +719,8 @@ export interface Standing {
   operators: OperatorStanding[];
   /** Oldest venue first. */
   venues: VenueStanding[];
+  /** R1a, COMMIT 0: whether the person holds a live platform seat — always false until commit 2. */
+  platform: boolean;
 }
 
 /**
@@ -809,6 +824,8 @@ export async function listStanding(userId: string): Promise<Standing> {
     venues: venues
       .sort(oldestFirst((row) => row.marketplaceId))
       .map((row) => ({ marketplaceId: row.marketplaceId, name: row.name, slug: row.slug })),
+    // R1a, COMMIT 0: the platform seat is not read yet.
+    platform: false,
   };
 }
 
@@ -4218,13 +4235,6 @@ export async function readAttestationFile(
 /* ------------------------------------------------------------------ */
 
 /**
- * Subdomain-safe: lowercase alphanumerics and interior hyphens, 1–63 chars.
- * This slug is a public URL segment today (`/m/<slug>`) and a candidate
- * subdomain later, so it is validated against the stricter of the two.
- */
-const SLUG_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
-
-/**
  * Branding rules, defined once and applied on BOTH write and read.
  *
  * Re-validating on read is not belt-and-braces: `branding` is free-form jsonb,
@@ -5284,14 +5294,6 @@ export async function listOfferings(tenantId: string): Promise<OfferingSummary[]
       .from(offerings)
       .orderBy(desc(offerings.createdAt)),
   );
-}
-
-function isUniqueViolation(error: unknown, constraint: string): boolean {
-  for (let cause: unknown = error; cause instanceof Error; cause = cause.cause) {
-    const candidate = cause as { code?: unknown; constraint?: unknown };
-    if (candidate.code === "23505" && candidate.constraint === constraint) return true;
-  }
-  return false;
 }
 
 function slugify(value: string, fallback = "tenant"): string {

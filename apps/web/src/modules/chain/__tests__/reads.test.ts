@@ -6,12 +6,16 @@ import {
   ENTITY_A,
   TENANT_A,
   TENANT_B,
+  ON_CHAIN_SPANS,
   cleanup,
   deleteChain,
   ownerPool,
+  plantChainHalf,
+  plantDefaultPolicies,
   seedIssuance,
   seedTwoTenants,
 } from "@/db/__tests__/helpers";
+import { UNDER_GATE } from "@/test/gate";
 import { SUPPLY_CEILING } from "../ceiling";
 import { ChainSeam } from "../seam";
 
@@ -1516,5 +1520,149 @@ describe("SPEC-0004 C32: the panel's settlements read", () => {
         { legId: 1, amount: 3n },
       ]);
     });
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * SPEC-0005 R1a — THE CONSOLE'S FOUR READS (the order's stop 4; addendum 1,
+ * D, K): the gateway per instance, the queue across every operator, and two
+ * per-operator counts — each under `withUser` alone, through the console's
+ * policies, for a person who holds a live platform seat. The seam's first
+ * reads without a tenant: the platform's facts, admitted by the seat.
+ *
+ * THE DECOYS: a one-shot's row beside the continuous workers — inserted first
+ * and freshest, so a read that forgot the filter would return it (#116's
+ * shape) — and a person with no seat, who reads none of the queue. Two
+ * tenants of this describe's own (`c0a504e0-…`), and the halves on chain from
+ * `ON_CHAIN_SPANS.consoleReads`, under the gate alone (R-6).
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("R1a: the console's four reads — under withUser, admitted by the seat", () => {
+  const cid = (group: string, n: string) => `c0a504e0-${group}-4000-8000-0000000000${n}`;
+  const T = { a: cid("0001", "01"), b: cid("0001", "02") };
+  const VIEWER = { seated: cid("0002", "01"), unseated: cid("0002", "02") };
+  const ENTITY = { a: cid("0003", "01"), b: cid("0003", "02") };
+  const ASSET = { a1: cid("0004", "01"), a2: cid("0004", "02"), b1: cid("0004", "03") };
+  let owner: Pool;
+  let seam: ChainSeam;
+
+  async function sweepConsole(): Promise<void> {
+    const tenants = Object.values(T);
+    for (const table of ["chain_jobs", "chain_assets", "asset_policies", "assets", "legal_entities"]) {
+      await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenants]);
+    }
+    await owner.query(`delete from tenants where id = any($1::uuid[])`, [tenants]);
+    await owner.query(`delete from platform_seats where user_id = any($1::uuid[])`, [Object.values(VIEWER)]);
+    await owner.query(`delete from users where id = any($1::uuid[])`, [Object.values(VIEWER)]);
+    await owner.query(`delete from chain_service_status where instance like 'r1a-%' or instance in ('gateway', 'gateway-once')`);
+  }
+
+  beforeAll(async () => {
+    owner = ownerPool();
+    seam = new ChainSeam();
+    await sweepConsole();
+    await owner.query(`insert into tenants (id, name, slug) values ($1, 'R1a Reads A', 'r1a-reads-a'), ($2, 'R1a Reads B', 'r1a-reads-b')`, [T.a, T.b]);
+    await owner.query(`insert into users (id, email) values ($1, 'seated@r1a-reads.invalid'), ($2, 'unseated@r1a-reads.invalid')`, [
+      VIEWER.seated, VIEWER.unseated,
+    ]);
+    await owner.query(`insert into platform_seats (user_id, note) values ($1, 'the seam reads test')`, [VIEWER.seated]);
+    await owner.query(
+      `insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref)
+       values ($1, $2, 'R1a Reads A Ltd', 'company', 'GB', 'C0A504E1'), ($3, $4, 'R1a Reads B Ltd', 'company', 'GB', 'C0A504E2')`,
+      [ENTITY.a, T.a, ENTITY.b, T.b],
+    );
+    await owner.query(
+      `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply) values
+         ($1, $2, $3, 'R1a Reads A1', 'equity_share', 100), ($4, $2, $3, 'R1a Reads A2', 'equity_share', 100), ($5, $6, $7, 'R1a Reads B1', 'equity_share', 100)`,
+      [ASSET.a1, T.a, ENTITY.a, ASSET.a2, ASSET.b1, T.b, ENTITY.b],
+    );
+    await plantDefaultPolicies(owner, Object.values(T));
+    await owner.query(
+      `insert into chain_jobs (tenant_id, kind, domain_ref, state, next_attempt_at, last_error, created_at) values
+         ($1, 'tokenize', 'r1a-reads:a-queued', 'queued', null, null, now() - interval '30 minutes'),
+         ($1, 'tokenize', 'r1a-reads:a-running', 'running', null, null, now() - interval '1 minute'),
+         ($1, 'tokenize', 'r1a-reads:a-retrying', 'failed', now() + interval '1 minute', 'NodeUnreachable', now()),
+         ($1, 'mediate', 'r1a-reads:a-hand', 'failed', null, 'mediate job yields — a person''s hand', now()),
+         ($1, 'tokenize', 'r1a-reads:a-done', 'done', null, null, now()),
+         ($2, 'tokenize', 'r1a-reads:b-queued', 'queued', null, null, now() - interval '2 hours'),
+         ($2, 'tokenize', 'r1a-reads:b-retrying', 'failed', now() + interval '1 minute', 'NodeUnreachable', now())`,
+      [T.a, T.b],
+    );
+  });
+
+  afterAll(async () => {
+    await sweepConsole();
+    const { rows } = await owner.query(
+      `select (select count(*) from tenants where id::text like 'c0a504e0-%')::int as tenants,
+              (select count(*) from users where id::text like 'c0a504e0-%')::int as users,
+              (select count(*) from chain_service_status where instance like 'r1a-%')::int as instances`,
+    );
+    expect(rows, "this describe leaves nothing behind").toEqual([{ tenants: 0, users: 0, instances: 0 }]);
+    await owner.end();
+  });
+
+  it("serviceObservations: every CONTINUOUS worker's row, ordered by instance — never a one-shot's, however fresh", async () => {
+    await owner.query(`delete from chain_service_status`);
+    await owner.query(
+      `insert into chain_service_status (instance, runtime_spec_version, dart_rev, last_synced_block, root_matches, heartbeat_at) values
+         ('gateway-once', 9999999, 'ONESHOT0', 1, false, now()),
+         ('r1a-gw-2', 8001020, 'r1a00002', 300, true, now() - interval '2 seconds'),
+         ('gateway', 8001020, 'bbfb31e3', 200, true, now() - interval '3 seconds'),
+         ('r1a-gw-1', 8001020, 'r1a00001', 100, false, now() - interval '4 seconds')`,
+    );
+    const observed = await seam.serviceObservations();
+    expect(observed.map((row) => [row.instance, row.dartRev, row.lastSyncedBlock, row.rootMatches])).toEqual([
+      ["gateway", "bbfb31e3", 200n, true],
+      ["r1a-gw-1", "r1a00001", 100n, false],
+      ["r1a-gw-2", "r1a00002", 300n, true],
+    ]);
+    await owner.query(`delete from chain_service_status`);
+    expect(await seam.serviceObservations(), "no worker has reported: no card, not a zero").toEqual([]);
+  });
+
+  it("queueAcrossOperators: the five numbers for a seated person, every operator's queue — and nothing for a person with no seat", async () => {
+    const queue = await seam.queueAcrossOperators(VIEWER.seated);
+    const { rows } = await owner.query(
+      `select count(*) filter (where state = 'queued')::int as queued,
+              count(*) filter (where state = 'running')::int as running,
+              count(*) filter (where state = 'failed' and next_attempt_at is not null)::int as retrying,
+              count(*) filter (where state = 'failed' and next_attempt_at is null)::int as hand
+         from chain_jobs`,
+    );
+    expect(queue).toMatchObject({
+      queued: rows[0].queued,
+      running: rows[0].running,
+      failedRetrying: rows[0].retrying,
+      failedForHand: rows[0].hand,
+    });
+    // This describe's own rows are among them: B's queued is two hours old, the oldest.
+    expect(queue.queued).toBeGreaterThanOrEqual(2);
+    expect(queue.failedForHand).toBeGreaterThanOrEqual(1);
+    expect(queue.oldestQueuedAgeSeconds).toBeGreaterThanOrEqual(7200);
+
+    expect(await seam.queueAcrossOperators(VIEWER.unseated)).toEqual({
+      queued: 0,
+      running: 0,
+      failedRetrying: 0,
+      failedForHand: 0,
+      oldestQueuedAgeSeconds: null,
+    });
+  });
+
+  it("queueByTenant: each operator's OPEN jobs — queued, running, failed with a retry; never done, never a hand's", async () => {
+    const open = await seam.queueByTenant(VIEWER.seated);
+    expect([open.get(T.a), open.get(T.b)]).toEqual([3, 2]);
+    expect((await seam.queueByTenant(VIEWER.unseated)).size).toBe(0);
+  });
+
+  it.runIf(UNDER_GATE)("onChainByTenant: each operator's assets on chain, by the settle interlock's predicate — complete WITH an id", async () => {
+    await plantChainHalf(owner, { tenantId: T.a, assetId: ASSET.a1, onChainAssetId: ON_CHAIN_SPANS.consoleReads.from + 1 });
+    await plantChainHalf(owner, { tenantId: T.a, assetId: ASSET.a2, onChainAssetId: ON_CHAIN_SPANS.consoleReads.from + 2 });
+    await plantChainHalf(owner, { tenantId: T.b, assetId: ASSET.b1, onChainAssetId: ON_CHAIN_SPANS.consoleReads.from + 3 });
+    // A2 spoiled to complete-WITHOUT-an-id and B1 to still bursting: neither is on chain (desk chore 10's predicate).
+    await owner.query(`update chain_assets set on_chain_asset_id = null where asset_id = $1`, [ASSET.a2]);
+    await owner.query(`update chain_assets set burst_state = 'minting', completed_at = null where asset_id = $1`, [ASSET.b1]);
+    const onChain = await seam.onChainByTenant(VIEWER.seated);
+    expect([onChain.get(T.a), onChain.get(T.b) ?? 0]).toEqual([1, 0]);
+    expect((await seam.onChainByTenant(VIEWER.unseated)).size).toBe(0);
   });
 });

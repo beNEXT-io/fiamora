@@ -1,0 +1,469 @@
+/**
+ * SPEC-0005 R1a — THE CONSOLE'S MODULE: the platform seat, the reads it admits,
+ * an operator made from the console in one transaction (the order's stops 2
+ * and 4; addendum 1, B, C).
+ *
+ * THE DECOYS ARE THE OTHER OPERATOR'S ROWS AND ONE'S OWN. Under `withUser`
+ * alone an owner with no platform seat reads none of either operator's rows —
+ * not even their own, because the console does not know which is theirs; a
+ * person whose seat is revoked, the same; a seated person reads both. The
+ * events table carries a second event in the made operator's tenant, of
+ * another type: the console's read is narrowed to `TenantCreated`, so it must
+ * stay unread. Two's tenant takes the LOWER id and the earlier name while One
+ * is the older, so a list ordered by anything but age reads Two first.
+ *
+ * WRITES ARE ATTEMPTED where the refusal is the assertion — the seated
+ * person's INSERT into an operator's table under `withUser` alone — inside a
+ * transaction that always rolls back, and counted after: zero (rule 10).
+ *
+ * The one transaction's fault is `console-atomic.test.ts`'s, which stands the
+ * ledger's writer in for a failing one; nothing here is stood in for.
+ *
+ * This file's own namespace (rule 27): ids `c0a501e0-…`, slugs
+ * `r1a-console-…`, addresses `…@r1a-console.invalid`, on-chain ids from
+ * `ON_CHAIN_SPANS.console`.
+ */
+import type { Pool } from "pg";
+import { sql } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { withUser } from "@/db";
+import { ON_CHAIN_SPANS, appPool, ownerPool, plantChainHalf, plantDefaultPolicies } from "@/db/__tests__/helpers";
+import { UNDER_GATE } from "@/test/gate";
+import {
+  ConsoleRefusal,
+  NO_PLATFORM_SEAT,
+  OperatorRefusal,
+  createOperator,
+  landingFor,
+  landingOf,
+  listOperators,
+  listStanding,
+  readConsoleHome,
+  resolveConsole,
+} from "@/modules/platform";
+
+const id = (group: string, n: string) => `c0a501e0-${group}-4000-8000-0000000000${n}`;
+
+// Two takes the LOWER id and the earlier name; One is the older operator.
+const TENANT = { one: id("0001", "02"), two: id("0001", "01") };
+const SLUG = { one: "r1a-console-one", two: "r1a-console-two" };
+const NAME = { one: "R1a Console One Ltd", two: "R1a Console ABC Ltd" };
+const PERSON = {
+  /** One's owner — no platform seat. */
+  olu: id("0002", "01"),
+  /** Two's owner — no platform seat. */
+  tia: id("0002", "02"),
+  /** Platform staff: a live platform seat and nothing else. */
+  sam: id("0002", "03"),
+  /** A platform seat, revoked — and a desk seat at One, revoked. */
+  rex: id("0002", "04"),
+  /** A member at One AND a live platform seat — the combined case. */
+  kim: id("0002", "05"),
+  /** A live mediator's seat at One. */
+  may: id("0002", "06"),
+  /** Nobody: no row anywhere. */
+  nia: id("0002", "07"),
+};
+const EMAIL = Object.fromEntries(Object.keys(PERSON).map((name) => [name, `${name}@r1a-console.invalid`])) as Record<keyof typeof PERSON, string>;
+const DISPLAY = { olu: "Olu A.", tia: "Tia B.", sam: "Sam F.", kim: "Kim C." } as const;
+const ENTITY = { one: id("0003", "01"), two: id("0003", "02") };
+const ASSET = { oneA: id("0004", "01"), oneB: id("0004", "02"), twoA: id("0004", "03") };
+const MARKET = id("0005", "01");
+const TENANTS = Object.values(TENANT);
+const PEOPLE = Object.values(PERSON);
+
+const T0 = Date.parse("2026-10-01T09:00:00.000Z");
+const at = (minutes: number) => new Date(T0 + minutes * 60_000).toISOString();
+/** When Sam made Two, by its `TenantCreated`. */
+const TWO_MADE_AT = at(61);
+
+let owner: Pool;
+let started: Date;
+
+/** Every tenant this file touched: its own two, and every one `createOperator` made under its slug prefix. */
+async function tenantsOfThisFile(): Promise<string[]> {
+  const { rows } = await owner.query(`select id from tenants where slug like 'r1a-console-%' or id = any($1::uuid[])`, [TENANTS]);
+  return [...new Set([...TENANTS, ...rows.map((row: { id: string }) => row.id)])];
+}
+
+async function sweep(): Promise<void> {
+  const all = await tenantsOfThisFile();
+  for (const table of ["events", "chain_jobs", "chain_assets", "seats", "marketplaces", "asset_policies", "assets", "legal_entities", "memberships"]) {
+    await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [all]);
+  }
+  await owner.query(`delete from tenants where id = any($1::uuid[])`, [all]);
+  await owner.query(
+    `delete from platform_seats where user_id in (select id from users where email like '%@r1a-console.invalid')
+        or user_id = any($1::uuid[])`,
+    [PEOPLE],
+  );
+  await owner.query(`delete from users where email like '%@r1a-console.invalid' or id = any($1::uuid[])`, [PEOPLE]);
+}
+
+/** Rows `createOperator` would write — counted broadly, before and after a refusal. */
+async function census() {
+  const { rows } = await owner.query(
+    `select (select count(*) from tenants)::int as tenants,
+            (select count(*) from memberships)::int as memberships,
+            (select count(*) from users)::int as users,
+            (select count(*) from events where type = 'TenantCreated')::int as created`,
+  );
+  return rows[0] as { tenants: number; memberships: number; users: number; created: number };
+}
+
+/** THIS file's two tenants as an SQL list — each id its own parameter. */
+const OURS = sql.join(
+  TENANTS.map((tenantId) => sql`${tenantId}::uuid`),
+  sql`, `,
+);
+
+/** What `withUser(person)` reads of THIS file's two operators, table by table. */
+async function readAs(person: keyof typeof PERSON) {
+  return withUser(PERSON[person], async (tx) => {
+    const count = async (query: ReturnType<typeof sql>) => ((await tx.execute(query)).rows[0] as { n: number }).n;
+    return {
+      tenants: await count(sql`select count(*)::int as n from tenants where id in (${OURS})`),
+      memberships: await count(sql`select count(*)::int as n from memberships where tenant_id in (${OURS})`),
+      marketplaces: await count(sql`select count(*)::int as n from marketplaces where tenant_id in (${OURS})`),
+      assets: await count(sql`select count(*)::int as n from assets where tenant_id in (${OURS})`),
+      seats: await count(sql`select count(*)::int as n from seats where tenant_id in (${OURS})`),
+      chainJobs: await count(sql`select count(*)::int as n from chain_jobs where tenant_id in (${OURS})`),
+      created: await count(sql`select count(*)::int as n from events where tenant_id in (${OURS}) and type = 'TenantCreated'`),
+      otherEvents: await count(sql`select count(*)::int as n from events where tenant_id in (${OURS}) and type <> 'TenantCreated'`),
+    };
+  });
+}
+
+const NOTHING = { tenants: 0, memberships: 0, marketplaces: 0, assets: 0, seats: 0, chainJobs: 0, created: 0, otherEvents: 0 };
+
+beforeAll(async () => {
+  owner = ownerPool();
+  await sweep();
+  started = new Date();
+
+  await owner.query(`insert into tenants (id, name, slug, created_at) values ($1, $2, $3, $4), ($5, $6, $7, $8)`, [
+    TENANT.one, NAME.one, SLUG.one, at(0), TENANT.two, NAME.two, SLUG.two, at(60),
+  ]);
+  for (const [name, userId] of Object.entries(PERSON)) {
+    await owner.query(`insert into users (id, email, display_name) values ($1, $2, $3)`, [
+      userId, EMAIL[name as keyof typeof PERSON], (DISPLAY as Record<string, string>)[name] ?? null,
+    ]);
+  }
+  await owner.query(
+    `insert into memberships (tenant_id, user_id, role, created_at) values ($1, $2, 'owner', $3), ($4, $5, 'owner', $6), ($1, $7, 'member', $8)`,
+    [TENANT.one, PERSON.olu, at(1), TENANT.two, PERSON.tia, at(61), PERSON.kim, at(2)],
+  );
+  await owner.query(
+    `insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref)
+     values ($1, $2, 'R1a Console One Issuer Ltd', 'company', 'GB', 'C0A501E1'), ($3, $4, 'R1a Console ABC Fund LP', 'fund', 'GB', 'C0A501E2')`,
+    [ENTITY.one, TENANT.one, ENTITY.two, TENANT.two],
+  );
+  await owner.query(
+    `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply) values
+       ($1, $2, $3, 'R1a Console Ordinaries A', 'equity_share', 1000),
+       ($4, $2, $3, 'R1a Console Ordinaries B', 'equity_share', 1000),
+       ($5, $6, $7, 'R1a Console Fund units', 'fund_unit', 5000)`,
+    [ASSET.oneA, TENANT.one, ENTITY.one, ASSET.oneB, ASSET.twoA, TENANT.two, ENTITY.two],
+  );
+  await plantDefaultPolicies(owner, TENANTS);
+  await owner.query(`insert into marketplaces (id, tenant_id, name, slug) values ($1, $2, 'R1a Console One Market', 'r1a-console-one-market')`, [MARKET, TENANT.one]);
+  // Desk seats at One: May's live mediator seat, Rex's revoked auditor seat — the revoked one is nobody's standing.
+  await owner.query(
+    `insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'mediator', $4)`,
+    [TENANT.one, ASSET.oneA, PERSON.may, PERSON.olu],
+  );
+  await owner.query(
+    `insert into seats (tenant_id, asset_id, user_id, role, granted_by, revoked_at, revoked_by, note)
+     values ($1, $2, $3, 'auditor', $4, now(), $4, 'engagement ended')`,
+    [TENANT.one, ASSET.oneA, PERSON.rex, PERSON.olu],
+  );
+  // The platform seats: Sam's and Kim's live, Rex's revoked by Sam.
+  await owner.query(
+    `insert into platform_seats (user_id, granted_by, granted_at, note) values ($1, null, $2, 'the console test'), ($3, $1, $4, 'the console test')`,
+    [PERSON.sam, at(-10), PERSON.kim, at(-9)],
+  );
+  await owner.query(
+    `insert into platform_seats (user_id, granted_by, granted_at, note, revoked_at, revoked_by, revoke_note)
+     values ($1, $2, $3, 'the console test', $4, $2, 'left the platform team')`,
+    [PERSON.rex, PERSON.sam, at(-8), at(-7)],
+  );
+  // The queue: One holds one of every state; Two one queued — the OLDEST queued — and one done.
+  await owner.query(
+    `insert into chain_jobs (tenant_id, kind, domain_ref, state, next_attempt_at, last_error, created_at) values
+       ($1, 'tokenize', 'r1a-console:queued', 'queued', null, null, now() - interval '10 minutes'),
+       ($1, 'tokenize', 'r1a-console:running', 'running', null, null, now() - interval '5 minutes'),
+       ($1, 'tokenize', 'r1a-console:retrying', 'failed', now() + interval '5 minutes', 'NodeUnreachable', now() - interval '20 minutes'),
+       ($1, 'mediate', 'r1a-console:hand', 'failed', null, 'YieldedToHand', now() - interval '30 minutes'),
+       ($1, 'tokenize', 'r1a-console:done', 'done', null, null, now() - interval '40 minutes'),
+       ($2, 'tokenize', 'r1a-console:two-queued', 'queued', null, null, now() - interval '1 hour'),
+       ($2, 'tokenize', 'r1a-console:two-done', 'done', null, null, now() - interval '2 hours')`,
+    [TENANT.one, TENANT.two],
+  );
+  // Two was made from the console by Sam: its TenantCreated. And a second event in Two's tenant, of another type —
+  // the decoy the console's narrowed read must never return.
+  await owner.query(
+    `insert into events (tenant_id, stream, type, payload, actor_user_id, reference, created_at) values
+       ($1, $2, 'TenantCreated', $3, $4, $5, $6),
+       ($1, $2, 'MarketplaceCreated', '{"name":"not the console''s"}', $7, null, $6)`,
+    [TENANT.two, `tenant:${TENANT.two}`, JSON.stringify({ name: NAME.two, slug: SLUG.two, ownerEmail: EMAIL.tia, note: null }), PERSON.sam, `tenant.created:${TENANT.two}`, TWO_MADE_AT, PERSON.tia],
+  );
+  // One asset on chain, under the gate only (R-6): One's A. One's B and Two's A stay off chain.
+  if (UNDER_GATE) await plantChainHalf(owner, { tenantId: TENANT.one, assetId: ASSET.oneA, onChainAssetId: ON_CHAIN_SPANS.console.from + 1 });
+});
+
+afterAll(async () => {
+  try {
+    await sweep();
+    const { rows } = await owner.query(
+      `select (select count(*) from tenants where slug like 'r1a-console-%' or id::text like 'c0a501e0-%')::int as tenants,
+              (select count(*) from users where email like '%@r1a-console.invalid' or id::text like 'c0a501e0-%')::int as users,
+              (select count(*) from platform_seats p join users u on u.id = p.user_id where u.email like '%@r1a-console.invalid')::int as seats,
+              (select count(*) from tenants t where t.created_at >= $1
+                  and not exists (select 1 from memberships m where m.tenant_id = t.id))::int as orphans`,
+      [started],
+    );
+    expect(rows, "this file leaves nothing behind").toEqual([{ tenants: 0, users: 0, seats: 0, orphans: 0 }]);
+  } finally {
+    await owner.end();
+  }
+});
+
+describe("R1a, stop 2 — the console's reads, admitted by a live platform seat and nothing else", () => {
+  it("an owner with no platform seat reads none of either operator's rows under withUser alone — not even their own; their own membership row is the self-read's (0006), not the console's", async () => {
+    // THE SELF-READS ARE NOT THE CONSOLE (C1b): a person reads their OWN membership under `app.user_id` — the row
+    // `listStanding` stands on — and nothing more of the operator it names: not its tenant, its assets or its queue.
+    expect(await readAs("olu")).toEqual({ ...NOTHING, memberships: 1 });
+    expect(await readAs("tia")).toEqual({ ...NOTHING, memberships: 1 });
+  });
+
+  it("a person whose platform seat is revoked reads the same nothing — their own revoked desk seat the self-read's (0056) — and nobody at all, nothing", async () => {
+    expect(await readAs("rex")).toEqual({ ...NOTHING, seats: 1 });
+    expect(await readAs("nia")).toEqual(NOTHING);
+  });
+
+  it("a seated person reads BOTH operators' rows in every table the console reads — and of the events, TenantCreated alone", async () => {
+    expect(await readAs("sam")).toEqual({
+      tenants: 2,
+      memberships: 3,
+      marketplaces: 1,
+      assets: 3,
+      // Both of One's desk seats, the revoked one among them: the console reads the table, its pages judge the rows.
+      seats: 2,
+      chainJobs: 7,
+      created: 1,
+      // THE NARROWING: Two's MarketplaceCreated stays unread.
+      otherEvents: 0,
+    });
+    // The combined case reads exactly as Sam does: the seat admits, the membership adds nothing to the console.
+    expect(await readAs("kim")).toEqual(await readAs("sam"));
+  });
+
+  it.runIf(UNDER_GATE)("a seated person reads the chain halves too — One's, on chain", async () => {
+    const halves = await withUser(PERSON.sam, (tx) => tx.execute(sql`select tenant_id from chain_assets where tenant_id in (${OURS})`));
+    expect(halves.rows).toEqual([{ tenant_id: TENANT.one }]);
+    const none = await withUser(PERSON.olu, (tx) => tx.execute(sql`select tenant_id from chain_assets where tenant_id in (${OURS})`));
+    expect(none.rows).toEqual([]);
+  });
+
+  it("a seated person's INSERT into an operator's table under withUser alone is REFUSED — the console's policies are SELECT; the tenant's WITH CHECK governs every write (rule 10: always rolled back, nothing left)", async () => {
+    const app = appPool();
+    try {
+      const attempt = async () => {
+        const client = await app.connect();
+        try {
+          await client.query("begin");
+          await client.query(`select set_config('app.user_id', $1, true)`, [PERSON.sam]);
+          await client.query(`insert into marketplaces (tenant_id, name, slug) values ($1, 'Smuggled', 'r1a-console-smuggled')`, [TENANT.two]);
+          return "written";
+        } catch (cause) {
+          return cause instanceof Error ? cause.message : String(cause);
+        } finally {
+          await client.query("rollback");
+          client.release();
+        }
+      };
+      expect(await attempt()).toMatch(/row-level security/);
+      // Re-run: still refused, and still nothing left behind.
+      expect(await attempt()).toMatch(/row-level security/);
+      const { rows } = await owner.query(`select count(*)::int as n from marketplaces where slug = 'r1a-console-smuggled'`);
+      expect(rows).toEqual([{ n: 0 }]);
+    } finally {
+      await app.end();
+    }
+  });
+});
+
+describe("R1a, stop 4 — the seat, the standing and the landing", () => {
+  it("resolveConsole answers Sam's live seat — and refuses everyone else in the one sentence, whatever they hold", async () => {
+    expect(await resolveConsole(PERSON.sam)).toMatchObject({ userId: PERSON.sam });
+    for (const person of ["olu", "rex", "nia", "may"] as const) {
+      await expect(resolveConsole(PERSON[person]), person).rejects.toBeInstanceOf(ConsoleRefusal);
+      await expect(resolveConsole(PERSON[person]), person).rejects.toThrow(NO_PLATFORM_SEAT);
+    }
+    expect(NO_PLATFORM_SEAT).toBe("You hold no platform seat.");
+  });
+
+  it("listStanding says the platform: Sam's alone, Kim's beside her membership, never a revoked seat's", async () => {
+    expect(await listStanding(PERSON.sam)).toEqual({ operators: [], venues: [], platform: true });
+    expect((await listStanding(PERSON.kim)).platform).toBe(true);
+    expect((await listStanding(PERSON.kim)).operators.map((operator) => operator.slug)).toEqual([SLUG.one]);
+    expect((await listStanding(PERSON.rex)).platform).toBe(false);
+    expect((await listStanding(PERSON.olu)).platform).toBe(false);
+  });
+
+  it("landingOf's one line: a platform seat and no operator and no venue → /console; anything more lands where the standing says", async () => {
+    expect(landingOf({ operators: [], venues: [], platform: true })).toBe("/console");
+    expect(landingOf({ operators: [], venues: [], platform: false })).toBeNull();
+    expect(await landingFor(PERSON.sam)).toBe("/console");
+    // THE COMBINED CASE: her desk, as always — the console a row of her profile menu.
+    expect(await landingFor(PERSON.kim)).toBe(`/o/${SLUG.one}/desk`);
+    expect(await landingFor(PERSON.rex)).toBe("/o");
+  });
+});
+
+describe("R1a, stop 4 — the console's reads: the operators and the home", () => {
+  it("lists every operator, oldest first — owners, made by and when (or before the console), assets and how many on chain, marketplaces, people, open jobs", async () => {
+    const rows = (await listOperators(PERSON.sam)).filter((row) => TENANTS.includes(row.tenantId));
+    expect(rows.map((row) => row.slug)).toEqual([SLUG.one, SLUG.two]);
+    const [one, two] = rows;
+    expect(one).toMatchObject({
+      tenantId: TENANT.one,
+      name: NAME.one,
+      owners: [{ name: DISPLAY.olu, email: EMAIL.olu }],
+      madeBy: null,
+      madeAt: null,
+      assets: 2,
+      marketplaces: 1,
+      // Olu (owner), Kim (member), May (a live seat) — never Rex, whose seat is revoked.
+      people: 3,
+      // Queued, running, and failed with a retry scheduled; the hand's failure has ended, and done is done.
+      openJobs: 3,
+    });
+    expect(one?.onChain).toBe(UNDER_GATE ? 1 : 0);
+    expect(two).toMatchObject({
+      tenantId: TENANT.two,
+      owners: [{ name: DISPLAY.tia, email: EMAIL.tia }],
+      madeBy: { name: DISPLAY.sam, email: EMAIL.sam },
+      madeAt: new Date(TWO_MADE_AT),
+      assets: 1,
+      onChain: 0,
+      marketplaces: 0,
+      people: 1,
+      openJobs: 1,
+    });
+  });
+
+  it("the home counts the operators and the live platform seats — Rex's revoked seat not among them", async () => {
+    const home = await readConsoleHome(PERSON.sam);
+    const { rows } = await owner.query(
+      `select (select count(*) from tenants)::int as operators, (select count(*) from platform_seats where revoked_at is null)::int as seats`,
+    );
+    expect(home).toEqual({ operators: rows[0].operators, platformSeats: rows[0].seats });
+  });
+
+  it("refuses both reads to a person with no live seat, in the one sentence", async () => {
+    for (const person of ["olu", "rex"] as const) {
+      await expect(listOperators(PERSON[person]), person).rejects.toBeInstanceOf(ConsoleRefusal);
+      await expect(readConsoleHome(PERSON[person]), person).rejects.toBeInstanceOf(ConsoleRefusal);
+    }
+  });
+});
+
+describe("R1a, stop 4 — createOperator: one transaction, its TenantCreated inside it (R-1), refusals by name", () => {
+  const made = (over: Partial<{ name: string; slug: string; ownerEmail: string; note: string | null }> = {}) => ({
+    name: "R1a Console Three Ltd",
+    slug: "r1a-console-three",
+    ownerEmail: "owner-three@r1a-console.invalid",
+    note: null,
+    ...over,
+  });
+
+  it("refuses by name and writes NOTHING — a blank or long name, a bad slug, a taken slug, a bad address, a long note", async () => {
+    const before = await census();
+    const cases: [Parameters<typeof made>[0], string][] = [
+      [{ name: "   " }, "name_required"],
+      [{ name: "x".repeat(121) }, "name_required"],
+      [{ slug: "Bad Slug" }, "slug_invalid"],
+      [{ slug: "-r1a-console-x" }, "slug_invalid"],
+      [{ slug: SLUG.one }, "slug_taken"],
+      [{ ownerEmail: "not-an-address" }, "email_invalid"],
+      [{ note: "y".repeat(201) }, "note_too_long"],
+    ];
+    for (const [over, code] of cases) {
+      const refused = await createOperator(made(over), PERSON.sam).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      expect(refused, code).toBeInstanceOf(OperatorRefusal);
+      expect((refused as OperatorRefusal).code, JSON.stringify(over)).toBe(code);
+    }
+    expect(await census()).toEqual(before);
+  });
+
+  it("refuses a person with no live platform seat — an owner, a revoked seat — in the one sentence, writing nothing", async () => {
+    const before = await census();
+    for (const person of ["olu", "rex", "nia"] as const) {
+      await expect(createOperator(made({ slug: `r1a-console-by-${person}` }), PERSON[person]), person).rejects.toBeInstanceOf(ConsoleRefusal);
+    }
+    expect(await census()).toEqual(before);
+  });
+
+  it("makes the operator, its owner membership, the owner's user row by address, and its TenantCreated — actor the platform person, in one go", async () => {
+    const before = await census();
+    const result = await createOperator(
+      made({ name: "  R1a Console Three Ltd  ", ownerEmail: "Owner-Three@R1a-Console.invalid", note: "  a firm signed this morning  " }),
+      PERSON.sam,
+    );
+    expect(result).toMatchObject({ name: "R1a Console Three Ltd", slug: "r1a-console-three", ownerEmail: "owner-three@r1a-console.invalid", ownerCreated: true });
+    expect(await census()).toEqual({
+      tenants: before.tenants + 1,
+      memberships: before.memberships + 1,
+      users: before.users + 1,
+      created: before.created + 1,
+    });
+    const { rows } = await owner.query(
+      `select t.name, t.slug, m.role, u.email, u.oidc_subject,
+              e.stream, e.type, e.actor_user_id, e.reference, e.payload
+         from tenants t
+         join memberships m on m.tenant_id = t.id
+         join users u on u.id = m.user_id
+         join events e on e.tenant_id = t.id and e.type = 'TenantCreated'
+        where t.id = $1`,
+      [result.tenantId],
+    );
+    expect(rows).toEqual([
+      {
+        name: "R1a Console Three Ltd",
+        slug: "r1a-console-three",
+        role: "owner",
+        email: "owner-three@r1a-console.invalid",
+        // No identity: sign-in matches the row by address and records no subject on it (addendum 1, J).
+        oidc_subject: null,
+        stream: `tenant:${result.tenantId}`,
+        type: "TenantCreated",
+        actor_user_id: PERSON.sam,
+        reference: `tenant.created:${result.tenantId}`,
+        payload: { name: "R1a Console Three Ltd", slug: "r1a-console-three", ownerEmail: "owner-three@r1a-console.invalid", note: "a firm signed this morning" },
+      },
+    ]);
+    // The owner signs in with this address and lands on its desk.
+    expect(await landingFor(result.ownerUserId)).toBe("/o/r1a-console-three/desk");
+    // And the console reads who made it, and when.
+    const listed = (await listOperators(PERSON.sam)).find((row) => row.tenantId === result.tenantId);
+    expect(listed?.madeBy).toEqual({ name: DISPLAY.sam, email: EMAIL.sam });
+  });
+
+  it("finds an owner who already has a user row by address — the row is theirs, nothing duplicated — and a person may own two operators", async () => {
+    const before = await census();
+    const result = await createOperator(made({ name: "R1a Console Four Ltd", slug: "r1a-console-four", ownerEmail: EMAIL.tia.toUpperCase() }), PERSON.kim);
+    expect(result).toMatchObject({ ownerUserId: PERSON.tia, ownerCreated: false });
+    expect(await census()).toEqual({ ...before, tenants: before.tenants + 1, memberships: before.memberships + 1, created: before.created + 1 });
+    expect((await listStanding(PERSON.tia)).operators.map((operator) => operator.slug).sort()).toEqual(["r1a-console-four", SLUG.two].sort());
+  });
+
+  it("slug_taken is the database's answer, caught by name — a second make of the same slug writes nothing", async () => {
+    const before = await census();
+    await expect(createOperator(made({ name: "R1a Console Four Again", slug: "r1a-console-four" }), PERSON.sam)).rejects.toMatchObject({ code: "slug_taken" });
+    expect(await census()).toEqual(before);
+  });
+});

@@ -125,6 +125,8 @@ export interface Profile {
   role: string;
   /** Every operator they stand in, oldest first (`listStanding`). */
   operators: readonly ProfileOperator[];
+  /** R1a, COMMIT 0: whether the session holds a live platform seat — the *Console* row is not drawn yet. */
+  console: boolean;
 }
 
 /**

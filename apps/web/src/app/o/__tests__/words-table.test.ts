@@ -43,6 +43,9 @@ import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVe
 // DESK CHORE 8b: the audit's facts, as the tree's read carries them.
 import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, AuditHolderParty, AuditRefusalRow, AuditView, ExceptionRow, ExceptionStatus } from "@/modules/platform";
 import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, tabsFor } from "@/modules/platform";
+// R1a: the console's one refusal and its form's refusals, by name.
+import { NO_PLATFORM_SEAT, OPERATOR_REFUSALS } from "@/modules/platform";
+import { CONSOLE_MESSAGES, CONSOLE_WORDS, OPERATOR_COLUMNS, QUEUE_WORDS, assetsCell, madeCell, operatorMadeBanner } from "@/app/console/_components/words";
 import { BANNERS, truncate } from "../_components/shared";
 import {
   DUTIES_WORDS,
@@ -72,6 +75,8 @@ import {
   ISSUER_WORDS,
   NOTHING_OF_OURS,
   ON_CHAIN_WORDS,
+  CHOOSER_WORDS,
+  SHELL_WORDS,
   REFUSE_WORDS,
   SEAT_COLUMNS,
   SEAT_WORDS,
@@ -2996,5 +3001,81 @@ describe("desk chore 10 — the four sentences, by name", () => {
   it("the seats' failure sentence made true (R-54, ruling 3.3) — the act may have committed before its event failed, so it never says nothing was", () => {
     expect(SEAT_WORDS.seat_failed).toBe("the act did not finish — the seats above are as they stand; if yours is not there, try again");
     expect(SEAT_WORDS.seat_failed, "a fault after the commit leaves the act done: the sentence must not deny it").not.toMatch(/nothing was/);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * R1a — THE CONSOLE'S SENTENCES, BY NAME (the order's stop 5; addendum 1, G):
+ * its one refusal, the operator made, the form's refusals, the Operators
+ * page's cells, the home's words, and the desk's two ways in — the profile
+ * block's row and the chooser's third list. Spelled here, the contract.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("R1a — the console's sentences, by name", () => {
+  it("its one refusal, the same sentence whoever asks", () => {
+    expect(NO_PLATFORM_SEAT).toBe("You hold no platform seat.");
+  });
+
+  it("the operator made — its name, and the owner's address that signs in and lands on its desk", () => {
+    expect(operatorMadeBanner("Cinecity Capital Ltd", "owner@cinecity.demo")).toBe(
+      "Operator made — Cinecity Capital Ltd; owner@cinecity.demo signs in with this address and lands on its desk.",
+    );
+  });
+
+  it("the form's refusals, one sentence a code, each saying nothing was made — and the fault's, that nothing was written", () => {
+    expect(CONSOLE_MESSAGES).toEqual({
+      operator_name_required: "A name is required — at most 120 characters; nothing was made.",
+      operator_slug_invalid: "The slug is lower-case letters, digits and hyphens, beginning and ending with a letter or a digit; nothing was made.",
+      operator_slug_taken: "That slug is taken; nothing was made.",
+      operator_email_invalid: "The owner's address is not an e-mail address; nothing was made.",
+      operator_note_too_long: "The note is at most 200 characters; nothing was made.",
+      // One transaction (R-1): a failure wrote nothing, so the sentence may say so.
+      operator_failed: "The operator was not made — nothing was written; try again.",
+    });
+    // Every code createOperator refuses by has its sentence, and no sentence names a code nothing refuses by.
+    expect(Object.keys(CONSOLE_MESSAGES).sort()).toEqual([...OPERATOR_REFUSALS.map((code) => `operator_${code}`), "operator_failed"].sort());
+  });
+
+  it("the Operators page: its columns, who made it and when — or before the console — and its assets with those on chain", () => {
+    expect(OPERATOR_COLUMNS).toEqual(["Operator", "Owner", "Made", "Assets", "Marketplaces", "People", "Open jobs"]);
+    const at = new Date("2026-11-03T09:15:00.000Z");
+    expect(madeCell({ madeBy: null, madeAt: null })).toBe("before the console");
+    expect(madeCell({ madeBy: { name: "Sam F.", email: "sam@fiamora.demo" }, madeAt: at })).toBe("made by Sam F. · 3 Nov 2026, 09:15 UTC");
+    // No display name: the address.
+    expect(madeCell({ madeBy: { name: null, email: "ops@fiamora.demo" }, madeAt: at })).toBe("made by ops@fiamora.demo · 3 Nov 2026, 09:15 UTC");
+    expect(assetsCell({ assets: 2, onChain: 1 })).toBe("2 · 1 on chain");
+    expect(assetsCell({ assets: 3, onChain: 0 })).toBe("3");
+    expect(assetsCell({ assets: 0, onChain: 0 })).toBe("0");
+  });
+
+  it("the console's words, and the profile block's two lines above the name — The platform, platform seat (addendum 1, G)", () => {
+    expect(CONSOLE_WORDS).toEqual({
+      section: "Console",
+      home: "Home",
+      operators: "Operators",
+      newOperator: "New operator",
+      platform: "The platform",
+      role: "platform seat",
+      gateway: "The gateway",
+      queue: "The queue",
+      operatorsCard: "Operators",
+      platformSeats: "Platform seats",
+      beforeConsole: "before the console",
+      // The card's own head where no worker ever reported — the Desk's words, read, never retyped (rule 9).
+      noInstance: ON_CHAIN_WORDS.noWorker,
+    });
+    expect(QUEUE_WORDS).toEqual({
+      queued: "queued",
+      running: "running",
+      failedRetrying: "failed, a retry scheduled",
+      failedForHand: "failed, for a person's hand",
+      oldest: "the oldest queued",
+      none: "nothing queued",
+    });
+  });
+
+  it("the desk's two ways in: the profile block's Console row, and the chooser's third list with its one row", () => {
+    expect(SHELL_WORDS.console).toBe("Console");
+    expect(CHOOSER_WORDS.console).toBe("The console");
+    expect(CHOOSER_WORDS.consoleRow).toBe("Console");
   });
 });
