@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { Pool } from "pg";
 import {
   InvalidRequestError,
+  OfferingAssetNotOnChainError,
   OfferingCurrencyMismatchError,
   OfferingNameTakenError,
   SupplyExceededError,
@@ -19,7 +20,14 @@ import {
   archiveRuleset,
   compileRuleset,
 } from "@/modules/compliance";
-import { appPool, ownerPool } from "@/db/__tests__/helpers";
+import { ON_CHAIN_SPANS, appPool, ownerPool, plantChainHalf } from "@/db/__tests__/helpers";
+import { UNDER_GATE } from "@/test/gate";
+
+/**
+ * PUBLISHING STANDS ON AN ASSET THAT IS ON CHAIN (desk chore 10): every describe below that publishes runs under the
+ * gate only, because the asset's on-chain id is planted under the gate only (R-6), and says so in its title.
+ */
+const GATE_ONLY = " — under the gate only: a publish stands on an asset on chain, whose id is planted under the gate (R-6)";
 
 /**
  * SPEC-0002 step 5 — offerings: B4, B7, B8, B13 and the last two events of B9.
@@ -58,6 +66,7 @@ describe("offerings", () => {
     const tenants = [[TENANT_ONE, TENANT_TWO]];
     await owner.query(`delete from events where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from offerings where tenant_id = any($1::uuid[])`, tenants);
+    await owner.query(`delete from chain_assets where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from asset_policies where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from assets where tenant_id = any($1::uuid[])`, tenants);
     await owner.query(`delete from legal_entities where tenant_id = any($1::uuid[])`, tenants);
@@ -101,7 +110,22 @@ describe("offerings", () => {
     await owner.end();
   });
 
-  /** An asset of `supply` tokens, for the given tenant. */
+  /**
+   * THIS FILE'S ON-CHAIN IDS (desk chore 10): the next of `ON_CHAIN_SPANS.offerings`, one per asset given a half, never
+   * reused in a run — the span asserted, so a run long enough to leave it fails here rather than on another's id.
+   */
+  let nextOnChainId: number = ON_CHAIN_SPANS.offerings.from;
+  async function onChain(tenantId: string, assetId: string): Promise<number> {
+    const onChainAssetId = nextOnChainId++;
+    if (onChainAssetId > ON_CHAIN_SPANS.offerings.to) throw new Error(`offerings.test has used its on-chain span (ON_CHAIN_SPANS.offerings)`);
+    await plantChainHalf(owner, { tenantId, assetId, onChainAssetId });
+    return onChainAssetId;
+  }
+
+  /**
+   * An asset of `supply` tokens, for the given tenant — ON CHAIN under the gate (desk chore 10: a publish stands on a
+   * complete chain half with its id), so each test below refuses or passes for its own reason and not for that one.
+   */
   async function anAsset(
     supply: bigint,
     tenantId = TENANT_ONE,
@@ -124,6 +148,7 @@ describe("offerings", () => {
       totalSupply: supply,
       denominationCurrency,
     });
+    if (UNDER_GATE) await onChain(tenantId, assetId);
     return assetId;
   }
 
@@ -279,7 +304,7 @@ describe("offerings", () => {
     });
   });
 
-  describe("B8 under ADR-0016: three refusals, not one", () => {
+  describe.runIf(UNDER_GATE)(`B8 under ADR-0016: three refusals, not one${GATE_ONLY}`, () => {
     /*
      * B8 was "publishing with no active ruleset is refused". With rulesets a
      * library and selection explicit, that one refusal becomes three, and they
@@ -367,7 +392,51 @@ describe("offerings", () => {
     });
   });
 
-  describe("ADR-0016: eligibility rides the offering, not the tenant", () => {
+  /*
+   * DESK CHORE 10 (stops 2 and 7; addendum 1, B): A DRAFT PUBLISHES ONLY ON AN ASSET THAT IS ON CHAIN — the settle
+   * interlock's own question, asked at publication. Four states refused by name, each spoiled from a complete half as
+   * `seam.test.ts` spoils settle's, so each half of the predicate is proven at this door too; one admitted. After each
+   * refusal the draft is a draft, unpinned, and no `OfferingPublished` was written.
+   */
+  describe.runIf(UNDER_GATE)(`desk chore 10: a draft publishes only on an asset that is on chain${GATE_ONLY}`, () => {
+    const states = [
+      { why: "no chain row — never tokenised", spoil: `delete from chain_assets where asset_id = $1` },
+      { why: "registering, no id — the burst in flight", spoil: `update chain_assets set burst_state = 'registering', on_chain_asset_id = null where asset_id = $1` },
+      { why: "an id, not yet minted — the #116 state", spoil: `update chain_assets set burst_state = 'minting' where asset_id = $1` },
+      { why: "complete with no id — the smoke's row before this chore", spoil: `update chain_assets set on_chain_asset_id = null where asset_id = $1` },
+    ] as const;
+    const publishedEvents = async (offeringId: string): Promise<number> =>
+      (await owner.query(`select 1 from events where stream = $1 and type = 'OfferingPublished'`, [`offering:${offeringId}`])).rows.length;
+
+    for (const state of states) {
+      it(`refuses by name on an asset whose chain half is not complete: ${state.why}`, async () => {
+        const ruleset = await aRuleset();
+        const assetId = await anAsset(1000n);
+        await owner.query(state.spoil, [assetId]);
+        const offeringId = await aDraft(assetId, 100n);
+        const refused = publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset, ...NOT_REQUIRED });
+        await expect(refused).rejects.toBeInstanceOf(OfferingAssetNotOnChainError);
+        await expect(refused).rejects.toMatchObject({ offeringId, assetId });
+        const { rows } = await owner.query(`select status, ruleset_version from offerings where id = $1`, [offeringId]);
+        expect(rows[0], "the refused draft is a draft, unpinned").toEqual({ status: "draft", ruleset_version: null });
+        expect(await publishedEvents(offeringId), "no OfferingPublished").toBe(0);
+      });
+    }
+
+    it("admits a publish on an asset whose burst completed with its on-chain id", async () => {
+      const ruleset = await aRuleset();
+      const assetId = await anAsset(1000n);
+      const offeringId = await aDraft(assetId, 100n);
+      await expect(
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset, ...NOT_REQUIRED }),
+      ).resolves.toMatchObject({ offeringId, rulesetVersion: ruleset });
+      const { rows } = await owner.query(`select status from offerings where id = $1`, [offeringId]);
+      expect(rows[0]).toEqual({ status: "live" });
+      expect(await publishedEvents(offeringId)).toBe(1);
+    });
+  });
+
+  describe.runIf(UNDER_GATE)(`ADR-0016: eligibility rides the offering, not the tenant${GATE_ONLY}`, () => {
     it("publishes two offerings of one asset under different rulesets", async () => {
       // The reason ADR-0016 exists. One instrument, two tranches, two investor
       // classes — an HNW round beside an approved-retail round. Under the old
@@ -442,7 +511,7 @@ describe("offerings", () => {
    * The rule is PUBLISHED, not live: a paused offering still holds its name,
    * and so does a COMPLETED one, whose name is on every order it produced.
    */
-  describe("P42: one published name per asset — live, paused or completed", () => {
+  describe.runIf(UNDER_GATE)(`P42: one published name per asset — live, paused or completed${GATE_ONLY}`, () => {
     const publish = (offeringId: string, rulesetVersion: string) =>
       publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion, ...NOT_REQUIRED });
 
@@ -507,6 +576,7 @@ describe("offerings", () => {
         totalSupply: 1000n,
       });
       expect(otherAsset).not.toBe(assetId);
+      await onChain(TENANT_ONE, otherAsset);
 
       await publish(await aDraft(assetId, 100n), ruleset);
       await expect(publish(await aDraft(otherAsset, 100n), ruleset)).resolves.toBeTruthy();
@@ -538,7 +608,7 @@ describe("offerings", () => {
     });
   });
 
-  describe("B13: Σ tokens_offered ≤ total_supply", () => {
+  describe.runIf(UNDER_GATE)(`B13: Σ tokens_offered ≤ total_supply${GATE_ONLY}`, () => {
     it("allows an exact fit", async () => {
       const ruleset = await aRuleset();
       const assetId = await anAsset(100n);
@@ -681,7 +751,7 @@ describe("offerings", () => {
    * above: drafts sketch, publishing enforces. Two routes reach a mismatch and
    * both are exercised, because they fail differently.
    */
-  describe("invariant 4: an offering prices in its asset's currency", () => {
+  describe.runIf(UNDER_GATE)(`invariant 4: an offering prices in its asset's currency${GATE_ONLY}`, () => {
     it("publishes when the currencies agree", async () => {
       // First, so the tests below are known to be discriminating rather than
       // merely throwing: everything here is one currency code away from this.
@@ -796,7 +866,7 @@ describe("offerings", () => {
     });
   });
 
-  describe("B9: one event each, with a deterministic reference", () => {
+  describe.runIf(UNDER_GATE)(`B9: one event each, with a deterministic reference${GATE_ONLY}`, () => {
     async function events(type: string) {
       const { rows } = await owner.query(
         `select reference, payload from events where tenant_id = $1 and type = $2`,
@@ -847,7 +917,7 @@ describe("offerings", () => {
    * COMMITTED RED (W1 commit 1): migration 0058 adds the columns and the
    * trigger (commit 2); `publishOffering` requires and pins them (commit 3).
    */
-  describe("W1: the mediator requirement — two required fields, pinned at publication with the actor, never changed once live (decoy b)", () => {
+  describe.runIf(UNDER_GATE)(`W1: the mediator requirement — two required fields, pinned at publication with the actor, never changed once live (decoy b)${GATE_ONLY}`, () => {
     const REASON = "this offering's regime requires a review of every subscription";
     const NO_REVIEW = "this offering's regime asks for no review of a subscription";
 

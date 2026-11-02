@@ -808,6 +808,12 @@ export class ChainSeam {
     });
   }
 
+  /** DESK CHORE 10, COMMIT 0 — a stub: the interlock's question at publication, answered for real at commit 1. */
+  async assetOnChain(ref: AssetRef): Promise<boolean> {
+    void ref;
+    return true;
+  }
+
   /** What became of an order on-chain, or null if nothing has been raised. */
   async settlementFor(ref: OrderRef): Promise<SettlementView | null> {
     return withTenant(ref.tenantId, async (tx) => {

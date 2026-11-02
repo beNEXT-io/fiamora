@@ -115,6 +115,8 @@ export const BANNERS = {
   },
   // SPEC-0005 W4, addendum 2 (R-55, ruled 2 November 2026) — the issuer seat's publish page draws this beneath its one choice.
   offering_requires_mediator: { tone: "refusal", text: "An issuer seat publishes with a mediator required — the operator may publish without." },
+  // DESK CHORE 10, COMMIT 0 — a stub: the sentence is written at commit 1.
+  offering_not_on_chain: { tone: "refusal", text: "DESK CHORE 10, COMMIT 0" },
   offering_supply: {
     tone: "refusal",
     text: "That would offer more tokens than the asset has. Reduce the amount, or check what is already published.",

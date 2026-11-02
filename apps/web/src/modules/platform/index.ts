@@ -4728,6 +4728,18 @@ export class IssuerSeatRequiresMediatorError extends Error {
   }
 }
 
+/** DESK CHORE 10, COMMIT 0 — a stub: the refusal is defined here and thrown by `publishOffering` from commit 1. */
+export class OfferingAssetNotOnChainError extends Error {
+  readonly name = "OfferingAssetNotOnChainError";
+  readonly offeringId: string;
+  readonly assetId: string;
+  constructor(offeringId: string, assetId: string) {
+    super("DESK CHORE 10, COMMIT 0");
+    this.offeringId = offeringId;
+    this.assetId = assetId;
+  }
+}
+
 /**
  * Offering statuses that count against an asset's supply: everything ever
  * published. Drafts are excluded deliberately — an operator may sketch more

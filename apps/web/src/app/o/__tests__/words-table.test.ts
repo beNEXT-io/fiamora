@@ -752,7 +752,7 @@ describe("desk chore 6 — the seats page (§3.3)", () => {
     expect(SEAT_WORDS.linkGone).toBe("the link was shown once; it is not shown again");
   });
 
-  it("the refusals, unchanged — re-homed to the seats page and the act pages", () => {
+  it("the refusals — re-homed to the seats page and the act pages; since desk chore 10 the reason's floor and the true failure sentence (ruling 3.4, R-54)", () => {
     expect([
       SEAT_WORDS.seat_pending,
       SEAT_WORDS.seat_held,
@@ -765,12 +765,12 @@ describe("desk chore 6 — the seats page (§3.3)", () => {
     ]).toEqual([
       "an invitation for that address and role is already pending",
       "a seat of that role already exists for this address",
-      "a reason is required",
+      "a reason is required — at least ten characters",
       "that seat is not live",
       "that invitation is not pending",
       "Seats on this asset are granted and revoked by the operator's owner or an admin.",
       "the form was not understood — an address and a role are required; nothing was written",
-      "the act could not be recorded — nothing was written; try again",
+      "the act did not finish — the seats above are as they stand; if yours is not there, try again",
     ]);
   });
 });
@@ -2903,7 +2903,7 @@ describe("W4 — the duties policy's words, by name: the card, the page, the ban
 
   it("the policy page's four refusals, each by its key — never the case acts' map", () => {
     expect(POLICY_WORDS).toMatchObject({
-      policy_reason: "a reason is required — nothing was recorded",
+      policy_reason: "a reason is required — at least ten characters; nothing was recorded",
       policy_version: "someone recorded a policy since this page was drawn — the one in force is above; choose again",
       policy_invalid: "the form was not understood — choose permit with warning or forbid; nothing was recorded",
       // W4's review: never "nothing was recorded" — the event follows the commit, and a fault there leaves the version.
@@ -2971,5 +2971,30 @@ describe("W4 — the duties policy's words, by name: the card, the page, the ban
     expect(decisionCardRows(caseFile()).map((row) => row.key)).not.toContain("duties");
     expect(decisionCardRows(caseFile({ act: { kind: "closed", refusal: "decided" } }), { issues: true, duties: "permit", since: 1 }).map((row) => row.key)).not.toContain("duties");
     expect(decisionCardRows(caseFile({ act: { kind: "complete" } }), { issues: true, duties: "permit", since: 1 }).map((row) => row.key)).not.toContain("duties");
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * DESK CHORE 10 — THE FOUR SENTENCES, BY NAME (stops 3–5; addendum 1, H):
+ * publication on chain only, the reason's floor in the seats' and the
+ * policy's words, and the seats' failure sentence made true. Spelled here,
+ * the contract.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("desk chore 10 — the four sentences, by name", () => {
+  it("publication on chain only: the publish page's sentence and the act's refusal, beside the requirement's in the offerings' map, capitalised as its neighbours", () => {
+    expect(BANNERS.offering_not_on_chain).toEqual({
+      tone: "refusal",
+      text: "Publish after the asset is tokenised — an order under this offering could not settle until it is.",
+    });
+  });
+
+  it("the reason's floor, ten characters after trimming (ruling 3.4): the seats' sentence and the policy's", () => {
+    expect(SEAT_WORDS.seat_reason).toBe("a reason is required — at least ten characters");
+    expect(POLICY_WORDS.policy_reason).toBe("a reason is required — at least ten characters; nothing was recorded");
+  });
+
+  it("the seats' failure sentence made true (R-54, ruling 3.3) — the act may have committed before its event failed, so it never says nothing was", () => {
+    expect(SEAT_WORDS.seat_failed).toBe("the act did not finish — the seats above are as they stand; if yours is not there, try again");
+    expect(SEAT_WORDS.seat_failed, "a fault after the commit leaves the act done: the sentence must not deny it").not.toMatch(/nothing was/);
   });
 });

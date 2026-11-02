@@ -578,7 +578,7 @@ describe("desk chore 6 — the seats page and its two act pages: read, and the t
     // THE FIELD: a reason, required, four rows (addendum 1, A9), at most 1,000; the helper; Revoke the seat and Cancel back.
     const field = card(html, SEAT_WORDS.reason) ?? "";
     expect(field).toMatch(
-      /<textarea(?=[^>]*\bname="reason")(?=[^>]*\brequired)(?=[^>]*\bmaxLength="1000")(?=[^>]*\brows="4")(?=[^>]*\bplaceholder="Why the seat ends — one sentence is enough\.")[^>]*>/,
+      /<textarea(?=[^>]*\bname="reason")(?=[^>]*\brequired)(?=[^>]*\bminLength="10")(?=[^>]*\bmaxLength="1000")(?=[^>]*\brows="4")(?=[^>]*\bplaceholder="Why the seat ends — one sentence is enough\.")[^>]*>/,
     );
     expect(words(field)).toEqual(expect.arrayContaining([SEAT_WORDS.revokeHelper, SEAT_WORDS.revokeButton, ISSUER_WORDS.cancel]));
     expect(anchors(field)).toContainEqual([seatsUrl(SLUG.halford, ASSET.a), ISSUER_WORDS.cancel]);
@@ -610,6 +610,8 @@ describe("desk chore 6 — the seats page and its two act pages: read, and the t
     expect(carried).toEqual({ slug: SLUG.halford, assetId: ASSET.a, act: "revoke", seatId: SEAT.vicA });
     expect(await post("martin", carried, { reason: "" })).toBe(`${revokeUrl(SLUG.halford, ASSET.a, SEAT.vicA)}?msg=seat_reason`);
     expect(words(await openRevoke("martin", SLUG.halford, ASSET.a, SEAT.vicA, { msg: "seat_reason" }))).toContain(SEAT_WORDS.seat_reason);
+    // THE FLOOR (desk chore 10, ruling 3.4): nine characters past the field's courtesy, refused by the platform, said by the same sentence.
+    expect(await post("martin", carried, { reason: "ninechars" })).toBe(`${revokeUrl(SLUG.halford, ASSET.a, SEAT.vicA)}?msg=seat_reason`);
     expect(await post("martin", carried, { reason: "engagement ended" })).toBe(seatsUrl(SLUG.halford, ASSET.a));
 
     const after = await open("martin", SLUG.halford, ASSET.a);
@@ -618,7 +620,7 @@ describe("desk chore 6 — the seats page and its two act pages: read, and the t
     expect(history).toHaveLength(1);
     expect(history[0]).toEqual([`Vic V. · ${EMAIL.vic}`, "auditor", expect.stringMatching(new RegExp(`^by Martin H\\. · ${CLOCK}$`)), '"engagement ended"']);
 
-    expect(await post("martin", carried, { reason: "again" })).toBe(`${seatsUrl(SLUG.halford, ASSET.a)}?msg=seat_not_live`);
+    expect(await post("martin", carried, { reason: "again, from a stale page" })).toBe(`${seatsUrl(SLUG.halford, ASSET.a)}?msg=seat_not_live`);
     await expect(openRevoke("martin", SLUG.halford, ASSET.a, SEAT.vicA)).rejects.toThrow("NEXT_NOT_FOUND");
     // HIS STANDING GOES WITH IT: the seat was his only one.
     await expect(open("vic", SLUG.halford, ASSET.a)).rejects.toThrow("NEXT_NOT_FOUND");
@@ -644,7 +646,7 @@ describe("desk chore 6 — the seats page and its two act pages: read, and the t
     ]);
     const field = card(html, SEAT_WORDS.reason) ?? "";
     expect(field).toMatch(
-      /<textarea(?=[^>]*\bname="reason")(?=[^>]*\brequired)(?=[^>]*\bmaxLength="1000")(?=[^>]*\brows="4")(?=[^>]*\bplaceholder="Why the invitation ends — one sentence is enough\.")[^>]*>/,
+      /<textarea(?=[^>]*\bname="reason")(?=[^>]*\brequired)(?=[^>]*\bminLength="10")(?=[^>]*\bmaxLength="1000")(?=[^>]*\brows="4")(?=[^>]*\bplaceholder="Why the invitation ends — one sentence is enough\.")[^>]*>/,
     );
     expect(words(field)).toEqual(expect.arrayContaining([SEAT_WORDS.withdrawHelper, SEAT_WORDS.withdrawButton, ISSUER_WORDS.cancel]));
     expect(anchors(field)).toContainEqual([seatsUrl(SLUG.halford, ASSET.b), ISSUER_WORDS.cancel]);
@@ -672,12 +674,14 @@ describe("desk chore 6 — the seats page and its two act pages: read, and the t
     const carried = formWith(await openWithdraw("rae", SLUG.halford, ASSET.a, INVITATION.toWithdraw), { act: "withdraw" });
     expect(carried).toEqual({ slug: SLUG.halford, assetId: ASSET.a, act: "withdraw", invitationId: INVITATION.toWithdraw });
     expect(await post("rae", carried, { reason: "  " })).toBe(`${withdrawUrl(SLUG.halford, ASSET.a, INVITATION.toWithdraw)}?msg=seat_reason`);
+    // THE FLOOR (desk chore 10, ruling 3.4): nine characters, refused by the platform, said by the same sentence.
+    expect(await post("rae", carried, { reason: "ninechars" })).toBe(`${withdrawUrl(SLUG.halford, ASSET.a, INVITATION.toWithdraw)}?msg=seat_reason`);
     expect(await post("rae", carried, { reason: "no longer needed" })).toBe(seatsUrl(SLUG.halford, ASSET.a));
     const { rows } = await owner.query(`select state, withdrawn_by, withdrawn_reason from seat_invitations where id = $1`, [INVITATION.toWithdraw]);
     expect(rows).toEqual([{ state: "withdrawn", withdrawn_by: PERSON.rae, withdrawn_reason: "no longer needed" }]);
     // AGAIN, from the stale form — and the accepted one, forged into it.
-    expect(await post("rae", carried, { reason: "again" })).toBe(`${seatsUrl(SLUG.halford, ASSET.a)}?msg=seat_not_pending`);
-    expect(await post("rae", { ...carried, invitationId: INVITATION.accepted }, { reason: "forged" })).toBe(
+    expect(await post("rae", carried, { reason: "again, from a stale page" })).toBe(`${seatsUrl(SLUG.halford, ASSET.a)}?msg=seat_not_pending`);
+    expect(await post("rae", { ...carried, invitationId: INVITATION.accepted }, { reason: "forged into the form" })).toBe(
       `${seatsUrl(SLUG.halford, ASSET.a)}?msg=seat_not_pending`,
     );
     await expect(openWithdraw("rae", SLUG.halford, ASSET.a, INVITATION.toWithdraw)).rejects.toThrow("NEXT_NOT_FOUND");

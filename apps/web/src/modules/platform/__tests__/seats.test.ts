@@ -74,8 +74,11 @@ import {
   recordPolicy,
   redeemSeatInvitation,
   resolveDesk,
+  revokeSeat,
+  withdrawSeatInvitation,
 } from "../index";
-import { type W4Asset, type W4Person, leftOfW4World, plantW4World, recordAsOwner, resetPolicies, sweepW4World, w4World } from "@/test/w4-world";
+import { type W4Asset, type W4Person, leftOfW4World, plantW4ChainHalf, plantW4World, recordAsOwner, resetPolicies, sweepW4World, w4World } from "@/test/w4-world";
+import { UNDER_GATE } from "@/test/gate";
 
 const id = (group: string, n: string) => `5ea75ea7-${group}-4000-8000-0000000000${n}`;
 
@@ -957,7 +960,7 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
       [assetOf("a"), 4],
       [assetOf("a"), 3],
     ]);
-    expect(await recordPolicy(desk, assetOf("b"), { duties: "forbid", reason: "B's own", actorUserId: W4.people.martin.id, basedOn: 1 })).toEqual({
+    expect(await recordPolicy(desk, assetOf("b"), { duties: "forbid", reason: "B's own policy", actorUserId: W4.people.martin.id, basedOn: 1 })).toEqual({
       version: 2,
       duties: "forbid",
     });
@@ -993,10 +996,30 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
     expect(await policyEvents("a")).toEqual([]);
   });
 
+  it("refuses a reason under ten characters after trimming — nine, and nine spaces before one letter — PolicyActRefusal('reason'), nothing written; ten admitted (desk chore 10, ruling 3.4)", async () => {
+    const desk = await deskOf("martin");
+    try {
+      for (const reason of ["ninechars", "         x", "  ninechars  "]) {
+        await expect(recordPolicy(desk, assetOf("a"), { duties: "forbid", reason, actorUserId: W4.people.martin.id, basedOn: 1 }), JSON.stringify(reason)).rejects.toMatchObject({
+          name: "PolicyActRefusal",
+          reason: "reason",
+        });
+      }
+      expect(await versionsOf("a"), "a reason under the floor wrote nothing").toEqual([1]);
+      expect(await policyEvents("a")).toEqual([]);
+      expect(await recordPolicy(desk, assetOf("a"), { duties: "forbid", reason: " tenletters ", actorUserId: W4.people.martin.id, basedOn: 1 })).toEqual({ version: 2, duties: "forbid" });
+      expect((await policyEvents("a")).map((event) => event.payload.reason)).toEqual(["tenletters"]);
+    } finally {
+      await resetPolicies(w4owner, W4);
+      await w4owner.query(`delete from events where tenant_id = $1 and stream = $2 and type = 'AssetPolicyRecorded'`, [tenantOf("a"), `asset:${assetOf("a")}`]);
+    }
+  });
+
   it("refuses an asset that is not this desk's — another operator's, nobody's, not an id — with the one DeskRefusal, and writes nothing", async () => {
     const desk = await deskOf("martin");
     for (const assetId of [assetOf("c"), W4.id("0004", "ee"), "not-an-id"]) {
-      await expect(recordPolicy(desk, assetId, { duties: "forbid", reason: "a reason", actorUserId: W4.people.martin.id, basedOn: 1 }), assetId).rejects.toBeInstanceOf(DeskRefusal);
+      // A REASON PAST THE FLOOR (desk chore 10): the reason is judged before the asset is read, so a short one would answer for the reason.
+      await expect(recordPolicy(desk, assetId, { duties: "forbid", reason: "a reason of its own", actorUserId: W4.people.martin.id, basedOn: 1 }), assetId).rejects.toBeInstanceOf(DeskRefusal);
     }
     expect(await versionsOf("c")).toEqual([1]);
   });
@@ -1255,7 +1278,7 @@ describe("W4 — under forbid, an invitation or an acceptance that would make on
   });
 });
 
-describe("W4 — the issuer seat's own writes, the platform's half: a membership OR a live issuer seat on the asset (stop 7; addendum 1, B; addendum 2, B and D)", () => {
+describe.runIf(UNDER_GATE)("W4 — the issuer seat's own writes, the platform's half: a membership OR a live issuer seat on the asset (stop 7; addendum 1, B; addendum 2, B and D) — under the gate only: A and B publish on chain, their ids planted under the gate (desk chore 10)", () => {
   const draft = (asset: "a" | "b") => ({
     tenantId: W4_TENANT,
     actorUserId: "",
@@ -1266,10 +1289,17 @@ describe("W4 — the issuer seat's own writes, the platform's half: a membership
     tokensOffered: 10n,
   });
 
-  beforeAll(w4ready);
+  beforeAll(async () => {
+    await w4ready();
+    // A AND B ON CHAIN (desk chore 10): every publish below stands on a complete chain half, so each refuses or admits
+    // for its own reason — the standing, R-55 — and not for the asset's.
+    await plantW4ChainHalf(w4owner, W4, "a");
+    await plantW4ChainHalf(w4owner, W4, "b");
+  });
   afterAll(async () => {
     await w4owner.query(`delete from events where tenant_id = $1 and stream like 'offering:%'`, [W4_TENANT]);
     await w4owner.query(`delete from offerings where tenant_id = $1 and name like '% by the seat'`, [W4_TENANT]);
+    await w4owner.query(`delete from chain_assets where asset_id = any($1::uuid[])`, [[assetOf("a"), assetOf("b")]]);
   });
 
   it("admits the issuer seat with no membership to draft on its own asset — and refuses it on another, and refuses a mediator's seat", async () => {
@@ -1329,6 +1359,55 @@ describe("W4 — the issuer seat's own writes, the platform's half: a membership
   it("R-55: the owner — who holds A's issuer seat too — publishes *not required*, admitted: a member who also holds the seat is the operator", async () => {
     await expect(publishAs("martin", "a", false)).resolves.toMatchObject({ offeringId: W4.drafts.a.id, mediatorRequired: false });
     expect(await pinned("a")).toEqual({ status: "live", mediator_required: false, published: 1 });
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * DESK CHORE 10 — A REASON IS AT LEAST TEN CHARACTERS (stop 4; ruling 3.4):
+ * the revoke's and the withdraw's, as the policy's above — nine refused by
+ * name, nine spaces before one letter refused (the trim first), ten admitted.
+ * A seat and an invitation of their own, so a regression ends nothing the
+ * world's other describes stand on.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("desk chore 10 — the revoke's and the withdraw's reason is at least ten characters after trimming (ruling 3.4)", () => {
+  const FLOOR_SEAT = W4.id("0005", "e3");
+  const FLOOR_ADDRESS = `floor@${W4.domain}`;
+  beforeAll(w4ready);
+  afterAll(async () => {
+    await w4owner.query(`delete from seats where id = $1`, [FLOOR_SEAT]);
+    await w4owner.query(`delete from seat_invitations where tenant_id = $1 and email = $2`, [W4_TENANT, FLOOR_ADDRESS]);
+  });
+
+  it("revoke: nine and spaces-then-a-letter refused by name, the seat still live; ten admitted, the trimmed reason its note", async () => {
+    await w4owner.query(`insert into seats (id, tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, $4, 'auditor', $5)`, [
+      FLOOR_SEAT,
+      W4_TENANT,
+      assetOf("b"),
+      W4.people.tom.id,
+      W4.people.martin.id,
+    ]);
+    const desk = await deskOf("martin");
+    const revoke = (reason: string) => revokeSeat(desk, { actorUserId: W4.people.martin.id, assetId: assetOf("b"), seatId: FLOOR_SEAT, reason });
+    for (const reason of ["ninechars", "         x"]) {
+      await expect(revoke(reason), JSON.stringify(reason)).rejects.toMatchObject({ name: "SeatActRefusal", reason: "reason" });
+    }
+    expect((await w4owner.query(`select revoked_at, note from seats where id = $1`, [FLOOR_SEAT])).rows, "the seat is still live").toEqual([{ revoked_at: null, note: null }]);
+    await revoke(" tenletters ");
+    expect((await w4owner.query(`select note from seats where id = $1 and revoked_at is not null`, [FLOOR_SEAT])).rows).toEqual([{ note: "tenletters" }]);
+  });
+
+  it("withdraw: nine and spaces-then-a-letter refused by name, the invitation still pending; ten admitted", async () => {
+    const desk = await deskOf("martin");
+    const { invitationId } = await inviteToSeat(desk, { actorUserId: W4.people.martin.id, assetId: assetOf("b"), email: FLOOR_ADDRESS, role: "auditor" });
+    const withdraw = (reason: string) => withdrawSeatInvitation(desk, { actorUserId: W4.people.martin.id, assetId: assetOf("b"), invitationId, reason });
+    for (const reason of ["ninechars", "         x"]) {
+      await expect(withdraw(reason), JSON.stringify(reason)).rejects.toMatchObject({ name: "SeatActRefusal", reason: "reason" });
+    }
+    expect((await w4owner.query(`select state from seat_invitations where id = $1`, [invitationId])).rows, "still pending").toEqual([{ state: "pending" }]);
+    await withdraw(" tenletters ");
+    expect((await w4owner.query(`select state, withdrawn_reason from seat_invitations where id = $1`, [invitationId])).rows).toEqual([
+      { state: "withdrawn", withdrawn_reason: "tenletters" },
+    ]);
   });
 });
 

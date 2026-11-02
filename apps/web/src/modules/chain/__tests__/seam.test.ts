@@ -394,6 +394,25 @@ describe("SPEC-0004 C24/C25: the seam's commands", () => {
       expect(isRefusal(result) && result.code).toBe("AssetNotOnChain");
     });
 
+    it("asks the interlock's own question at publication — assetOnChain — and settle agrees with it in every state (desk chore 10, stop 1)", async () => {
+      // ONE TEXT, TWO DOORS: `settle` raises exactly where `assetOnChain` says the asset is on chain and refuses
+      // `AssetNotOnChain` exactly where it says not — each state spoiled from the seeded complete half, as above.
+      expect(await seam.assetOnChain({ tenantId: TENANT_B, assetId: ASSET_A }), "another tenant's asset is nothing here").toBe(false);
+      const states = [
+        { why: "complete, with its id", spoil: null, onChain: true },
+        { why: "complete, with no id", spoil: `update chain_assets set on_chain_asset_id = null where asset_id = $1`, onChain: false },
+        { why: "an id, not minted — the #116 state", spoil: `update chain_assets set burst_state = 'minting', on_chain_asset_id = 42 where asset_id = $1`, onChain: false },
+        { why: "registering, no id — the burst in flight", spoil: `update chain_assets set burst_state = 'registering', on_chain_asset_id = null where asset_id = $1`, onChain: false },
+        { why: "no row — never tokenised", spoil: `delete from chain_assets where asset_id = $1`, onChain: false },
+      ];
+      for (const [n, state] of states.entries()) {
+        if (state.spoil) await owner.query(state.spoil, [ASSET_A]);
+        expect(await seam.assetOnChain({ tenantId: TENANT_A, assetId: ASSET_A }), state.why).toBe(state.onChain);
+        const raised = await seam.settle({ tenantId: TENANT_A, orderId: `0d000000-0000-4000-8000-0000000000f${n}` }, oneLeg(PARTICIPATION));
+        expect(isRefusal(raised) ? raised.code : "raised", `settle, ${state.why}`).toBe(state.onChain ? "raised" : "AssetNotOnChain");
+      }
+    });
+
     it("refuses a leg that moves nothing, before the sidecar ever sees it", async () => {
       // THE SEAM'S HALF OF A PAIR with migration 0039. The table now permits
       // `amount >= 0`, because an EXTERNAL settlement's legs are the chain's
