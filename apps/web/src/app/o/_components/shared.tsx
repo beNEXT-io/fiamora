@@ -115,6 +115,9 @@ export const BANNERS = {
   },
   // SPEC-0005 W4, addendum 2 (R-55, ruled 2 November 2026) — the issuer seat's publish page draws this beneath its one choice.
   offering_requires_mediator: { tone: "refusal", text: "An issuer seat publishes with a mediator required — the operator may publish without." },
+  // DESK CHORE 10 (R-56; addendum 1, H) — the publish page draws this in place of its form on an asset not on chain,
+  // and the act refuses a crafted post with it: the settle interlock's question, asked at publication.
+  offering_not_on_chain: { tone: "refusal", text: "Publish after the asset is tokenised — an order under this offering could not settle until it is." },
   offering_supply: {
     tone: "refusal",
     text: "That would offer more tokens than the asset has. Reduce the amount, or check what is already published.",

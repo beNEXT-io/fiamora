@@ -287,6 +287,14 @@ if (CC4_RUN && !CHAIN_RUN) throw new Error("SHOTS_SET=chain-chore-4 is the chain
  */
 const W4_RUN = process.env.SHOTS_SET === "w4";
 if (W4_RUN && !CHAIN_RUN) throw new Error("SHOTS_SET=w4 is the chain run's: set SHOTS_CHAIN=1, on a database with the fixture's chain layer");
+/**
+ * DESK CHORE 10 — A SET OF ITS OWN (the order §0.9): `SHOTS_SET=desk-chore-10` on the PLAIN fixture — Walkthrough
+ * Ordinaries has no chain row there, the state the first picture wants — takes three: a draft's publish page saying
+ * why in place of its form, and the policy page and a revoke page each refusing a nine-character reason — into
+ * `docs/gates/desk-chore-10/`.
+ */
+const DC10_RUN = process.env.SHOTS_SET === "desk-chore-10";
+if (DC10_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=desk-chore-10 is the plain fixture's: unset SHOTS_CHAIN — Walkthrough must have no chain row");
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
   : path.resolve(
@@ -304,7 +312,9 @@ const OUT = process.env.SHOTS_OUT
             ? ["chain-chore-4"]
             : W4_RUN
               ? ["w4"]
-              : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
+              : DC10_RUN
+                ? ["desk-chore-10"]
+                : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
     );
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
@@ -743,6 +753,8 @@ const ID = {
   withdrawC: null,
   revokePriyaB: null,
   withdrawMinted: null,
+  // Desk chore 10: the pictures' draft on Walkthrough, made through its form before dc10-01.
+  dc10Draft: null,
 };
 const at = (slug, which) => () => {
   assert(ID[which] !== null, `the id of ${which} was not learned from a desk's card before its page was opened`);
@@ -3742,6 +3754,187 @@ const W4_PEOPLE = [
   },
 ];
 
+/**
+ * DESK CHORE 10 — PUBLISH ON CHAIN ONLY, AND THE REASON'S FLOOR (the order §0.9), on the plain fixture. dc10-01: a draft
+ * the run makes on Walkthrough through its own New offering form (`makeDc10Draft`, in a page of its own), then that
+ * draft's publish page — the sentence in place of the form, Cancel back to the tab; the draft and its `OfferingCreated`
+ * removed by the owner's hand after the picture, its absence then asked by its name (rule 10). dc10-02 and dc10-03: the
+ * policy page, and the revoke page of an auditor seat staged for Priya on Walkthrough for this picture alone, each
+ * pressed with a nine-character reason. A browser honours the field's `minLength` and never sends nine characters, so
+ * these two press PAST THE COURTESY — the form's validation turned off, as a forged post is — and what is photographed is
+ * the platform's own refusal. Each `after` asks that nothing was recorded, and a regression is taken back before the run
+ * fails (rule 10): no picture leaves the demo asset under a policy, or a seat of the fixture's revoked. The fixture's ids
+ * are read from `deskFixture()`, never typed (rule 15).
+ */
+const FIXTURE_DC10 = deskFixture();
+const DC10_A = `/o/halford-demo/assets/${FIXTURE_DC10.assets.A.id}`;
+const DC10_DRAFT = "Walkthrough Ordinaries — the pictures' draft";
+const DC10_NOT_ON_CHAIN = "Publish after the asset is tokenised — an order under this offering could not settle until it is.";
+const DC10_POLICY_FLOOR = "a reason is required — at least ten characters; nothing was recorded";
+const DC10_SEAT_FLOOR = "a reason is required — at least ten characters";
+
+/** dc10-01's draft, through Walkthrough's own New offering form in a page of its own; its id learned from the database by its name. */
+async function makeDc10Draft(context) {
+  const own = await context.newPage();
+  try {
+    await own.goto(`${ORIGIN}${DC10_A}/offerings/new`, { waitUntil: "networkidle" });
+    await submit(
+      own,
+      {
+        fields: { name: DC10_DRAFT, pricePerToken: "1.00", tokensOffered: "10" },
+        choose: { marketplaceId: FIXTURE_DC10.venue.id },
+        button: "Draft offering",
+        lands: "offering_created",
+      },
+      "dc10-01's draft",
+    );
+  } finally {
+    await own.close();
+  }
+  ID.dc10Draft = await withDatabase(async (client) => (await client.query(`select id from offerings where name = $1`, [DC10_DRAFT])).rows[0]?.id ?? null);
+  assert(ID.dc10Draft !== null, "the pictures' draft is not in the database after its form landed");
+  log(`drafted ${DC10_DRAFT} on ${A} through its form, for its one picture`);
+}
+
+/** Deletes the pictures' draft and its events by the owner's hand, then asks for it by its name — broader than the delete. Returns the rows taken. */
+async function removeDc10Draft() {
+  return withDatabase(async (client) => {
+    const { rows: drafts } = await client.query(`select id from offerings where name = $1`, [DC10_DRAFT]);
+    for (const { id } of drafts) await client.query(`delete from events where stream = $1`, [`offering:${id}`]);
+    const { rowCount } = await client.query(`delete from offerings where name = $1`, [DC10_DRAFT]);
+    const { rows } = await client.query(`select id from offerings where lower(name) = lower($1)`, [DC10_DRAFT]);
+    assert(rows.length === 0, `the pictures' draft outlived its picture: ${rows.length} offering(s) by its name`);
+    return rowCount ?? 0;
+  });
+}
+
+/**
+ * dc10-02's PRESS WRITES IF THE FLOOR REGRESSES (rule 10; desk chore 10's review): Walkthrough's policy versions counted
+ * before it, and after it compared — UNCHANGED, whatever the database's history (a walk may have recorded some). A
+ * regression's versions, and their `AssetPolicyRecorded` events, are taken back before the run fails, so the demo asset
+ * is never left under a policy a picture recorded.
+ */
+let dc10PolicyVersions = null;
+async function countDc10Policy() {
+  dc10PolicyVersions = await withDatabase(async (client) => (await client.query(`select max(version) as top from asset_policies where asset_id = $1`, [FIXTURE_DC10.assets.A.id])).rows[0].top);
+  assert(dc10PolicyVersions !== null, `${A} has no policy version — is the fixture planted?`);
+}
+/**
+ * Takes back any version above the count taken before dc10-02, with its `AssetPolicyRecorded` event — from its `after`
+ * AND from the run's `finally`, because a regressed press lands elsewhere and fails the run before any `after` runs.
+ */
+async function takeBackDc10Policy() {
+  if (dc10PolicyVersions === null) return 0;
+  return withDatabase(async (client) => {
+    const { rows } = await client.query(`select version from asset_policies where asset_id = $1 and version > $2`, [FIXTURE_DC10.assets.A.id, dc10PolicyVersions]);
+    if (rows.length > 0) {
+      await client.query(`delete from events where stream = $1 and type = 'AssetPolicyRecorded' and (payload ->> 'version')::int > $2`, [`asset:${FIXTURE_DC10.assets.A.id}`, dc10PolicyVersions]);
+      await client.query(`delete from asset_policies where asset_id = $1 and version > $2`, [FIXTURE_DC10.assets.A.id, dc10PolicyVersions]);
+    }
+    return rows.length;
+  });
+}
+async function noPolicyRecorded(_page, where) {
+  const recorded = await takeBackDc10Policy();
+  assert(recorded === 0, `${where}: a nine-character reason recorded ${recorded} policy version(s) on ${A} — taken back, and the run fails`);
+  log(`✓ the nine-character policy reason recorded nothing — ${A} still at v${dc10PolicyVersions}`);
+}
+
+/**
+ * dc10-03's SEAT OF ITS OWN (rule 10; desk chore 10's review): Priya's auditor seat on Walkthrough, staged in the
+ * fixture's seats' group past the other stagings (`c8`, `c9`) and removed by its id after the picture, its absence then
+ * asked broader than the delete — so a regression of the floor revokes nothing the fixture or the demo stands on.
+ */
+const DC10_SEAT = { id: "de5cf1a7-0009-4000-8000-0000000000d1", note: "staged by the shots for dc10-03, and removed after it" };
+async function stageDc10Seat() {
+  await withDatabase(async (client) => {
+    const { rows } = await client.query(
+      `select a.tenant_id, a.id as asset_id, priya.id as priya, martin.id as martin
+         from assets a join users priya on priya.email = 'priya@halford.demo' join users martin on martin.email = 'martin@halford.demo'
+        where a.id = $1`,
+      [FIXTURE_DC10.assets.A.id],
+    );
+    assert(rows.length === 1, `no ${A}, Priya or Martin to stage dc10-03's seat with — is the fixture planted?`);
+    // ON THE FIXTURE'S CLOCK, a minute after its last grant: the revoke page draws the grant's time, so a run's own
+    // clock would change the picture's bytes on every run.
+    const grantedAt = new Date(Math.max(...FIXTURE_DC10.seats.map((seat) => Date.parse(seat.grantedAt))) + 60_000).toISOString();
+    await client.query(
+      `insert into seats (id, tenant_id, asset_id, user_id, role, granted_by, granted_at, note) values ($1, $2, $3, $4, 'auditor', $5, $6, $7)`,
+      [DC10_SEAT.id, rows[0].tenant_id, rows[0].asset_id, rows[0].priya, rows[0].martin, grantedAt, DC10_SEAT.note],
+    );
+  });
+  log(`staged an auditor seat for Priya on ${A} — for dc10-03 alone`);
+}
+/** Deletes dc10-03's seat by its id, then asks by its id OR a live auditor seat of Priya's on A — broader than the delete. Returns the rows taken. */
+async function unstageDc10Seat() {
+  return withDatabase(async (client) => {
+    // A REGRESSED PRESS revoked it and appended `SeatRevoked`: that event goes with the seat a picture staged.
+    await client.query(`delete from events where type = 'SeatRevoked' and payload ->> 'seatId' = $1`, [DC10_SEAT.id]);
+    const { rowCount } = await client.query(`delete from seats where id = $1`, [DC10_SEAT.id]);
+    const { rows } = await client.query(
+      `select s.id from seats s join users u on u.id = s.user_id
+        where s.id = $1 or (s.asset_id = $2 and u.email = 'priya@halford.demo' and s.role = 'auditor' and s.revoked_at is null)`,
+      [DC10_SEAT.id, FIXTURE_DC10.assets.A.id],
+    );
+    assert(rows.length === 0, `dc10-03's staged seat outlived its picture: ${rows.length} seat(s)`);
+    return rowCount ?? 0;
+  });
+}
+/** After dc10-03: nothing revoked — the staged seat still live — and then it is removed. */
+async function stagedSeatStillLive(_page, where) {
+  const live = await withDatabase(async (client) => (await client.query(`select 1 from seats where id = $1 and revoked_at is null`, [DC10_SEAT.id])).rows.length);
+  const removed = await unstageDc10Seat();
+  assert(live === 1, `${where}: a nine-character reason ended the staged seat`);
+  assert(removed === 1, `${where}: the staged seat was not the one row removed after its picture: ${removed}`);
+  log(`✓ the nine-character revoke reason ended nothing — the staged seat live, then removed by its id`);
+}
+
+const DC10_PEOPLE = [
+  {
+    who: "martin",
+    email: "martin@halford.demo",
+    landing: { path: "/o/halford-demo/desk", never: ABC_ONLY },
+    shots: [
+      {
+        name: "dc10-01-martin-asset-a-publish-page-not-on-chain",
+        before: makeDc10Draft,
+        path: () => {
+          assert(ID.dc10Draft !== null, "the pictures' draft was not made before its publish page was opened");
+          return `${DC10_A}/offerings/${ID.dc10Draft}/publish`;
+        },
+        status: 200,
+        contains: [DC10_NOT_ON_CHAIN, "Cancel"],
+        anchorsInclude: [[`${DC10_A}?tab=offerings`, "Cancel"]],
+        never: ['name="rulesetVersion"', 'name="mediatorRequired"', ...ABC_ONLY],
+        after: async () => {
+          await removeDc10Draft();
+          log(`✓ ${DC10_DRAFT} and its events removed after its picture, its name asked again — none`);
+        },
+      },
+      {
+        name: "dc10-02-martin-asset-a-policy-page-reason-under-ten",
+        before: countDc10Policy,
+        path: () => `${DC10_A}/seats/policy`,
+        status: 200,
+        submit: { fields: { reason: "ninechars" }, check: { duties: "forbid" }, button: "Record policy", lands: "policy_reason", pastTheCourtesy: true },
+        contains: [DC10_POLICY_FLOOR],
+        never: ABC_ONLY,
+        after: noPolicyRecorded,
+      },
+      {
+        name: "dc10-03-martin-asset-a-revoke-page-reason-under-ten",
+        before: stageDc10Seat,
+        path: () => `${DC10_A}/seats/${DC10_SEAT.id}/revoke`,
+        status: 200,
+        submit: { fields: { reason: "ninechars" }, button: "Revoke the seat", lands: "seat_reason", pastTheCourtesy: true },
+        contains: [DC10_SEAT_FLOOR],
+        never: ABC_ONLY,
+        after: stagedSeatStillLive,
+      },
+    ],
+  },
+];
+
 const log = (message) => console.log(`  ${message}`);
 
 let output = "";
@@ -3831,9 +4024,12 @@ async function act(page, { button, reason, note, hours, lands }, where) {
  * sent from — desk chore 6). The Invitations page's mask exists only after a
  * link is minted, so the picture of it mints one; the seats page's likewise.
  */
-async function submit(page, { fields, choose = {}, check = {}, button, lands, shows }, where) {
+async function submit(page, { fields, choose = {}, check = {}, button, lands, shows, pastTheCourtesy = false }, where) {
   const form = page.locator("form", { has: page.locator(`button[type="submit"]:text-is("${button}")`) });
   assert((await form.count()) === 1, `${where}: no single form whose button reads ${button}`);
+  // PAST THE FIELD'S COURTESY (desk chore 10): a browser honours `minLength` and never sends what it refuses, so a
+  // picture of the PLATFORM'S refusal turns the form's validation off — as a forged post does — and presses.
+  if (pastTheCourtesy) await form.evaluate((element) => { element.noValidate = true; });
   for (const [name, value] of Object.entries(fields)) await form.locator(`[name="${name}"]`).fill(value);
   for (const [name, value] of Object.entries(choose)) await form.locator(`select[name="${name}"]`).selectOption(value);
   // A CHOICE OF A FEW, PRESSED AS A PERSON PRESSES IT (W4): the radio of that name and value.
@@ -3941,6 +4137,9 @@ try {
   // AN ASSET A PICTURE PLANTS, left by a run interrupted before its `finally`, would stand in every owner's menu: removed first, and said.
   if ((await unplantQuiet()) > 0) log(`removed ${QUIET.name}, left planted by an interrupted run`);
   if ((await unplantInFlight()) > 0) log(`removed the chain row planted on ${C}, left by an interrupted run`);
+  // THE PICTURES' DRAFT ON WALKTHROUGH (desk chore 10, dc10-01), left by a run interrupted before its `after`: removed first.
+  if (DC10_RUN && (await removeDc10Draft()) > 0) log(`removed ${DC10_DRAFT}, left by an interrupted run`);
+  if (DC10_RUN && (await unstageDc10Seat()) > 0) log(`removed dc10-03's staged seat on ${A}, left by an interrupted run`);
   if (CHAIN_RUN) {
     // THE EXCEPTION ON B, left by a run interrupted before its picture's `after` (desk chore 7, dc7-07): put right first, and said.
     const put = await unplantException();
@@ -3976,7 +4175,7 @@ try {
   /** The pictures showing a record list at its default key column (desk chore 8a, A3). */
   let recorded = 0;
 
-  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : W4_RUN ? W4_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
+  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : W4_RUN ? W4_PEOPLE : DC10_RUN ? DC10_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
 
     // THE LANDING — checked, not photographed: C1b's pictures stand; this is
@@ -3995,8 +4194,9 @@ try {
     log(`✓ ${person.who} signed in, landed on ${landedPath}`);
 
     for (const shot of person.shots) {
-      // WHAT A PICTURE NEEDS PLANTED FIRST (desk chore 6: an asset nobody holds a seat on), and below, what follows it.
-      await shot.before?.();
+      // WHAT A PICTURE NEEDS PLANTED FIRST (desk chore 6: an asset nobody holds a seat on), and below, what follows it —
+      // given the person's context, so a picture can make its subject through a form of the app's (desk chore 10).
+      await shot.before?.(context);
       const route = shot.path();
       const page = await context.newPage();
       const response = await page.goto(`${ORIGIN}${route}`, { waitUntil: "networkidle" });
@@ -4084,6 +4284,10 @@ try {
     console.log(
       `\n✓ shots taken: ${taken}, under ${SHOWN}/ — the chain run photographs no refusal; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`,
     );
+  } else if (DC10_RUN) {
+    // DESK CHORE 10's SET IS ITS OWN: three pictures on the plain fixture, none of them the one 404 the demo run takes.
+    assert(taken === 3, `desk chore 10's set took ${taken} pictures, expected three`);
+    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — desk chore 10's set; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`);
   } else {
     // ONE REFUSAL. Every one taken above — ABC's asset under Halford's address,
     // an id that is nobody's, Halford's asset under ABC's address, an asset the
@@ -4131,6 +4335,29 @@ try {
     console.error(`✗ the chain row planted on ${C} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
     process.exitCode = 1;
   });
+  // DESK CHORE 10: the pictures' draft on Walkthrough, whatever happened — removed, and asked for by its name.
+  if (DC10_RUN) {
+    await removeDc10Draft().catch((cause) => {
+      console.error(`✗ ${DC10_DRAFT} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+      process.exitCode = 1;
+    });
+    await unstageDc10Seat().catch((cause) => {
+      console.error(`✗ dc10-03's staged seat on ${A} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+      process.exitCode = 1;
+    });
+    // A REGRESSED dc10-02 FAILS BEFORE ITS `after`: whatever it recorded on the demo asset is taken back here, and said.
+    await takeBackDc10Policy()
+      .then((taken) => {
+        if (taken > 0) {
+          console.error(`✗ dc10-02's press recorded ${taken} policy version(s) on ${A} — taken back by the run's finally`);
+          process.exitCode = 1;
+        }
+      })
+      .catch((cause) => {
+        console.error(`✗ ${A}'s policy may be left as a picture recorded it: ${cause instanceof Error ? cause.message : cause}`);
+        process.exitCode = 1;
+      });
+  }
   if (CHAIN_RUN) {
     // THE GATEWAY'S ROW HELD FOR A PICTURE THAT FAILED BEFORE ITS `after` (chain chore 3): put back, whatever happened.
     await releaseStatus().catch((cause) => {

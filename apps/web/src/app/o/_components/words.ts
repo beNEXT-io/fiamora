@@ -361,12 +361,15 @@ export const SEAT_WORDS = {
   // THE STRIP'S REFUSALS (§4.6), on the asset page.
   seat_pending: "an invitation for that address and role is already pending",
   seat_held: "a seat of that role already exists for this address",
-  seat_reason: "a reason is required",
+  // THE REASON'S FLOOR (desk chore 10, ruling 3.4): ten characters after trimming — the platform's `REASON_FLOOR`.
+  seat_reason: "a reason is required — at least ten characters",
   seat_not_live: "that seat is not live",
   seat_not_pending: "that invitation is not pending",
   seat_owner_only: "Seats on this asset are granted and revoked by the operator's owner or an admin.",
   seat_invalid: "the form was not understood — an address and a role are required; nothing was written",
-  seat_failed: "the act could not be recorded — nothing was written; try again",
+  // NEVER "NOTHING WAS WRITTEN" (desk chore 10, R-54; ruling 3.3): the three acts write their event after the row
+  // commits, so a fault there leaves the act done — the seats above say what stands, whichever way it went.
+  seat_failed: "the act did not finish — the seats above are as they stand; if yours is not there, try again",
   // W4 (ruling 6.3): THE POLICY'S SENTENCE, beneath the invite form, where an invitation would make one person issuer and mediator.
   seat_duties: "The policy forbids one person holding the issuer and mediator seats on this asset.",
   // THE REDEEM'S FIVE (§2; addendum 1, ruling 4), on the chooser.
@@ -458,7 +461,8 @@ export const POLICY_WORDS = {
   button: "Record policy",
   cancel: "Cancel",
   // THE ACT'S REFUSALS (stop 3; addendum 1, I), on the policy page — beside the seats' own map, never `ACT_MESSAGES`.
-  policy_reason: "a reason is required — nothing was recorded",
+  // THE REASON'S FLOOR (desk chore 10, ruling 3.4) — a refusal before the act, so nothing was recorded is true here.
+  policy_reason: "a reason is required — at least ten characters; nothing was recorded",
   policy_version: "someone recorded a policy since this page was drawn — the one in force is above; choose again",
   policy_invalid: "the form was not understood — choose permit with warning or forbid; nothing was recorded",
   // NEVER "NOTHING WAS RECORDED" (W4's review): the event is written after the version commits, so a fault there

@@ -16,6 +16,7 @@ import {
   type FindingSubject,
   InvalidRequestError,
   IssuerSeatRequiresMediatorError,
+  OfferingAssetNotOnChainError,
   OfferingCurrencyMismatchError,
   OfferingNameTakenError,
   PolicyActRefusal,
@@ -605,6 +606,10 @@ export async function publishDraft(formData: FormData): Promise<void> {
     // *required* — the seat's own page offers it no such choice.
     if (cause instanceof IssuerSeatRequiresMediatorError) {
       redirect(await refusedAt(`${formPage}?msg=offering_requires_mediator`, `${offeringsTab}&msg=offering_requires_mediator`));
+    }
+    // DESK CHORE 10 (R-56): the asset is not on chain — a crafted post past the page's sentence, refused by name.
+    if (cause instanceof OfferingAssetNotOnChainError) {
+      redirect(await refusedAt(`${formPage}?msg=offering_not_on_chain`, `${offeringsTab}&msg=offering_not_on_chain`));
     }
     if (cause instanceof InvalidRequestError) redirect(await refusedAt(`${formPage}?msg=offering_invalid`, `${offeringsTab}&msg=offering_invalid`));
     // ADR-0012 invariant 4: a DECISION, logged as a refusal with its own

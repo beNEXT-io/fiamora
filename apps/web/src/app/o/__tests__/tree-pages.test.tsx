@@ -55,11 +55,12 @@ import type { Pool } from "pg";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ownerPool, plantDefaultPolicies } from "@/db/__tests__/helpers";
+import { ON_CHAIN_SPANS, ownerPool, plantChainHalf, plantDefaultPolicies } from "@/db/__tests__/helpers";
+import { UNDER_GATE } from "@/test/gate";
 import { maskIssuedInviteLink } from "@/app/_lib/invite-link-display";
 import { authEnv } from "@/auth/env";
 import { OWNER_OR_ADMIN_ONLY } from "@/modules/platform";
-import { type W4Asset, type W4Person, leftOfW4World, plantW4World, resetPolicies, sweepW4World, w4World } from "@/test/w4-world";
+import { type W4Asset, type W4Person, leftOfW4World, plantW4ChainHalf, plantW4World, resetPolicies, sweepW4World, w4World } from "@/test/w4-world";
 // THE COPY CONTROL'S ROUTE, read from the control (rule 15).
 import { INVITE_LINK_ROUTE } from "../_components/copy-invite-link";
 import { BANNERS } from "../_components/shared";
@@ -209,6 +210,8 @@ async function sweep(): Promise<void> {
     "marketplaces",
     "seats",
     "asset_policies",
+    // DESK CHORE 10: the publish describe's chain half, before its asset.
+    "chain_assets",
     "assets",
     "legal_entities",
     "memberships",
@@ -890,7 +893,16 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
   });
 
   // LAST — its success publishes X's draft, which the library's *pinned by* above reads as pinning nothing.
-  describe("/o/[slug]/assets/[assetId]/offerings/[offeringId]/publish — a draft's publish form, a page of its own (desk chore 5)", () => {
+  // UNDER THE GATE ONLY (desk chore 10): X is given its complete chain half, so the page draws the form and the act
+  // answers each refusal for its own reason — the shelf, the requirement, the address — and not for the asset's.
+  describe.runIf(UNDER_GATE)("/o/[slug]/assets/[assetId]/offerings/[offeringId]/publish — a draft's publish form, a page of its own (desk chore 5) — under the gate only: X stands on chain, its id planted under the gate (desk chore 10)", () => {
+    beforeAll(async () => {
+      await plantChainHalf(owner, { tenantId: TENANT.here, assetId: ASSET.x, onChainAssetId: ON_CHAIN_SPANS.treePages.from });
+    });
+    afterAll(async () => {
+      await owner.query(`delete from chain_assets where asset_id = $1`, [ASSET.x]);
+    });
+
     const page = (person: Person | null, assetId: string, offeringId: string, query: Query = {}) =>
       open("assets/[assetId]/offerings/[offeringId]/publish/page", person, { slug: SLUG.here, assetId, offeringId }, query);
     const action = async () => (await moved<{ publishDraft: Action }>("assets/[assetId]/actions")).publishDraft;
@@ -976,6 +988,27 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
           TENANT.here,
           rows.map((row) => row.version),
         ]);
+      }
+    });
+
+    it("desk chore 10 (addendum 1, G): an asset not on chain, with nothing on the shelf either, draws the chain's sentence alone — the asset's fact before the operator's shelf", async () => {
+      const { rows } = await owner.query<{ version: string }>(
+        `update rulesets set status = 'archived' where tenant_id = $1 and status = 'available' returning version`,
+        [TENANT.here],
+      );
+      await owner.query(`delete from chain_assets where asset_id = $1`, [ASSET.x]);
+      try {
+        expect(rows.length, "the shelf held versions to take off").toBeGreaterThan(0);
+        const html = await page("owner", ASSET.x, OFFERING.draft);
+        expect(words(html)).toContain(banner("offering_not_on_chain"));
+        expect(words(html).join("\n")).not.toContain("Compile a ruleset first");
+        expect(actionForms(html)).toEqual([]);
+      } finally {
+        await owner.query(`update rulesets set status = 'available' where tenant_id = $1 and version = any($2::text[])`, [
+          TENANT.here,
+          rows.map((row) => row.version),
+        ]);
+        await plantChainHalf(owner, { tenantId: TENANT.here, assetId: ASSET.x, onChainAssetId: ON_CHAIN_SPANS.treePages.from });
       }
     });
 
@@ -1099,6 +1132,8 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
       { value: "forbid", checked: false, sentence: "forbid: no person may hold both; an invitation or acceptance that would make it so is refused" },
     ]);
     expect(html).toMatch(/<textarea[^>]*name="reason"[^>]*required=""/);
+    // THE FLOOR'S COURTESY (desk chore 10, ruling 3.4): ten characters at least — the platform is the gate.
+    expect(html).toMatch(/<textarea(?=[^>]*\bname="reason")(?=[^>]*\bminLength="10")[^>]*>/);
     expect(html).toMatch(/<button[^>]*type="submit"[^>]*>Record policy<\/button>/);
     expect(anchors(html)).toContainEqual([seatsUrl, "Cancel"]);
     // THE VERSION THE PAGE SHOWS rides hidden (W4's review): the act refuses a press made after someone else recorded.
@@ -1130,10 +1165,20 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
 
   it("a blank reason goes back to the form with its sentence, and nothing is recorded; a word that is neither goes back too", async () => {
     const carried = formOf(await openPolicy("martin"));
-    expect(await postPolicy("martin", { ...carried, duties: "forbid", reason: "   " })).toBe(`${policyUrl}?msg=policy_reason`);
-    expect(words(await openPolicy("martin", W.assets.a.id, { msg: "policy_reason" }))).toContain("a reason is required — nothing was recorded");
-    expect(await postPolicy("martin", { ...carried, duties: "allow", reason: "a reason" })).toBe(`${policyUrl}?msg=policy_invalid`);
-    expect(await versions()).toEqual([{ version: 1, duties: "permit", reason: "the default, written by a test" }]);
+    // A REGRESSION HERE WRITES (rule 10): a reason the floor should refuse would record a version — so whatever this
+    // test reaches, it leaves A at v1 for the next.
+    try {
+      expect(await postPolicy("martin", { ...carried, duties: "forbid", reason: "   " })).toBe(`${policyUrl}?msg=policy_reason`);
+      expect(words(await openPolicy("martin", W.assets.a.id, { msg: "policy_reason" }))).toContain(
+        "a reason is required — at least ten characters; nothing was recorded",
+      );
+      // NINE CHARACTERS, THE SAME ANSWER (desk chore 10, ruling 3.4): the platform's floor, said by the same sentence.
+      expect(await postPolicy("martin", { ...carried, duties: "forbid", reason: "ninechars" })).toBe(`${policyUrl}?msg=policy_reason`);
+      expect(await postPolicy("martin", { ...carried, duties: "allow", reason: "a reason" })).toBe(`${policyUrl}?msg=policy_invalid`);
+      expect(await versions()).toEqual([{ version: 1, duties: "permit", reason: "the default, written by a test" }]);
+    } finally {
+      await resetPolicies(w4owner, W);
+    }
   });
 
   it("success lands on the seats page with the banner's code and the version — the record is the act's, the recorder the session's", async () => {
@@ -1170,7 +1215,7 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
  * duties world under `d07e4a06` (rule 27): Nadia B's issuer seat and nothing
  * else; Priya B's mediator; Lee a plain member.
  * ══════════════════════════════════════════════════════════════════════════ */
-describe("W4 — Publish and New offering for the issuer seat on its own asset: Nadia admitted on B and refused on A; a mediator's seat and a plain member refused", () => {
+describe.runIf(UNDER_GATE)("W4 — Publish and New offering for the issuer seat on its own asset: Nadia admitted on B and refused on A; a mediator's seat and a plain member refused — under the gate only: A and B go on chain mid-describe, their ids planted under the gate (desk chore 10)", () => {
   const W = w4World("d07e4a06");
   let w4owner: Pool;
   const slug = W.tenants.halford.slug;
@@ -1224,6 +1269,12 @@ describe("W4 — Publish and New offering for the issuer seat on its own asset: 
     });
   const statusOf = async (offeringId: string) => (await w4owner.query(`select status from offerings where id = $1`, [offeringId])).rows[0]?.status;
   const named = async (name: string) => (await w4owner.query(`select asset_id from offerings where name = $1`, [name])).rows.map((row) => row.asset_id);
+  /**
+   * AN ASSET ON CHAIN, ASKED FOR BY THE TEST THAT STANDS ON IT (desk chore 10): memoised, so a run by name (`-t`) still
+   * finds it; the world is planted without, so the sentence's tests — first in the file — read A and B off chain.
+   */
+  const halves: Partial<Record<"a" | "b", Promise<void>>> = {};
+  const onChain = (asset: "a" | "b"): Promise<void> => (halves[asset] ??= plantW4ChainHalf(w4owner, W, asset));
 
   beforeAll(async () => {
     w4owner = ownerPool();
@@ -1248,6 +1299,43 @@ describe("W4 — Publish and New offering for the issuer seat on its own asset: 
     expect(await named("W4 06 B by Nadia")).toEqual([W.assets.b.id]);
   });
 
+  it("desk chore 10: on an asset not on chain the publish page draws the sentence in place of the form — for Martin on A and for Nadia on B — with Cancel back to the tab; no ruleset, no requirement, no Publish", async () => {
+    for (const [person, asset] of [["martin", "a"], ["nadia", "b"]] as const) {
+      const html = await openPublish(person, asset);
+      expect(words(html), `${person} on ${asset}`).toContain(banner("offering_not_on_chain"));
+      expect(actionForms(html), `${person} on ${asset}: no form`).toEqual([]);
+      expect(radiosOf(html), `${person} on ${asset}: no requirement`).toEqual([]);
+      expect(html, `${person} on ${asset}: no ruleset`).not.toMatch(/name="rulesetVersion"/);
+      expect(anchors(html), `${person} on ${asset}`).toContainEqual([tab(asset), ISSUER_WORDS.cancel]);
+    }
+  });
+
+  it("desk chore 10: a crafted post to publish on an asset not on chain goes back to its publish page with the code — the draft still a draft, nothing published", async () => {
+    // A DRAFT OF ITS OWN on A, so a regression publishes nothing another test stands on.
+    const crafted = W.id("0007", "1a");
+    await w4owner.query(
+      `insert into offerings (id, tenant_id, asset_id, marketplace_id, name, status, price_per_token_minor, currency, tokens_offered)
+       values ($1, $2, $3, $4, $5, 'draft', 100, 'GBP', 10)`,
+      [crafted, W.tenants.halford.id, W.assets.a.id, W.venue.id, `W4 ${W.nn} A crafted`],
+    );
+    try {
+      const posted = await postW("martin", "assets/[assetId]/actions", "publishDraft", {
+        slug,
+        assetId: W.assets.a.id,
+        offeringId: crafted,
+        rulesetVersion: W.ruleset.version,
+        mediatorRequired: "false",
+        mediatorRequirementReason: "a crafted post, the page drew no form",
+      });
+      expect(posted).toBe(`/o/${slug}/assets/${W.assets.a.id}/offerings/${crafted}/publish?msg=offering_not_on_chain`);
+      expect(await statusOf(crafted)).toBe("draft");
+      expect((await w4owner.query(`select 1 from events where stream = $1 and type = 'OfferingPublished'`, [`offering:${crafted}`])).rows).toEqual([]);
+    } finally {
+      await w4owner.query(`delete from events where stream = $1`, [`offering:${crafted}`]);
+      await w4owner.query(`delete from offerings where id = $1`, [crafted]);
+    }
+  });
+
   it("W4 commit 8b: the issuer seat's three pages — New offering, Publish, Tokenize — read its asset alone, never the operator's lists of assets and entities; the owner's entities page asks for them, the counter's control", async () => {
     operatorLists.assets = 0;
     operatorLists.entities = 0;
@@ -1266,7 +1354,11 @@ describe("W4 — Publish and New offering for the issuer seat on its own asset: 
   });
 
   it("R-55 (addendum 2, C): Nadia's publish page draws the one choice, checked, and the sentence beneath it; Martin's — the owner, and A's issuer — draws the two, neither checked, and no sentence", async () => {
+    // ON CHAIN NOW (desk chore 10): the form, not the chain's sentence.
+    await onChain("a");
+    await onChain("b");
     const seat = await openPublish("nadia", "b");
+    expect(words(seat), "an asset on chain draws the form").not.toContain(banner("offering_not_on_chain"));
     expect(radiosOf(seat)).toEqual([{ value: "true", checked: true, sentence: "a mediator is required" }]);
     expect(words(seat)).toContain(banner("offering_requires_mediator"));
     const owner = await openPublish("martin", "a");
@@ -1278,6 +1370,7 @@ describe("W4 — Publish and New offering for the issuer seat on its own asset: 
   });
 
   it("R-55: a crafted *not required* from Nadia's session goes back to her publish page with the ruling's code — never read as *required*; the draft still a draft", async () => {
+    await onChain("b");
     expect(await publish("nadia", "b", { mediatorRequired: "false", mediatorRequirementReason: "a crafted post asks for no review" })).toBe(
       `${publishPageOf("b")}?msg=offering_requires_mediator`,
     );
@@ -1285,6 +1378,7 @@ describe("W4 — Publish and New offering for the issuer seat on its own asset: 
   });
 
   it("Publish: refused on A's draft for Nadia, on B's for B's mediator and for a plain member — each on the tab, the drafts still drafts; admitted for Nadia on B's, live", async () => {
+    await onChain("b");
     expect(await publish("nadia", "a")).toBe(`${tab("a")}&msg=no_tenant`);
     expect(await publish("priya", "b")).toBe(`${tab("b")}&msg=no_tenant`);
     expect(await publish("lee", "b")).toBe(`${tab("b")}&msg=no_tenant`);

@@ -29,7 +29,7 @@
  * — so the issuer seat's writes have something to write on.
  */
 import type { Pool } from "pg";
-import { plantDefaultPolicies } from "@/db/__tests__/helpers";
+import { plantChainHalf, plantDefaultPolicies } from "@/db/__tests__/helpers";
 import { INVESTOR_CATEGORIES } from "@/modules/compliance";
 
 /** The span every W4 world's prefix lies in (rule 27): `d07e4a01`…`d07e4aff`. */
@@ -183,6 +183,19 @@ export async function plantW4World(owner: Pool, w: W4World): Promise<void> {
       [draft.id, H, assets[draft.asset].id, w.venue.id, draft.name, draft.price, draft.tokens, at(6)],
     );
   }
+}
+
+/**
+ * AN ASSET OF THE WORLD ON CHAIN (desk chore 10, addendum 1, D): its complete chain half, through the one helper and
+ * under the gate only (R-6), its on-chain id by the mediation world's formula — 4,100,000,000 + 8 × the prefix's last
+ * four hex digits, A + 1 and B + 2. A W4 prefix's last four are 0x4a01–0x4aff, which no mediation prefix shares, so the
+ * span is this world's (`ON_CHAIN_SPANS`' note). C, ABC's, is never given one.
+ */
+export function w4OnChainId(w: W4World, asset: "a" | "b"): number {
+  return 4_100_000_000 + Number.parseInt(w.prefix.slice(-4), 16) * 8 + (asset === "a" ? 1 : 2);
+}
+export async function plantW4ChainHalf(owner: Pool, w: W4World, asset: "a" | "b"): Promise<void> {
+  await plantChainHalf(owner, { tenantId: w.tenants[w.assets[asset].tenant].id, assetId: w.assets[asset].id, onChainAssetId: w4OnChainId(w, asset) });
 }
 
 /** Records a policy version by the owner's hand, as a test's setup — the next version, `forbid` or `permit`, with its reason. */

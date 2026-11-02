@@ -409,10 +409,11 @@ describe("W3 (d), (e), (f) — seat invitations in platform: the mint, the redee
       await expect(as("martin", minted.invitationId, "   ")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "reason" });
       await expect(as("priya", minted.invitationId, "not mine to withdraw")).rejects.toBeInstanceOf(DeskRefusal);
       expect(await invitation(minted.invitationId)).toMatchObject({ state: "pending" });
-      await as("martin", minted.invitationId, "done");
-      // AN INVITATION NO LONGER PENDING, AND ONE THAT IS NOBODY'S HERE, ARE THE SAME ANSWER.
-      await expect(as("martin", minted.invitationId, "again")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "not-pending" });
-      await expect(as("martin", id("0006", "ee"), "nobody's")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "not-pending" });
+      await as("martin", minted.invitationId, "done with it now");
+      // AN INVITATION NO LONGER PENDING, AND ONE THAT IS NOBODY'S HERE, ARE THE SAME ANSWER — each reason past the floor
+      // (desk chore 10: the reason is judged before the row is read), so each answers for the invitation, not the reason.
+      await expect(as("martin", minted.invitationId, "again, from a stale page")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "not-pending" });
+      await expect(as("martin", id("0006", "ee"), "nobody's invitation")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "not-pending" });
     });
 
     it("revokes a live seat with its reason — revoked_at, revoked_by, the note; SeatRevoked — and the seat is dead to resolveDesk and gone from listStanding", async () => {
@@ -439,8 +440,9 @@ describe("W3 (d), (e), (f) — seat invitations in platform: the mint, the redee
       await expect(as("martin", SEAT.tomA, "")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "reason" });
       await expect(as("priya", SEAT.tomA, "not mine to revoke")).rejects.toBeInstanceOf(DeskRefusal);
       // Another operator's seat is not live HERE; a revoked one is not live at all.
-      await expect(as("martin", SEAT.adeC, "not ours", SLUG.halford, ASSET.c)).rejects.toMatchObject({ name: "SeatActRefusal", reason: "not-live" });
-      await expect(as("martin", SEAT.revokedA, "again")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "not-live" });
+      // Each reason past the floor (desk chore 10), so each answers for the seat, not the reason.
+      await expect(as("martin", SEAT.adeC, "not ours to revoke", SLUG.halford, ASSET.c)).rejects.toMatchObject({ name: "SeatActRefusal", reason: "not-live" });
+      await expect(as("martin", SEAT.revokedA, "again, from a stale page")).rejects.toMatchObject({ name: "SeatActRefusal", reason: "not-live" });
       const { rows } = await owner.query(`select id from seats where id = any($1::uuid[]) and revoked_at is null order by id`, [[SEAT.tomA, SEAT.adeC]]);
       expect(rows.map((row: { id: string }) => row.id)).toEqual([SEAT.tomA, SEAT.adeC].sort());
     });

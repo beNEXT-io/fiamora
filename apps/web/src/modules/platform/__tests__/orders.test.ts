@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
-import { ownerPool, plantDefaultPolicy } from "@/db/__tests__/helpers";
+import { ON_CHAIN_SPANS, ownerPool, plantChainHalf, plantDefaultPolicy } from "@/db/__tests__/helpers";
+import { UNDER_GATE } from "@/test/gate";
 import { archiveRuleset, compileRuleset, evaluate, resolveDefinitions } from "@/modules/compliance";
 import { moneyFromMinorUnits } from "@/modules/ledger";
 import {
@@ -57,7 +58,11 @@ const STRANGER = {
   order: "7777ee08-7777-4777-8777-777777777777",
 };
 
-describe("submitOrder", () => {
+/**
+ * UNDER THE GATE ONLY (desk chore 10): every order here stands on a live offering, and an offering is published only
+ * on an asset that is on chain — whose on-chain id is planted under the gate alone (R-6).
+ */
+describe.runIf(UNDER_GATE)("submitOrder — under the gate only: its offerings publish on an asset on chain, whose id is planted under the gate (R-6)", () => {
   let owner: Pool;
   beforeAll(async () => {
     owner = ownerPool();
@@ -240,18 +245,27 @@ describe("submitOrder", () => {
    * BOTH HALVES, because both are load-bearing — since #116 an asset carries an
    * on-chain id from the moment `create_asset` confirms, so a row with an id and
    * a non-complete state is an asset that exists on chain holding nothing.
+   *
+   * THE ONE HELPER (desk chore 10): `plantChainHalf`, its id the next of this file's span (`ON_CHAIN_SPANS.orders`),
+   * never reused in a run. Planted by `aLiveOffering` before the publish — which since desk chore 10 refuses an asset
+   * that is not on chain — so every live offering here stands on one.
    */
+  let nextOnChainId: number = ON_CHAIN_SPANS.orders.from;
   async function completeChainHalf(assetId: string): Promise<void> {
-    await owner.query(
-      `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
-       values ($1, $2, 'ZZORDERS01', 1000, 'complete', 77)`,
-      [TENANT, assetId],
-    );
+    // ONE HALF PER ASSET (`chain_assets_asset_key`): a second live offering of the same asset stands on the first's.
+    if ((await rowsOf(`select 1 from chain_assets where asset_id = $1`, [assetId])).length > 0) return;
+    const onChainAssetId = nextOnChainId++;
+    if (onChainAssetId > ON_CHAIN_SPANS.orders.to) throw new Error("orders.test has used its on-chain span (ON_CHAIN_SPANS.orders)");
+    await plantChainHalf(owner, { tenantId: TENANT, assetId, onChainAssetId });
   }
 
-  /** A live offering of `tokens` tokens at £1.00 each, under the issuer's requirement (W1) — not required unless told. */
+  /**
+   * A live offering of `tokens` tokens at £1.00 each, under the issuer's requirement (W1) — not required unless told —
+   * PUBLISHED THROUGH THE ACT on an asset given its complete chain half first (desk chore 10).
+   */
   async function aLiveOffering(tokens: bigint, rulesetVersion: string, requirement: Requirement = NOT_REQUIRED): Promise<string> {
     const offeringId = await aDraftOffering(tokens);
+    await completeChainHalf(await assetOf(offeringId));
     await publishOffering({
       tenantId: TENANT,
       actorUserId: ACTOR,
@@ -271,6 +285,20 @@ describe("submitOrder", () => {
   async function aPreW1Offering(tokens: bigint, rulesetVersion: string): Promise<string> {
     const offeringId = await aDraftOffering(tokens);
     await owner.query(`update offerings set status = 'live', ruleset_version = $2 where id = $1`, [offeringId, rulesetVersion]);
+    return offeringId;
+  }
+
+  /**
+   * AN OFFERING LIVE SINCE BEFORE DESK CHORE 10, ON AN ASSET NOT ON CHAIN — Series C's state on the founder's database:
+   * published, its requirement pinned, before publication asked the interlock's question. Put live by the owner's hand,
+   * because the publish now refuses it (addendum 1, C). It is the one state in which the interlock can still refuse.
+   */
+  async function aLiveOfferingBeforeTheGate(tokens: bigint, rulesetVersion: string): Promise<string> {
+    const offeringId = await aDraftOffering(tokens);
+    await owner.query(
+      `update offerings set status = 'live', ruleset_version = $2, mediator_required = false, mediator_requirement_reason = $3 where id = $1`,
+      [offeringId, rulesetVersion, NOT_REQUIRED.mediatorRequirementReason],
+    );
     return offeringId;
   }
 
@@ -695,8 +723,6 @@ describe("submitOrder", () => {
       // B23's established heal, fired by a client on the same idempotent key.
       const offeringId = await aLiveOffering(100n, await aRuleset());
       await aParticipant();
-      const assetId = await assetOf(offeringId);
-      await completeChainHalf(assetId);
 
       const first = await invest(offeringId, "10", "ref-raise-heal");
       expect(first.status).toBe("accepted");
@@ -738,7 +764,6 @@ describe("submitOrder", () => {
       // own letter, never a constant.
       const offeringId = await aLiveOffering(100n, await aRuleset());
       await aParticipant();
-      await completeChainHalf(await assetOf(offeringId));
 
       const first = await invest(offeringId, "10", "ref-verdict-rides");
       expect(first.status).toBe("accepted");
@@ -778,7 +803,6 @@ describe("submitOrder", () => {
       // settle. The guard is the same one the posting above sits behind.
       const offeringId = await aLiveOffering(100n, await aRuleset());
       await aParticipant();
-      await completeChainHalf(await assetOf(offeringId));
 
       const [verdict] = await rowsOf<{ id: string }>(
         `insert into verdicts (tenant_id, subject_id, action, allowed, reasons, ruleset_version, context)
@@ -808,7 +832,13 @@ describe("submitOrder", () => {
       // The interlock working ON THE HEAL PATH. No completed chain half, so
       // `settle` refuses `AssetNotOnChain` — and that must not disturb an order
       // that is already accepted and already posted.
-      const offeringId = await aLiveOffering(100n, await aRuleset());
+      //
+      // ON AN OFFERING PUT LIVE BY THE OWNER'S HAND (desk chore 10, addendum 1, C):
+      // since desk chore 10 a draft publishes only on an asset that is on chain, so
+      // the act cannot make this state. An offering live from before the gate on an
+      // asset never tokenised — Series C's state on the founder's database — is the
+      // one state in which the interlock can still refuse, and this test stands on it.
+      const offeringId = await aLiveOfferingBeforeTheGate(100n, await aRuleset());
       await aParticipant();
       // Deliberately NO completeChainHalf: the asset has never been tokenized.
 
@@ -1016,7 +1046,6 @@ describe("submitOrder", () => {
     it("(c) a referred order's settle intent carries NO verdict — neither key — its referral names the order and the offering, and its money is posted as ever", async () => {
       const offeringId = await aLiveOffering(100n, await aRuleset(), REQUIRED);
       await aParticipant();
-      await completeChainHalf(await assetOf(offeringId));
 
       const order = await invest(offeringId, "10", "ref-referred");
       expect(order.status, "a referred order is still an accepted order").toBe("accepted");
@@ -1037,7 +1066,6 @@ describe("submitOrder", () => {
     it("(c) a cleared order's settle intent carries its verdict and its outcome, and its referral says cleared", async () => {
       const offeringId = await aLiveOffering(100n, await aRuleset(), NOT_REQUIRED);
       await aParticipant();
-      await completeChainHalf(await assetOf(offeringId));
 
       const order = await invest(offeringId, "10", "ref-cleared");
       expect(await settleParams(order.orderId)).toMatchObject({ verdictId: await verdictOf(order.orderId), outcome: "approved" });
@@ -1065,7 +1093,6 @@ describe("submitOrder", () => {
       const required = await aLiveOffering(100n, ruleset, REQUIRED);
       const notRequired = await anotherOffering(required, 100n, ruleset, NOT_REQUIRED);
       await aParticipant();
-      await completeChainHalf(await assetOf(required));
 
       // BOTH DIRECTIONS, so an asset-wide pick — either offering, by any order — is wrong for one of them.
       const referred = await invest(required, "10", "ref-two-regimes-1");
@@ -1082,7 +1109,6 @@ describe("submitOrder", () => {
       // the gateway the INVEST verdict a person was meant to replace.
       const offeringId = await aLiveOffering(100n, await aRuleset(), REQUIRED);
       await aParticipant();
-      await completeChainHalf(await assetOf(offeringId));
 
       const first = await invest(offeringId, "10", "ref-referred-heal");
       await owner.query(`delete from chain_jobs where kind = 'settle' and tenant_id = $1`, [TENANT]);

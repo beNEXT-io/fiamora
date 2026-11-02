@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { UNDER_GATE } from "@/test/gate";
 import { plantDefaultPolicies, plantDefaultPolicy } from "../../../scripts/_default-policy.mjs";
 
 /**
@@ -9,6 +10,57 @@ import { plantDefaultPolicies, plantDefaultPolicy } from "../../../scripts/_defa
  * `AssetPolicyMissing`; a planter that skipped this would plant a fault.
  */
 export { plantDefaultPolicies, plantDefaultPolicy };
+
+/**
+ * ON-CHAIN IDS ARE GLOBAL (rule 27): every span a planter takes, named here beside the helper so the next planter sees
+ * them (desk chore 10, addendum 1, D). The column is the chain's `u32` (0035), and `chain_assets_on_chain_id_key` is the
+ * live guard behind this list — two planters on one id fail loudly at the insert, never quietly share it.
+ *
+ *   4,100,000,000 + 8 × (the prefix's last four hex) + 1…7   the worlds: the mediation world's (`mediation-world.ts`), and
+ *                                                            the W4 world's by the same formula (`w4-world.ts`, 0x4a01–0x4aff)
+ *   4,150,000,000 – 4,150,000,999                            `offerings.test.ts`
+ *   4,150,001,000 – 4,150,001,999                            `orders.test.ts`
+ *   4,150,002,000 – 4,150,002,999                            `tree-pages.test.tsx`'s own asset
+ *   4,200,000,000 – 4,209,999,999                            the smoke (`smoke.mjs`)
+ *   from 1, below the largest it finds                       the fixture's chain layer (`fixture-desk.mjs`)
+ *   8,100 – 8,411, and 4,270,000 + a lane                    the gateway crate's own tests
+ *   below 10,000, literal                                    the older files' own plants, not through this helper —
+ *                                                            seam.test and reads.test 42, reads.test 77, 9, 11, 55, 56,
+ *                                                            settlement-refusal 71, settlement-verdict 9138, and the
+ *                                                            scripts' tests 9201, 9301 — each swept by its own file; serial files keep the
+ *                                                            shared 42 apart (R-57's shape, desk chore 10's review)
+ */
+export const ON_CHAIN_SPANS = {
+  offerings: { from: 4_150_000_000, to: 4_150_000_999 },
+  orders: { from: 4_150_001_000, to: 4_150_001_999 },
+  treePages: { from: 4_150_002_000, to: 4_150_002_999 },
+} as const;
+
+/** The lowest and highest id a test planter may take: above every real chain's and the fixture's, inside the `u32`. */
+const PLANTED_ID_FLOOR = 4_100_000_000;
+const PLANTED_ID_CEILING = 4_294_967_295;
+
+/**
+ * AN ASSET ON CHAIN, AS THE INTERLOCK ASKS IT (desk chore 10, stop 7): a `chain_assets` row at `complete` WITH its
+ * on-chain id — the one state in which `settle` raises and `publishOffering` admits. A test about another state
+ * plants this and spoils it (`update … set burst_state, on_chain_asset_id`), as `seam.test.ts` does. UNDER THE GATE
+ * ONLY (R-6): a gateway's seat catalogue reads every id it finds, on whatever database the suite runs. The id is the
+ * caller's, from its own span above; one outside every planter's range is refused here, before anything is written.
+ */
+export async function plantChainHalf(owner: Pool, half: { tenantId: string; assetId: string; onChainAssetId: number }): Promise<void> {
+  if (!UNDER_GATE) {
+    throw new Error("a chain half's on-chain id is planted under the gate only — a gateway's seat catalogue reads every id it finds (R-6)");
+  }
+  if (!Number.isInteger(half.onChainAssetId) || half.onChainAssetId < PLANTED_ID_FLOOR || half.onChainAssetId > PLANTED_ID_CEILING) {
+    throw new Error(`on-chain id ${half.onChainAssetId} is outside every test span (${PLANTED_ID_FLOOR}–${PLANTED_ID_CEILING}; ON_CHAIN_SPANS)`);
+  }
+  const { rowCount } = await owner.query(
+    `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id, completed_at)
+     select tenant_id, id, $3, least(total_supply, 100000000), 'complete', $4, now() from assets where id = $2 and tenant_id = $1`,
+    [half.tenantId, half.assetId, `ZZ${half.onChainAssetId}`, half.onChainAssetId],
+  );
+  if (rowCount !== 1) throw new Error(`no asset ${half.assetId} under tenant ${half.tenantId} to give a chain half`);
+}
 
 /**
  * Test connections. Two roles, mirroring ADR-0010:

@@ -4729,6 +4729,25 @@ export class IssuerSeatRequiresMediatorError extends Error {
 }
 
 /**
+ * A DRAFT PUBLISHES ONLY ON AN ASSET THAT IS ON CHAIN (desk chore 10, R-56; the founder's ruling 3.1): the settle
+ * interlock's own question, asked at publication (`ChainSeam.assetOnChain`). An order under an offering on an asset
+ * whose chain half is not complete would be accepted and its money posted, and its settlement refused
+ * `AssetNotOnChain` with no re-raise built (ruling 18) — a promise the chain could not keep. `publishOffering` throws
+ * it before the ruleset is read or anything is written: the draft stays a draft, for the owner and the seat alike —
+ * the asset's fact, not the reader's. Named apart from the seam's `AssetNotOnChain` code, which is the settle door's.
+ */
+export class OfferingAssetNotOnChainError extends Error {
+  readonly name = "OfferingAssetNotOnChainError";
+  readonly offeringId: string;
+  readonly assetId: string;
+  constructor(offeringId: string, assetId: string) {
+    super(`Offering ${offeringId} cannot be published: its asset ${assetId} is not on chain — an order under it could not settle until it is.`);
+    this.offeringId = offeringId;
+    this.assetId = assetId;
+  }
+}
+
+/**
  * Offering statuses that count against an asset's supply: everything ever
  * published. Drafts are excluded deliberately — an operator may sketch more
  * than exists, and publishing is where reality is enforced.
@@ -4900,6 +4919,10 @@ export interface PublishOfferingResult {
  * where the seat alone admitted the actor, *not required* is refused by name
  * (`IssuerSeatRequiresMediatorError`) before anything else is asked. The
  * owner's and an admin's path is unchanged.
+ *
+ * ON AN ASSET THAT IS ON CHAIN (desk chore 10, R-56): then the settle
+ * interlock's own question, `ChainSeam.assetOnChain` — where the asset's chain
+ * half is not complete, `OfferingAssetNotOnChainError`, nothing written.
  */
 export async function publishOffering(request: unknown): Promise<PublishOfferingResult> {
   const input = parse(publishOfferingSchema, request);
@@ -4913,6 +4936,13 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
   // R-55, RULED (addendum 2, A–B): an issuer seat publishes with a mediator required; the owner or an admin alone may
   // publish *not required*. Refused here, before the ruleset is read or anything written — never flipped to required.
   if (standing === "issuer" && !input.mediatorRequired) throw new IssuerSeatRequiresMediatorError(input.offeringId);
+  // ON CHAIN, OR NOT PUBLISHED (desk chore 10, R-56): the settle interlock's own question, asked here — the asset's fact,
+  // for every reader alike. Before the ruleset is read and outside the transaction: a chain half only moves forward to
+  // `complete`, so an asset found on chain stays on chain. Before the *already live* branch too, so a repeat of an
+  // offering put live before this gate on an asset not on chain is refused by name; no page reaches it (addendum 1, K).
+  if (!(await new ChainSeam().assetOnChain({ tenantId: input.tenantId, assetId: target.assetId }))) {
+    throw new OfferingAssetNotOnChainError(input.offeringId, target.assetId);
+  }
 
   // The publish gate (ADR-0016). Refuses an unknown version and an archived one
   // separately — see `resolveForPublish`, whose docblock also owns the residual
@@ -9145,10 +9175,25 @@ const seatInviteSchema = z.object({
   role: z.enum(SEAT_ROLES),
 });
 
-/** A reason is one sentence, required: blank is no reason (§2). */
-const reasonOf = (reason: string): string => {
+/**
+ * A REASON'S FLOOR, ONE RULE FOR THE THREE REASONS THE DESK'S ACTS RECORD (desk chore 10, stop 4; the founder's ruling
+ * 3.4): the policy's, the revoke's and the withdraw's — at least ten characters after trimming, *to catch a slip of the
+ * keyboard, not to judge*. The forms carry it as `minLength`, a courtesy; the platform is the gate. The desk's other
+ * required texts — the requirement's reason at publication, the audit's notes, the case acts' notes — keep their floor
+ * of one this chore (addendum 1, I).
+ */
+export const REASON_FLOOR = 10;
+
+/** The reason trimmed, or null where it is under the floor — each act refuses in its own family. */
+function pastTheFloor(reason: string): string | null {
   const trimmed = reason.trim();
-  if (trimmed === "") throw new SeatActRefusal("reason");
+  return trimmed.length >= REASON_FLOOR ? trimmed : null;
+}
+
+/** A reason is one sentence, required — at least `REASON_FLOOR` characters after trimming (§2; desk chore 10). */
+const reasonOf = (reason: string): string => {
+  const trimmed = pastTheFloor(reason);
+  if (trimmed === null) throw new SeatActRefusal("reason");
   return trimmed;
 };
 
@@ -9818,8 +9863,9 @@ export async function recordPolicy(
   const wanted = z.string().uuid().safeParse(assetId);
   if (!wanted.success) throw new DeskRefusal();
   const input = parse(policyRecordSchema, request);
-  const reason = input.reason.trim();
-  if (reason === "") throw new PolicyActRefusal("reason");
+  // THE REASON'S FLOOR (desk chore 10, ruling 3.4): ten characters after trimming, as the seats' acts.
+  const reason = pastTheFloor(input.reason);
+  if (reason === null) throw new PolicyActRefusal("reason");
 
   let version: number;
   try {

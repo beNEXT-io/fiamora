@@ -85,7 +85,7 @@ describe("W3 (i) — the words: one home, read from it, typed nowhere else", () 
       linkGone: "the link was shown once; it is not shown again",
       seat_pending: "an invitation for that address and role is already pending",
       seat_held: "a seat of that role already exists for this address",
-      seat_reason: "a reason is required",
+      seat_reason: "a reason is required — at least ten characters",
       seat_not_live: "that seat is not live",
       seat_not_pending: "that invitation is not pending",
       seat_address: "this invitation is for another address",

@@ -3,7 +3,7 @@ import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { getSession } from "@/auth";
-import { ownsOrAdministers, readDeskOperator, readSeatStrip } from "@/modules/platform";
+import { REASON_FLOOR, ownsOrAdministers, readDeskOperator, readSeatStrip } from "@/modules/platform";
 import { ClearFlash } from "../../../../../../_components/clear-flash";
 import { assetsAt, deskAt, entitiesAt } from "../../../../../../_components/offering-desk";
 import { assetPath, entitiesPath, entityPath, seatsPath } from "../../../../../../_components/operator-form";
@@ -115,9 +115,11 @@ export default async function RevokeSeatPage({
           <input type="hidden" name="assetId" value={asset.id} />
           <input type="hidden" name="act" value="revoke" />
           <input type="hidden" name="seatId" value={seat.seatId} />
+          {/* THE REASON'S FLOOR AS A COURTESY (desk chore 10, ruling 3.4): the platform's number; the platform the gate. */}
           <textarea
             name="reason"
             required
+            minLength={REASON_FLOOR}
             maxLength={1000}
             rows={4}
             placeholder={SEAT_WORDS.revokePlaceholder}

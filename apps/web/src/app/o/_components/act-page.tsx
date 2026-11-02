@@ -21,8 +21,11 @@ export interface ActPageForm {
   note: { name: string; hint: string; required: boolean; max: number } | null;
   /** A period: two date inputs, each with its default (§0.7). */
   dates: { from: { name: string; label: string; value: string }; to: { name: string; label: string; value: string } } | null;
-  /** A text of several lines, its hint the placeholder and the label: the attest page's finding. */
-  text: { name: string; hint: string; max: number } | null;
+  /**
+   * A text of several lines, its hint the placeholder and the label: the attest page's finding, the policy page's
+   * reason. `min`, where the act has a floor, is the field's courtesy (desk chore 10: the policy's `REASON_FLOOR`).
+   */
+  text: { name: string; hint: string; max: number; min?: number } | null;
   hours: { default: number; max: number; hint: string } | null;
   /**
    * A choice of a few, each its sentence beside it — the duties policy's two words (SPEC-0005 W4, ruling 6.4): the
@@ -138,6 +141,7 @@ export function ActPage({
           <textarea
             name={form.text.name}
             required
+            minLength={form.text.min}
             maxLength={form.text.max}
             rows={3}
             aria-label={form.text.hint}
