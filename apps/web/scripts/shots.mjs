@@ -3759,14 +3759,15 @@ const W4_PEOPLE = [
  * the run makes on Walkthrough through its own New offering form (`makeDc10Draft`, in a page of its own), then that
  * draft's publish page — the sentence in place of the form, Cancel back to the tab; the draft and its `OfferingCreated`
  * removed by the owner's hand after the picture, its absence then asked by its name (rule 10). dc10-02 and dc10-03: the
- * policy page, and Tom's auditor seat's revoke page on Walkthrough, each pressed with a nine-character reason. A browser
- * honours the field's `minLength` and never sends nine characters, so these two press PAST THE COURTESY — the form's
- * validation turned off, as a forged post is — and what is photographed is the platform's own refusal; each `after`
- * asks that nothing was recorded. The fixture's ids are read from `deskFixture()`, never typed (rule 15).
+ * policy page, and the revoke page of an auditor seat staged for Priya on Walkthrough for this picture alone, each
+ * pressed with a nine-character reason. A browser honours the field's `minLength` and never sends nine characters, so
+ * these two press PAST THE COURTESY — the form's validation turned off, as a forged post is — and what is photographed is
+ * the platform's own refusal. Each `after` asks that nothing was recorded, and a regression is taken back before the run
+ * fails (rule 10): no picture leaves the demo asset under a policy, or a seat of the fixture's revoked. The fixture's ids
+ * are read from `deskFixture()`, never typed (rule 15).
  */
 const FIXTURE_DC10 = deskFixture();
 const DC10_A = `/o/halford-demo/assets/${FIXTURE_DC10.assets.A.id}`;
-const DC10_TOM_ON_A = FIXTURE_DC10.seats.find((seat) => seat.person === "tom" && seat.asset === "A" && seat.role === "auditor").id;
 const DC10_DRAFT = "Walkthrough Ordinaries — the pictures' draft";
 const DC10_NOT_ON_CHAIN = "Publish after the asset is tokenised — an order under this offering could not settle until it is.";
 const DC10_POLICY_FLOOR = "a reason is required — at least ten characters; nothing was recorded";
@@ -3807,18 +3808,85 @@ async function removeDc10Draft() {
   });
 }
 
-/** After dc10-02: nothing recorded — Walkthrough's policy history the fixture's one version. */
+/**
+ * dc10-02's PRESS WRITES IF THE FLOOR REGRESSES (rule 10; desk chore 10's review): Walkthrough's policy versions counted
+ * before it, and after it compared — UNCHANGED, whatever the database's history (a walk may have recorded some). A
+ * regression's versions, and their `AssetPolicyRecorded` events, are taken back before the run fails, so the demo asset
+ * is never left under a policy a picture recorded.
+ */
+let dc10PolicyVersions = null;
+async function countDc10Policy() {
+  dc10PolicyVersions = await withDatabase(async (client) => (await client.query(`select max(version) as top from asset_policies where asset_id = $1`, [FIXTURE_DC10.assets.A.id])).rows[0].top);
+  assert(dc10PolicyVersions !== null, `${A} has no policy version — is the fixture planted?`);
+}
+/**
+ * Takes back any version above the count taken before dc10-02, with its `AssetPolicyRecorded` event — from its `after`
+ * AND from the run's `finally`, because a regressed press lands elsewhere and fails the run before any `after` runs.
+ */
+async function takeBackDc10Policy() {
+  if (dc10PolicyVersions === null) return 0;
+  return withDatabase(async (client) => {
+    const { rows } = await client.query(`select version from asset_policies where asset_id = $1 and version > $2`, [FIXTURE_DC10.assets.A.id, dc10PolicyVersions]);
+    if (rows.length > 0) {
+      await client.query(`delete from events where stream = $1 and type = 'AssetPolicyRecorded' and (payload ->> 'version')::int > $2`, [`asset:${FIXTURE_DC10.assets.A.id}`, dc10PolicyVersions]);
+      await client.query(`delete from asset_policies where asset_id = $1 and version > $2`, [FIXTURE_DC10.assets.A.id, dc10PolicyVersions]);
+    }
+    return rows.length;
+  });
+}
 async function noPolicyRecorded(_page, where) {
-  const versions = await withDatabase(async (client) => (await client.query(`select version from asset_policies where asset_id = $1`, [FIXTURE_DC10.assets.A.id])).rows.length);
-  assert(versions === 1, `${where}: a nine-character reason recorded a policy — ${versions} versions on ${A}`);
-  log(`✓ the nine-character policy reason recorded nothing — ${A} at v1`);
+  const recorded = await takeBackDc10Policy();
+  assert(recorded === 0, `${where}: a nine-character reason recorded ${recorded} policy version(s) on ${A} — taken back, and the run fails`);
+  log(`✓ the nine-character policy reason recorded nothing — ${A} still at v${dc10PolicyVersions}`);
 }
 
-/** After dc10-03: nothing revoked — Tom's auditor seat on Walkthrough still live. */
-async function tomStillSeated(_page, where) {
-  const live = await withDatabase(async (client) => (await client.query(`select 1 from seats where id = $1 and revoked_at is null`, [DC10_TOM_ON_A])).rows.length);
-  assert(live === 1, `${where}: a nine-character reason ended Tom's auditor seat on ${A}`);
-  log(`✓ the nine-character revoke reason ended nothing — Tom's auditor seat on ${A} still live`);
+/**
+ * dc10-03's SEAT OF ITS OWN (rule 10; desk chore 10's review): Priya's auditor seat on Walkthrough, staged in the
+ * fixture's seats' group past the other stagings (`c8`, `c9`) and removed by its id after the picture, its absence then
+ * asked broader than the delete — so a regression of the floor revokes nothing the fixture or the demo stands on.
+ */
+const DC10_SEAT = { id: "de5cf1a7-0009-4000-8000-0000000000d1", note: "staged by the shots for dc10-03, and removed after it" };
+async function stageDc10Seat() {
+  await withDatabase(async (client) => {
+    const { rows } = await client.query(
+      `select a.tenant_id, a.id as asset_id, priya.id as priya, martin.id as martin
+         from assets a join users priya on priya.email = 'priya@halford.demo' join users martin on martin.email = 'martin@halford.demo'
+        where a.id = $1`,
+      [FIXTURE_DC10.assets.A.id],
+    );
+    assert(rows.length === 1, `no ${A}, Priya or Martin to stage dc10-03's seat with — is the fixture planted?`);
+    // ON THE FIXTURE'S CLOCK, a minute after its last grant: the revoke page draws the grant's time, so a run's own
+    // clock would change the picture's bytes on every run.
+    const grantedAt = new Date(Math.max(...FIXTURE_DC10.seats.map((seat) => Date.parse(seat.grantedAt))) + 60_000).toISOString();
+    await client.query(
+      `insert into seats (id, tenant_id, asset_id, user_id, role, granted_by, granted_at, note) values ($1, $2, $3, $4, 'auditor', $5, $6, $7)`,
+      [DC10_SEAT.id, rows[0].tenant_id, rows[0].asset_id, rows[0].priya, rows[0].martin, grantedAt, DC10_SEAT.note],
+    );
+  });
+  log(`staged an auditor seat for Priya on ${A} — for dc10-03 alone`);
+}
+/** Deletes dc10-03's seat by its id, then asks by its id OR a live auditor seat of Priya's on A — broader than the delete. Returns the rows taken. */
+async function unstageDc10Seat() {
+  return withDatabase(async (client) => {
+    // A REGRESSED PRESS revoked it and appended `SeatRevoked`: that event goes with the seat a picture staged.
+    await client.query(`delete from events where type = 'SeatRevoked' and payload ->> 'seatId' = $1`, [DC10_SEAT.id]);
+    const { rowCount } = await client.query(`delete from seats where id = $1`, [DC10_SEAT.id]);
+    const { rows } = await client.query(
+      `select s.id from seats s join users u on u.id = s.user_id
+        where s.id = $1 or (s.asset_id = $2 and u.email = 'priya@halford.demo' and s.role = 'auditor' and s.revoked_at is null)`,
+      [DC10_SEAT.id, FIXTURE_DC10.assets.A.id],
+    );
+    assert(rows.length === 0, `dc10-03's staged seat outlived its picture: ${rows.length} seat(s)`);
+    return rowCount ?? 0;
+  });
+}
+/** After dc10-03: nothing revoked — the staged seat still live — and then it is removed. */
+async function stagedSeatStillLive(_page, where) {
+  const live = await withDatabase(async (client) => (await client.query(`select 1 from seats where id = $1 and revoked_at is null`, [DC10_SEAT.id])).rows.length);
+  const removed = await unstageDc10Seat();
+  assert(live === 1, `${where}: a nine-character reason ended the staged seat`);
+  assert(removed === 1, `${where}: the staged seat was not the one row removed after its picture: ${removed}`);
+  log(`✓ the nine-character revoke reason ended nothing — the staged seat live, then removed by its id`);
 }
 
 const DC10_PEOPLE = [
@@ -3845,6 +3913,7 @@ const DC10_PEOPLE = [
       },
       {
         name: "dc10-02-martin-asset-a-policy-page-reason-under-ten",
+        before: countDc10Policy,
         path: () => `${DC10_A}/seats/policy`,
         status: 200,
         submit: { fields: { reason: "ninechars" }, check: { duties: "forbid" }, button: "Record policy", lands: "policy_reason", pastTheCourtesy: true },
@@ -3854,12 +3923,13 @@ const DC10_PEOPLE = [
       },
       {
         name: "dc10-03-martin-asset-a-revoke-page-reason-under-ten",
-        path: () => `${DC10_A}/seats/${DC10_TOM_ON_A}/revoke`,
+        before: stageDc10Seat,
+        path: () => `${DC10_A}/seats/${DC10_SEAT.id}/revoke`,
         status: 200,
         submit: { fields: { reason: "ninechars" }, button: "Revoke the seat", lands: "seat_reason", pastTheCourtesy: true },
         contains: [DC10_SEAT_FLOOR],
         never: ABC_ONLY,
-        after: tomStillSeated,
+        after: stagedSeatStillLive,
       },
     ],
   },
@@ -4069,6 +4139,7 @@ try {
   if ((await unplantInFlight()) > 0) log(`removed the chain row planted on ${C}, left by an interrupted run`);
   // THE PICTURES' DRAFT ON WALKTHROUGH (desk chore 10, dc10-01), left by a run interrupted before its `after`: removed first.
   if (DC10_RUN && (await removeDc10Draft()) > 0) log(`removed ${DC10_DRAFT}, left by an interrupted run`);
+  if (DC10_RUN && (await unstageDc10Seat()) > 0) log(`removed dc10-03's staged seat on ${A}, left by an interrupted run`);
   if (CHAIN_RUN) {
     // THE EXCEPTION ON B, left by a run interrupted before its picture's `after` (desk chore 7, dc7-07): put right first, and said.
     const put = await unplantException();
@@ -4270,6 +4341,22 @@ try {
       console.error(`✗ ${DC10_DRAFT} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
       process.exitCode = 1;
     });
+    await unstageDc10Seat().catch((cause) => {
+      console.error(`✗ dc10-03's staged seat on ${A} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+      process.exitCode = 1;
+    });
+    // A REGRESSED dc10-02 FAILS BEFORE ITS `after`: whatever it recorded on the demo asset is taken back here, and said.
+    await takeBackDc10Policy()
+      .then((taken) => {
+        if (taken > 0) {
+          console.error(`✗ dc10-02's press recorded ${taken} policy version(s) on ${A} — taken back by the run's finally`);
+          process.exitCode = 1;
+        }
+      })
+      .catch((cause) => {
+        console.error(`✗ ${A}'s policy may be left as a picture recorded it: ${cause instanceof Error ? cause.message : cause}`);
+        process.exitCode = 1;
+      });
   }
   if (CHAIN_RUN) {
     // THE GATEWAY'S ROW HELD FOR A PICTURE THAT FAILED BEFORE ITS `after` (chain chore 3): put back, whatever happened.

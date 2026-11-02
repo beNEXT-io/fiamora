@@ -76,10 +76,16 @@
  * `compileRuleset` and `applyCaseOutcome` run as the app's role in
  * transactions of their own, so a fixture that called them could not keep its
  * one-transaction promise — a failure after them would leave half a demo
- * behind. The rows have the modules' shapes, and the invariants
+ * behind. The rows have the modules' shapes, and two of the invariants
  * `publishOffering` enforces are checked here before the tranche is written:
  * the asset's denomination is the tranche's currency, and the published
- * allocations of A plus this one stay within A's supply.
+ * allocations of A plus this one stay within A's supply. NOT THE THIRD, since
+ * desk chore 10 (R-56): an offering publishes only on an asset that is on
+ * chain, and A has no chain row on the plain fixture (`FIXTURE_CHAIN` gives one
+ * to Riverside alone). The tranche is planted live anyway, as an offering live
+ * from before the gate — the state R-56 leaves standing (ruling 3.2): an order
+ * under it is accepted, its money posted, and its settlement refused
+ * `AssetNotOnChain`, as Series C's would be until its asset is tokenised.
  *
  * W3 ADDS TWO ROWS AT ABC (the order §4.14): a pending seat invitation —
  * Ade O. invites Priya to Cinecity Fund units as its auditor — whose expiry
@@ -1437,7 +1443,9 @@ export async function plantPlatformLayer(client, fixture) {
   if (!tranche) {
     // `publishOffering`'s invariants, before the row is written: the asset is
     // denominated in the tranche's currency, and what is published of it plus
-    // this tranche stays within its supply (ADR-0012 invariants 1 and 4).
+    // this tranche stays within its supply (ADR-0012 invariants 1 and 4). Not
+    // desk chore 10's — A is not on chain here; the tranche stands as an
+    // offering live from before the gate (R-56; see the docblock above).
     const held = await one(`select total_supply::text as supply, denomination_currency as currency from assets where id = $1`, [asset.id]);
     if (held.currency !== offering.currency) {
       throw new Error(`${asset.name} is denominated in ${held.currency}, not ${offering.currency} — the tranche would be refused at publish`);

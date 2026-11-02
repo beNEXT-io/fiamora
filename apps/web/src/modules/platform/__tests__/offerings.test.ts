@@ -434,6 +434,71 @@ describe("offerings", () => {
       expect(rows[0]).toEqual({ status: "live" });
       expect(await publishedEvents(offeringId)).toBe(1);
     });
+
+    // THE ORDERINGS THE GATE RELIES ON, PINNED (desk chore 10's review): before the ruleset is read, and before the
+    // *already live* branch — so moving the question later would turn these red.
+    it("asks before the shelf: an unknown or an archived ruleset on an asset not on chain is refused as not on chain — the asset's fact first", async () => {
+      const archived = await aRuleset();
+      await archiveRuleset({ tenantId: TENANT_ONE, actorUserId: ACTOR, version: archived });
+      const assetId = await anAsset(1000n);
+      await owner.query(`delete from chain_assets where asset_id = $1`, [assetId]);
+      const offeringId = await aDraft(assetId, 100n);
+      for (const rulesetVersion of ["1999-01-01.1", archived]) {
+        await expect(
+          publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion, ...NOT_REQUIRED }),
+          rulesetVersion,
+        ).rejects.toBeInstanceOf(OfferingAssetNotOnChainError);
+      }
+    });
+
+    it("asks before the *already live* branch: a repeat for an offering put live before the gate, on an asset not on chain, is refused by name — its pin untouched (addendum 1, K)", async () => {
+      const ruleset = await aRuleset();
+      const assetId = await anAsset(1000n);
+      await owner.query(`delete from chain_assets where asset_id = $1`, [assetId]);
+      const offeringId = await aDraft(assetId, 100n);
+      // LIVE BEFORE THE GATE, by the owner's hand — Series C's state.
+      await owner.query(
+        `update offerings set status = 'live', ruleset_version = $2, mediator_required = false, mediator_requirement_reason = $3 where id = $1`,
+        [offeringId, ruleset, NOT_REQUIRED.mediatorRequirementReason],
+      );
+      await expect(
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset, ...NOT_REQUIRED }),
+      ).rejects.toBeInstanceOf(OfferingAssetNotOnChainError);
+      const { rows } = await owner.query(`select status, ruleset_version from offerings where id = $1`, [offeringId]);
+      expect(rows[0]).toEqual({ status: "live", ruleset_version: ruleset });
+    });
+
+    // RULE 16 (desk chore 10's review): the question picks among a tenant's chain rows, so a SIBLING ON CHAIN stands
+    // beside the asset asked about — planted FIRST and the tenant's only row, so a read that lost its asset filter
+    // would reach it whatever its plan — and lends the asset nothing.
+    it("asks about THIS asset alone: a sibling of the same tenant, on chain and planted first, does not lend an asset with no half its own", async () => {
+      const ruleset = await aRuleset();
+      const { legalEntityId } = await createLegalEntity({
+        tenantId: TENANT_ONE,
+        actorUserId: ACTOR,
+        legalName: "Acme Holdings Ltd",
+        entityKind: "company",
+        jurisdiction: "GB",
+        registrationRef: TENANT_ONE.slice(0, 8),
+      });
+      const { assetId: sibling } = await createAsset({
+        tenantId: TENANT_ONE,
+        actorUserId: ACTOR,
+        legalEntityId,
+        name: "Decoy Preference Shares",
+        instrumentType: "equity_share",
+        totalSupply: 1000n,
+      });
+      await onChain(TENANT_ONE, sibling);
+      const assetId = await anAsset(1000n);
+      await owner.query(`delete from chain_assets where asset_id = $1`, [assetId]);
+      const { rows: halves } = await owner.query(`select asset_id from chain_assets where tenant_id = $1`, [TENANT_ONE]);
+      expect(halves, "the sibling's half is the tenant's only chain row").toEqual([{ asset_id: sibling }]);
+      const offeringId = await aDraft(assetId, 100n);
+      await expect(
+        publishOffering({ tenantId: TENANT_ONE, actorUserId: ACTOR, offeringId, rulesetVersion: ruleset, ...NOT_REQUIRED }),
+      ).rejects.toBeInstanceOf(OfferingAssetNotOnChainError);
+    });
   });
 
   describe.runIf(UNDER_GATE)(`ADR-0016: eligibility rides the offering, not the tenant${GATE_ONLY}`, () => {

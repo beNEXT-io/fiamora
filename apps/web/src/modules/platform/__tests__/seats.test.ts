@@ -57,6 +57,7 @@ import {
   DeskRefusal,
   InvalidRequestError,
   IssuerSeatRequiresMediatorError,
+  OfferingAssetNotOnChainError,
   PolicyActRefusal,
   SeatActRefusal,
   SeatRedeemRefusal,
@@ -1346,6 +1347,16 @@ describe.runIf(UNDER_GATE)("W4 — the issuer seat's own writes, the platform's 
       expect(await pinned("b")).toEqual({ status: "draft", mediator_required: false, published: 0 });
     } finally {
       await w4owner.query(`delete from seats where id = $1`, [leeSeat]);
+    }
+  });
+
+  it("desk chore 10 (R-56): the issuer seat's *required* publish on B with B off chain is refused by name — the asset's fact, the seat's standing notwithstanding; the draft still a draft", async () => {
+    await w4owner.query(`delete from chain_assets where asset_id = $1`, [assetOf("b")]);
+    try {
+      await expect(publishAs("nadia", "b", true)).rejects.toBeInstanceOf(OfferingAssetNotOnChainError);
+      expect(await pinned("b")).toEqual({ status: "draft", mediator_required: false, published: 0 });
+    } finally {
+      await plantW4ChainHalf(w4owner, W4, "b");
     }
   });
 

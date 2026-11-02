@@ -24,6 +24,11 @@ export { plantDefaultPolicies, plantDefaultPolicy };
  *   4,200,000,000 – 4,209,999,999                            the smoke (`smoke.mjs`)
  *   from 1, below the largest it finds                       the fixture's chain layer (`fixture-desk.mjs`)
  *   8,100 – 8,411, and 4,270,000 + a lane                    the gateway crate's own tests
+ *   below 10,000, literal                                    the older files' own plants, not through this helper —
+ *                                                            seam.test and reads.test 42, reads.test 77, 9, 11, 55, 56,
+ *                                                            settlement-refusal 71, settlement-verdict 9138, and the
+ *                                                            scripts' tests 9201, 9301 — each swept by its own file; serial files keep the
+ *                                                            shared 42 apart (R-57's shape, desk chore 10's review)
  */
 export const ON_CHAIN_SPANS = {
   offerings: { from: 4_150_000_000, to: 4_150_000_999 },
