@@ -881,8 +881,12 @@ export async function readDeskOperator(desk: Desk): Promise<DeskOperator> {
  * not — an admit-list, so a role nothing checks for admits nothing (R-25).
  */
 export function ownsOrAdministers(desk: Desk): boolean {
-  const input = parse(deskSchema, desk);
-  return input.membership === "owner" || input.membership === "admin";
+  return operatorRole(parse(deskSchema, desk).membership);
+}
+
+/** The admit-list itself, once (rule 9): a desk's membership, or a membership row's role (`assertMemberOrIssuer`). */
+function operatorRole(role: string | null | undefined): boolean {
+  return role === "owner" || role === "admin";
 }
 
 /**
@@ -4443,7 +4447,17 @@ async function findOwnMarketplaceBySlug(
   return rows[0] ?? null;
 }
 
-/** Throws unless `userId` holds a membership in `tenantId`. */
+/**
+ * WHAT ADMITTED THE ACTOR to the issuer seat's own writes (SPEC-0005 W4,
+ * addendum 2, B): the operator's owner or an admin (`operator`); the live
+ * issuer seat on the asset where no owner's or admin's membership does
+ * (`issuer`) — a plain member who also holds the seat is admitted by the seat,
+ * and the action's gate admits it by the seat alone; or a plain membership and
+ * nothing else (`member`), the rule from before seats wrote, which the
+ * action's gate never lets through.
+ */
+type IssuerWriteStanding = "operator" | "issuer" | "member";
+
 /**
  * THE ISSUER SEAT'S OWN WRITES, THE PLATFORM'S HALF (SPEC-0005 W4, ruling 6.5;
  * addendum 1, B): a membership of the tenant, OR a live issuer seat on this
@@ -4453,11 +4467,15 @@ async function findOwnMarketplaceBySlug(
  * operator's. The action's gate (`issuerOrAdminFrom`) is the first door; this
  * is the second, so a seat-only issuer the form admitted is not answered
  * `offering_invalid` by a rule written before seats wrote.
+ *
+ * IT ANSWERS THE STANDING THAT ADMITTED (addendum 2, B), so `publishOffering`
+ * can hold the issuer seat to a mediator required (R-55) — the owner-or-admin
+ * test `ownsOrAdministers` asks of a desk, asked here of the row.
  */
-async function assertMemberOrIssuer(userId: string, tenantId: string, assetId: string): Promise<void> {
+async function assertMemberOrIssuer(userId: string, tenantId: string, assetId: string): Promise<IssuerWriteStanding> {
   const standing = await withUser(userId, async (tx) => ({
     membership: await tx
-      .select({ id: memberships.id })
+      .select({ role: memberships.role })
       .from(memberships)
       .where(and(eq(memberships.userId, userId), eq(memberships.tenantId, tenantId)))
       .limit(1),
@@ -4469,11 +4487,14 @@ async function assertMemberOrIssuer(userId: string, tenantId: string, assetId: s
       )
       .limit(1),
   }));
-  if (!standing.membership[0] && !standing.issuer[0]) {
-    throw new InvalidRequestError("actorUserId is neither a member of tenantId nor the issuer seat on the asset");
-  }
+  const role = standing.membership[0]?.role;
+  if (operatorRole(role)) return "operator";
+  if (standing.issuer[0]) return "issuer";
+  if (role !== undefined) return "member";
+  throw new InvalidRequestError("actorUserId is neither a member of tenantId nor the issuer seat on the asset");
 }
 
+/** Throws unless `userId` holds a membership in `tenantId`. */
 async function assertMembership(userId: string, tenantId: string): Promise<void> {
   const rows = await withUser(userId, (tx) =>
     tx
@@ -4691,6 +4712,23 @@ export class OfferingNameTakenError extends Error {
 }
 
 /**
+ * AN ISSUER SEAT PUBLISHES WITH A MEDIATOR REQUIRED (SPEC-0005 W4, addendum 2;
+ * R-55, ruled by the founder on 2 November 2026): only the operator's owner or
+ * an admin may publish an offering *not required*. `publishOffering` throws it
+ * before the ruleset is read or anything is written — never a silent flip to
+ * *required*: the request is refused and the draft stays a draft. A default for
+ * now, relaxable later (the charter's §16 *Later*).
+ */
+export class IssuerSeatRequiresMediatorError extends Error {
+  readonly name = "IssuerSeatRequiresMediatorError";
+  readonly offeringId: string;
+  constructor(offeringId: string) {
+    super("An issuer seat publishes with a mediator required; only the operator's owner or an admin may publish without.");
+    this.offeringId = offeringId;
+  }
+}
+
+/**
  * Offering statuses that count against an asset's supply: everything ever
  * published. Drafts are excluded deliberately — an operator may sketch more
  * than exists, and publishing is where reality is enforced.
@@ -4857,6 +4895,11 @@ export interface PublishOfferingResult {
  * publishes both read the same sum, both pass the check, and both commit — an
  * oversell that no constraint would catch, because a cross-row SUM cannot be a
  * CHECK. The lock is the invariant; the arithmetic is only its arithmetic.
+ *
+ * THE ISSUER SEAT PUBLISHES WITH A MEDIATOR REQUIRED (W4, addendum 2; R-55):
+ * where the seat alone admitted the actor, *not required* is refused by name
+ * (`IssuerSeatRequiresMediatorError`) before anything else is asked. The
+ * owner's and an admin's path is unchanged.
  */
 export async function publishOffering(request: unknown): Promise<PublishOfferingResult> {
   const input = parse(publishOfferingSchema, request);
@@ -4866,7 +4909,10 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
     tx.select({ assetId: offerings.assetId }).from(offerings).where(eq(offerings.id, input.offeringId)).limit(1),
   );
   if (!target) throw new UnknownOfferingError(input.offeringId);
-  await assertMemberOrIssuer(input.actorUserId, input.tenantId, target.assetId);
+  const standing = await assertMemberOrIssuer(input.actorUserId, input.tenantId, target.assetId);
+  // R-55, RULED (addendum 2, A–B): an issuer seat publishes with a mediator required; the owner or an admin alone may
+  // publish *not required*. Refused here, before the ruleset is read or anything written — never flipped to required.
+  if (standing === "issuer" && !input.mediatorRequired) throw new IssuerSeatRequiresMediatorError(input.offeringId);
 
   // The publish gate (ADR-0016). Refuses an unknown version and an archived one
   // separately — see `resolveForPublish`, whose docblock also owns the residual

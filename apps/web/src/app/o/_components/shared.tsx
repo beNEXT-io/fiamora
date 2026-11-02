@@ -113,6 +113,8 @@ export const BANNERS = {
     tone: "refusal",
     text: "Say whether a mediator reviews every subscription under this offering, and why, in your words — the requirement is pinned with the ruleset and never changes once live.",
   },
+  // SPEC-0005 W4, addendum 2 (R-55, ruled 2 November 2026) — the issuer seat's publish page draws this beneath its one choice.
+  offering_requires_mediator: { tone: "refusal", text: "An issuer seat publishes with a mediator required — the operator may publish without." },
   offering_supply: {
     tone: "refusal",
     text: "That would offer more tokens than the asset has. Reduce the amount, or check what is already published.",

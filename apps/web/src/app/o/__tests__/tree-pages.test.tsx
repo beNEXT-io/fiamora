@@ -993,6 +993,18 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
  * reason, *Record policy*, *Cancel*. Its act answers a refusal on the form and
  * a success on the seats page. The duties world under `d07e4a04` (rule 27).
  * ══════════════════════════════════════════════════════════════════════════ */
+
+/** A page's radios, as a browser reads them: each value, whether it is checked, and the sentence in its label (the policy page's; the publish page's, addendum 2). */
+const radiosOf = (html: string): { value: string; checked: boolean; sentence: string }[] =>
+  [...html.matchAll(/<label\b[^>]*>([\s\S]*?)<\/label>/g)]
+    .map((m) => m[1] ?? "")
+    .filter((label) => /type="radio"/.test(label))
+    .map((label) => ({
+      value: /value="([^"]*)"/.exec(label)?.[1] ?? "",
+      checked: /<input[^>]*\schecked=""/.test(label),
+      sentence: words(label).join(" "),
+    }));
+
 describe("W4 — the policy page: read, and its act posted from its own form", () => {
   const W = w4World("d07e4a04");
   let w4owner: Pool;
@@ -1024,17 +1036,6 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
     }
     throw new Error("the action returned instead of redirecting");
   }
-
-  /** The page's radios, as a browser reads them: each value, whether it is checked, and the sentence in its label. */
-  const radiosOf = (html: string): { value: string; checked: boolean; sentence: string }[] =>
-    [...html.matchAll(/<label\b[^>]*>([\s\S]*?)<\/label>/g)]
-      .map((m) => m[1] ?? "")
-      .filter((label) => /type="radio"/.test(label))
-      .map((label) => ({
-        value: /value="([^"]*)"/.exec(label)?.[1] ?? "",
-        checked: /<input[^>]*\schecked=""/.test(label),
-        sentence: words(label).join(" "),
-      }));
 
   /** The one form on the page, its hidden fields as a browser carries them. */
   const formOf = (html: string): Record<string, string> => {
@@ -1169,7 +1170,7 @@ describe("W4 — Publish and New offering for the issuer seat on its own asset: 
     throw new Error("the action returned instead of redirecting");
   }
 
-  const publish = (person: W4Person, asset: "a" | "b") =>
+  const publish = (person: W4Person, asset: "a" | "b", over: Record<string, string> = {}) =>
     postW(person, "assets/[assetId]/actions", "publishDraft", {
       slug,
       assetId: W.assets[asset].id,
@@ -1177,7 +1178,20 @@ describe("W4 — Publish and New offering for the issuer seat on its own asset: 
       rulesetVersion: W.ruleset.version,
       mediatorRequired: "true",
       mediatorRequirementReason: "this offering's regime requires a review of every subscription",
+      ...over,
     });
+  /** A draft's publish page, as a W4 person reads it. */
+  const publishPageOf = (asset: "a" | "b") => `/o/${slug}/assets/${W.assets[asset].id}/offerings/${W.drafts[asset].id}/publish`;
+  async function openPublish(person: W4Person, asset: "a" | "b"): Promise<string> {
+    const { default: render } = await moved<{ default: Page<{ slug: string; assetId: string; offeringId: string }> }>(
+      "assets/[assetId]/offerings/[offeringId]/publish/page",
+    );
+    who.userId = W.people[person].id;
+    who.email = W.people[person].email;
+    return renderToStaticMarkup(
+      await render({ params: Promise.resolve({ slug, assetId: W.assets[asset].id, offeringId: W.drafts[asset].id }), searchParams: Promise.resolve({}) }),
+    );
+  }
   const draft = (person: W4Person, asset: W4Asset, name: string) =>
     postW(person, "assets/[assetId]/offerings/new/actions", "draftOffering", {
       slug,
@@ -1211,6 +1225,25 @@ describe("W4 — Publish and New offering for the issuer seat on its own asset: 
     for (const name of ["W4 06 A by Nadia", "W4 06 B by Priya", "W4 06 B by Lee"]) expect(await named(name), name).toEqual([]);
     expect(await draft("nadia", "b", "W4 06 B by Nadia")).toBe(`${tab("b")}&msg=offering_created`);
     expect(await named("W4 06 B by Nadia")).toEqual([W.assets.b.id]);
+  });
+
+  it("R-55 (addendum 2, C): Nadia's publish page draws the one choice, checked, and the sentence beneath it; Martin's — the owner, and A's issuer — draws the two, neither checked, and no sentence", async () => {
+    const seat = await openPublish("nadia", "b");
+    expect(radiosOf(seat)).toEqual([{ value: "true", checked: true, sentence: "a mediator is required" }]);
+    expect(words(seat)).toContain(banner("offering_requires_mediator"));
+    const owner = await openPublish("martin", "a");
+    expect(radiosOf(owner)).toEqual([
+      { value: "true", checked: false, sentence: "a mediator is required" },
+      { value: "false", checked: false, sentence: "not required" },
+    ]);
+    expect(words(owner)).not.toContain(banner("offering_requires_mediator"));
+  });
+
+  it("R-55: a crafted *not required* from Nadia's session goes back to her publish page with the ruling's code — never read as *required*; the draft still a draft", async () => {
+    expect(await publish("nadia", "b", { mediatorRequired: "false", mediatorRequirementReason: "a crafted post asks for no review" })).toBe(
+      `${publishPageOf("b")}?msg=offering_requires_mediator`,
+    );
+    expect(await statusOf(W.drafts.b.id)).toBe("draft");
   });
 
   it("Publish: refused on A's draft for Nadia, on B's for B's mediator and for a plain member — each on the tab, the drafts still drafts; admitted for Nadia on B's, live", async () => {

@@ -9,6 +9,7 @@ import { assetsAt, deskAt, entitiesAt } from "../../../../../../_components/offe
 import { admitted, assetPath, entitiesPath, entityPath, newRulesetPath } from "../../../../../../_components/operator-form";
 import { PageHeader } from "../../../../../../_components/page-header";
 import {
+  BANNERS,
   Banner,
   bannerFor,
   Blocked,
@@ -30,15 +31,21 @@ import { publishDraft } from "../../../actions";
  * and its reason, *Publish* — with *Cancel* back to the tab, posting the same
  * `publishDraft` with the same three hidden fields.
  *
- * THE OWNER'S OR AN ADMIN'S, THE ADDRESS PROVED (§11): the session, the desk,
- * the role; the asset among this desk's; the offering among THAT asset's —
+ * THE OWNER'S OR AN ADMIN'S, OR THE ISSUER SEAT'S ON THIS ASSET (W4, ruling
+ * 6.5), THE ADDRESS PROVED (§11): the session, the desk, the standing; the
+ * asset among this desk's; the offering among THAT asset's —
  * `listAssetOfferings` reads by the asset under the desk, so another asset's
  * draft, another operator's and nobody's are not among them — and a draft.
  * Anything else is the one refusal, the owner-or-admin sentence its
- * neighbours say (addendum 2 §2.3), decided before the shelf is read: the
- * issuer seat reads the Offerings tab and writes nothing (W4's question).
+ * neighbours say (addendum 2 §2.3), decided before the shelf is read.
  * With nothing on the shelf, the sentence that says what comes first, and no
  * form that cannot succeed.
+ *
+ * THE ISSUER SEAT PUBLISHES WITH A MEDIATOR REQUIRED (W4, addendum 2, C; R-55):
+ * for a reader the seat admits who is not the owner or an admin, the one
+ * choice, checked, and the sentence beneath it — `offering_requires_mediator`'s,
+ * which the act answers a crafted *not required* with. The owner's and an
+ * admin's page keeps its two.
  *
  * A FORM REFUSAL COMES BACK HERE with its `?msg=` — its banner, the form
  * beneath — and `failed` and `no_tenant` page-wide, as the form pages say
@@ -124,17 +131,30 @@ export default async function PublishOfferingPage({
               </option>
             ))}
           </select>
-          {/* THE MEDIATOR REQUIREMENT (SPEC-0005 W1), neither choice preselected: the regime is the issuer's to state. */}
+          {/* THE MEDIATOR REQUIREMENT (SPEC-0005 W1): for the owner or an admin, neither choice preselected — the regime is
+              theirs to state; for the issuer seat, the one choice it has (W4, addendum 2, C), checked, and why. */}
           <fieldset className="flex flex-col gap-1 text-sm">
             <legend className="sr-only">Mediator</legend>
-            <label className="flex items-center gap-2">
-              <input type="radio" name="mediatorRequired" value="true" required />
-              a mediator is required
-            </label>
-            <label className="flex items-center gap-2">
-              <input type="radio" name="mediatorRequired" value="false" required />
-              not required
-            </label>
+            {holdsOperator ? (
+              <>
+                <label className="flex items-center gap-2">
+                  <input type="radio" name="mediatorRequired" value="true" required />
+                  a mediator is required
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="radio" name="mediatorRequired" value="false" required />
+                  not required
+                </label>
+              </>
+            ) : (
+              <>
+                <label className="flex items-center gap-2">
+                  <input type="radio" name="mediatorRequired" value="true" required defaultChecked />
+                  a mediator is required
+                </label>
+                <p className="text-neutral-600">{BANNERS.offering_requires_mediator.text}</p>
+              </>
+            )}
           </fieldset>
           <input
             name="mediatorRequirementReason"

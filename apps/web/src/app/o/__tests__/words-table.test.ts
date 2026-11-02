@@ -43,7 +43,7 @@ import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVe
 // DESK CHORE 8b: the audit's facts, as the tree's read carries them.
 import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, AuditHolderParty, AuditRefusalRow, AuditView, ExceptionRow, ExceptionStatus } from "@/modules/platform";
 import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, tabsFor } from "@/modules/platform";
-import { truncate } from "../_components/shared";
+import { BANNERS, truncate } from "../_components/shared";
 import {
   DUTIES_WORDS,
   POLICY_COLUMNS,
@@ -2947,6 +2947,10 @@ describe("W4 — the duties policy's words, by name: the card, the page, the ban
     expect(dutiesWarningLines({ duties: "forbid", since: 2, people: [martin] })).toEqual([
       "Martin H. holds the issuer and mediator seats on this asset — the policy forbids it since v2; revoke one",
     ]);
+  });
+
+  it("R-55's sentence (addendum 2, C; ruled 2 November): beside the requirement's own in the offerings' map — the issuer seat's publish page draws it, and the act refuses a crafted *not required* with it", () => {
+    expect(BANNERS.offering_requires_mediator).toEqual({ tone: "refusal", text: "An issuer seat publishes with a mediator required — the operator may publish without." });
   });
 
   it("the refusals' two sentences: the invite form's, word for word the order's; the chooser's, naming no asset", () => {

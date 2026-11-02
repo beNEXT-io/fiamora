@@ -56,6 +56,7 @@ import {
   AssetPolicyMissing,
   DeskRefusal,
   InvalidRequestError,
+  IssuerSeatRequiresMediatorError,
   PolicyActRefusal,
   SeatActRefusal,
   SeatRedeemRefusal,
@@ -1254,7 +1255,7 @@ describe("W4 — under forbid, an invitation or an acceptance that would make on
   });
 });
 
-describe("W4 — the issuer seat's own writes, the platform's half: a membership OR a live issuer seat on the asset (stop 7; addendum 1, B)", () => {
+describe("W4 — the issuer seat's own writes, the platform's half: a membership OR a live issuer seat on the asset (stop 7; addendum 1, B; addendum 2, B and D)", () => {
   const draft = (asset: "a" | "b") => ({
     tenantId: W4_TENANT,
     actorUserId: "",
@@ -1277,16 +1278,57 @@ describe("W4 — the issuer seat's own writes, the platform's half: a membership
     await expect(createOffering({ ...draft("b"), actorUserId: W4.people.priya.id, name: `W4 ${W4.nn} B mediator by the seat` })).rejects.toBeInstanceOf(InvalidRequestError);
   });
 
-  it("admits the issuer seat to publish its own asset's draft — and refuses a mediator's seat; the owner's membership as ever", async () => {
-    await expect(
-      publishOffering({ tenantId: W4_TENANT, actorUserId: W4.people.priya.id, offeringId: W4.drafts.b.id, rulesetVersion: W4.ruleset.version, mediatorRequired: true, mediatorRequirementReason: "review every subscription" }),
-    ).rejects.toBeInstanceOf(InvalidRequestError);
-    await expect(
-      publishOffering({ tenantId: W4_TENANT, actorUserId: W4.people.nadia.id, offeringId: W4.drafts.a.id, rulesetVersion: W4.ruleset.version, mediatorRequired: true, mediatorRequirementReason: "review every subscription" }),
-    ).rejects.toBeInstanceOf(InvalidRequestError);
-    await expect(
-      publishOffering({ tenantId: W4_TENANT, actorUserId: W4.people.nadia.id, offeringId: W4.drafts.b.id, rulesetVersion: W4.ruleset.version, mediatorRequired: true, mediatorRequirementReason: "review every subscription" }),
-    ).resolves.toMatchObject({ offeringId: W4.drafts.b.id, rulesetVersion: W4.ruleset.version });
+  /** A publish of a W4 draft by a W4 person, the requirement as asked. */
+  const publishAs = (person: W4Person, asset: "a" | "b", mediatorRequired: boolean) =>
+    publishOffering({
+      tenantId: W4_TENANT,
+      actorUserId: W4.people[person].id,
+      offeringId: W4.drafts[asset].id,
+      rulesetVersion: W4.ruleset.version,
+      mediatorRequired,
+      mediatorRequirementReason: mediatorRequired ? "review every subscription" : "no review asked",
+    });
+  /** The draft's row as the act left it, and whether its stream holds an `OfferingPublished`. */
+  const pinned = async (asset: "a" | "b") => {
+    const { rows } = await w4owner.query(`select status, mediator_required from offerings where id = $1`, [W4.drafts[asset].id]);
+    const { rows: events } = await w4owner.query(`select 1 from events where tenant_id = $1 and stream = $2 and type = 'OfferingPublished'`, [
+      W4_TENANT,
+      `offering:${W4.drafts[asset].id}`,
+    ]);
+    return { ...rows[0], published: events.length };
+  };
+
+  it("R-55 (addendum 2, D): the issuer seat alone publishing *not required* is refused by name — the draft still a draft, nothing written; a plain member who holds the seat is held to it too", async () => {
+    await expect(publishAs("nadia", "b", false)).rejects.toBeInstanceOf(IssuerSeatRequiresMediatorError);
+    expect(await pinned("b")).toEqual({ status: "draft", mediator_required: false, published: 0 });
+    // A PLAIN MEMBER HOLDING THE SEAT is admitted to the act by the seat — the action's gate's own reason — and so is
+    // held to the seat's rule: the ruling names the owner or an admin, never a membership of any role.
+    const leeSeat = W4.id("0005", "e1");
+    await w4owner.query(`insert into seats (id, tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, $4, 'issuer', $5)`, [
+      leeSeat,
+      W4_TENANT,
+      assetOf("b"),
+      W4.people.lee.id,
+      W4.people.martin.id,
+    ]);
+    try {
+      await expect(publishAs("lee", "b", false)).rejects.toBeInstanceOf(IssuerSeatRequiresMediatorError);
+      expect(await pinned("b")).toEqual({ status: "draft", mediator_required: false, published: 0 });
+    } finally {
+      await w4owner.query(`delete from seats where id = $1`, [leeSeat]);
+    }
+  });
+
+  it("admits the issuer seat to publish its own asset's draft *required* — the requirement pinned — and refuses a mediator's seat; the owner's membership as ever", async () => {
+    await expect(publishAs("priya", "b", true)).rejects.toBeInstanceOf(InvalidRequestError);
+    await expect(publishAs("nadia", "a", true)).rejects.toBeInstanceOf(InvalidRequestError);
+    await expect(publishAs("nadia", "b", true)).resolves.toMatchObject({ offeringId: W4.drafts.b.id, rulesetVersion: W4.ruleset.version, mediatorRequired: true });
+    expect(await pinned("b")).toEqual({ status: "live", mediator_required: true, published: 1 });
+  });
+
+  it("R-55: the owner — who holds A's issuer seat too — publishes *not required*, admitted: a member who also holds the seat is the operator", async () => {
+    await expect(publishAs("martin", "a", false)).resolves.toMatchObject({ offeringId: W4.drafts.a.id, mediatorRequired: false });
+    expect(await pinned("a")).toEqual({ status: "live", mediator_required: false, published: 1 });
   });
 });
 

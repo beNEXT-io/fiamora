@@ -249,6 +249,8 @@ const DUTIES = (() => {
     caseRow: sentenceFrom(words, /duties\.duties === "permit"\n\s+\? "([^"]+)"/),
   };
 })();
+/** R-55's sentence (W4, addendum 2, C, E), read from the offerings' map: the issuer seat's publish page draws it, and its crafted *not required* is answered by its code. */
+const REQUIRES_MEDIATOR = sentenceFrom("../src/app/o/_components/shared.tsx", /^ {2}offering_requires_mediator: \{ tone: "refusal", text: "([^"]+)" \},$/m);
 
 /** A string as a regular expression matches it, literally. */
 const literally = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -3545,7 +3547,8 @@ try {
   // sentence; permit again (v3), the same invitation admitted and accepted through the link; the warning on the seats
   // page and the Overview's Seats card. Then THE ISSUER SEAT'S OWN WRITES: a per-run person invited to the issuer seat
   // and nothing else, through the real link — the fixture's Nadia's part — who drafts an offering on the asset and
-  // publishes it, and is refused New asset and the seats page's acts. LAST BEFORE SIGNING OUT, so the owner's issuer
+  // publishes it with a mediator required, a crafted *not required* refused by R-55's code (addendum 2, E), and is
+  // refused New asset and the seats page's acts. LAST BEFORE SIGNING OUT, so the owner's issuer
   // seat touches no earlier section's reading. Every check asks the markup a person sees (gate chore 3).
   if (smokeChainAsset) {
     const w4Cursor = output.length;
@@ -3639,21 +3642,40 @@ try {
       assert(nadiaOffering, "the issuer seat's draft is not in the database");
       const nadiaPublishUrl = publishHrefFrom(await pageAs(offeringsUrl, nadia), nadiaOffering.id);
       const nadiaPublishPage = await pageAs(nadiaPublishUrl, nadia);
+      const nadiaRuleset = optionValueByLabel(nadiaPublishPage, "rulesetVersion", `Professional only ${runId}`);
+      const nadiaNear = { near: `name="offeringId" value="${nadiaOffering.id}"` };
+      // R-55, RULED (addendum 2, C, E): the seat's page offers the one choice — a mediator required, checked — and the
+      // ruling's sentence beneath it. ORDER-FREE: React writes `checked=""` before `value="…"` on an input.
+      const seatChoices = [...markupOf(nadiaPublishPage).matchAll(/<input(?=[^>]*type="radio")[^>]*>/g)].map(([tag]) => tag);
+      assert(
+        seatChoices.length === 1 && /value="true"/.test(seatChoices[0]) && /checked=""/.test(seatChoices[0]),
+        `the issuer seat's publish page offers ${seatChoices.length} choices, not a mediator required alone and checked`,
+      );
+      assert(says(nadiaPublishPage, REQUIRES_MEDIATOR), "the issuer seat's publish page does not say an issuer seat publishes with a mediator required");
+      // A DIRECT POST OF *NOT REQUIRED* from her session — her own form, a value it does not offer — answered by the
+      // ruling's code, as the forged invitation below is by `seat_owner_only`; the draft still a draft.
+      const nadiaCrafted = await submitForm(
+        nadiaPublishPage,
+        nadia,
+        { rulesetVersion: nadiaRuleset, mediatorRequired: "false", mediatorRequirementReason: "a crafted post asks for no review" },
+        nadiaPublishUrl,
+        nadiaNear,
+      );
+      assert(nadiaCrafted.location.endsWith(`${nadiaPublishUrl}?msg=offering_requires_mediator`), `the issuer seat's crafted not required redirected to ${nadiaCrafted.location}`);
+      const [{ status: nadiaStill }] = await sql(`select status from offerings where id = $1`, [nadiaOffering.id]);
+      assert(nadiaStill === "draft", `the issuer seat's crafted not required left the offering ${nadiaStill}`);
+      log("the issuer seat's publish page offers a mediator required alone; a crafted not required is refused by the ruling's code (W4, R-55)");
       const nadiaPublished = await submitForm(
         nadiaPublishPage,
         nadia,
-        {
-          rulesetVersion: optionValueByLabel(nadiaPublishPage, "rulesetVersion", `Professional only ${runId}`),
-          mediatorRequired: "false",
-          mediatorRequirementReason: "the issuer seat's own tranche asks for no review",
-        },
+        { rulesetVersion: nadiaRuleset, mediatorRequired: "true", mediatorRequirementReason: "the issuer seat's own tranche: a mediator reviews every subscription" },
         nadiaPublishUrl,
-        { near: `name="offeringId" value="${nadiaOffering.id}"` },
+        nadiaNear,
       );
       assert(nadiaPublished.location.includes("msg=offering_published"), `the issuer seat's publish redirected to ${nadiaPublished.location}`);
-      const [{ status: nadiaStatus }] = await sql(`select status from offerings where id = $1`, [nadiaOffering.id]);
-      assert(nadiaStatus === "live", `the issuer seat's offering is ${nadiaStatus}, not live`);
-      log("the issuer seat drafts an offering on its own asset and publishes it, each through its own page (W4)");
+      const [nadiaLive] = await sql(`select status, mediator_required from offerings where id = $1`, [nadiaOffering.id]);
+      assert(nadiaLive?.status === "live" && nadiaLive.mediator_required === true, `the issuer seat's offering is ${nadiaLive?.status}, mediator required ${nadiaLive?.mediator_required}`);
+      log("the issuer seat drafts an offering on its own asset and publishes it, a mediator required, each through its own page (W4)");
 
       // 8 · EVERYTHING ELSE STAYS THE OPERATOR'S: New asset is no page of the seat's; the seats page offers it no act.
       const newAssetUrl = `${entityUrl}/assets/new`;

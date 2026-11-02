@@ -15,6 +15,7 @@ import {
   DeskRefusal,
   type FindingSubject,
   InvalidRequestError,
+  IssuerSeatRequiresMediatorError,
   OfferingCurrencyMismatchError,
   OfferingNameTakenError,
   PolicyActRefusal,
@@ -600,6 +601,11 @@ export async function publishDraft(formData: FormData): Promise<void> {
     if (cause instanceof SupplyExceededError) redirect(await refusedAt(`${formPage}?msg=offering_supply`, `${offeringsTab}&msg=offering_supply`));
     // P42 — a decision about a name, not a supply problem and not a fault.
     if (cause instanceof OfferingNameTakenError) redirect(await refusedAt(`${formPage}?msg=offering_name_taken`, `${offeringsTab}&msg=offering_name_taken`));
+    // R-55, RULED (W4, addendum 2, C): a crafted *not required* from the issuer seat is refused by name, never read as
+    // *required* — the seat's own page offers it no such choice.
+    if (cause instanceof IssuerSeatRequiresMediatorError) {
+      redirect(await refusedAt(`${formPage}?msg=offering_requires_mediator`, `${offeringsTab}&msg=offering_requires_mediator`));
+    }
     if (cause instanceof InvalidRequestError) redirect(await refusedAt(`${formPage}?msg=offering_invalid`, `${offeringsTab}&msg=offering_invalid`));
     // ADR-0012 invariant 4: a DECISION, logged as a refusal with its own
     // fields — never through `logServerError`, whose sentinel the smoke fails
