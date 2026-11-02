@@ -3,7 +3,7 @@ import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { getSession } from "@/auth";
-import { DUTIES, ownsOrAdministers, policyOf, readDeskOperator } from "@/modules/platform";
+import { DUTIES, REASON_FLOOR, ownsOrAdministers, policyOf, readDeskOperator } from "@/modules/platform";
 import { ActPage } from "../../../../../_components/act-page";
 import { ClearFlash } from "../../../../../_components/clear-flash";
 import { assetsAt, deskAt, entitiesAt } from "../../../../../_components/offering-desk";
@@ -104,7 +104,8 @@ export default async function PolicyPage({
         select: null,
         note: null,
         dates: null,
-        text: { name: "reason", hint: POLICY_WORDS.reasonPlaceholder, max: 1000 },
+        // THE REASON'S FLOOR AS A COURTESY (desk chore 10, ruling 3.4): the platform's own number, and the platform the gate.
+        text: { name: "reason", hint: POLICY_WORDS.reasonPlaceholder, max: 1000, min: REASON_FLOOR },
         hours: null,
         button: POLICY_WORDS.button,
         cancelHref: seats,

@@ -9175,10 +9175,25 @@ const seatInviteSchema = z.object({
   role: z.enum(SEAT_ROLES),
 });
 
-/** A reason is one sentence, required: blank is no reason (§2). */
-const reasonOf = (reason: string): string => {
+/**
+ * A REASON'S FLOOR, ONE RULE FOR THE THREE REASONS THE DESK'S ACTS RECORD (desk chore 10, stop 4; the founder's ruling
+ * 3.4): the policy's, the revoke's and the withdraw's — at least ten characters after trimming, *to catch a slip of the
+ * keyboard, not to judge*. The forms carry it as `minLength`, a courtesy; the platform is the gate. The desk's other
+ * required texts — the requirement's reason at publication, the audit's notes, the case acts' notes — keep their floor
+ * of one this chore (addendum 1, I).
+ */
+export const REASON_FLOOR = 10;
+
+/** The reason trimmed, or null where it is under the floor — each act refuses in its own family. */
+function pastTheFloor(reason: string): string | null {
   const trimmed = reason.trim();
-  if (trimmed === "") throw new SeatActRefusal("reason");
+  return trimmed.length >= REASON_FLOOR ? trimmed : null;
+}
+
+/** A reason is one sentence, required — at least `REASON_FLOOR` characters after trimming (§2; desk chore 10). */
+const reasonOf = (reason: string): string => {
+  const trimmed = pastTheFloor(reason);
+  if (trimmed === null) throw new SeatActRefusal("reason");
   return trimmed;
 };
 
@@ -9848,8 +9863,9 @@ export async function recordPolicy(
   const wanted = z.string().uuid().safeParse(assetId);
   if (!wanted.success) throw new DeskRefusal();
   const input = parse(policyRecordSchema, request);
-  const reason = input.reason.trim();
-  if (reason === "") throw new PolicyActRefusal("reason");
+  // THE REASON'S FLOOR (desk chore 10, ruling 3.4): ten characters after trimming, as the seats' acts.
+  const reason = pastTheFloor(input.reason);
+  if (reason === null) throw new PolicyActRefusal("reason");
 
   let version: number;
   try {
