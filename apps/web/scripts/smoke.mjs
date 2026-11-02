@@ -35,7 +35,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { sweepFixtures } from "./sweep-fixtures.mjs";
 import { shellGateDatabaseThenEnv, verdict } from "./_gate-target.mjs";
-import { holdCursor } from "./_gateway-live.mjs";
+import { HEARTBEAT_SQL, heartbeatRefusal, holdCursor } from "./_gateway-live.mjs";
 // MOVED, NOT COPIED (#PR6). `walkthrough.mjs` drives the same forms and the same
 // two-step sign-in; a second implementation of either would be two harnesses
 // agreeing with each other forever about an app neither had re-checked.
@@ -251,6 +251,13 @@ const DUTIES = (() => {
 })();
 /** R-55's sentence (W4, addendum 2, C, E), read from the offerings' map: the issuer seat's publish page draws it, and its crafted *not required* is answered by its code. */
 const REQUIRES_MEDIATOR = sentenceFrom("../src/app/o/_components/shared.tsx", /^ {2}offering_requires_mediator: \{ tone: "refusal", text: "([^"]+)" \},$/m);
+/** R-56's sentence (desk chore 10), read from the offerings' map: the publish page draws it in place of its form on an asset not on chain. */
+const NOT_ON_CHAIN = sentenceFrom("../src/app/o/_components/shared.tsx", /^ {2}offering_not_on_chain: \{ tone: "refusal", text: "([^"]+)" \},$/m);
+/** The reason's floor in the seats' and the policy's words (desk chore 10, ruling 3.4), read from their home. */
+const REASON_FLOOR_WORDS = {
+  seat: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}seat_reason: "([^"]+)",$/m),
+  policy: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}policy_reason: "([^"]+)",$/m),
+};
 
 /** A string as a regular expression matches it, literally. */
 const literally = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -878,12 +885,38 @@ try {
   // plant is what puts this form inside its reach. ON THE ASSET'S SETTLEMENTS
   // TAB since desk chore 4 (§3): the queue is per asset now.
   const settlementsUrl = `${assetUrl}?tab=settlements`;
+  // THE RUN'S ASSET ON CHAIN FOR THE RUN (desk chore 10, addendum 1, E, F): a draft publishes only on an asset whose
+  // chain half is complete WITH its on-chain id, so the row is planted so — its id from the smoke's span (rule 27;
+  // `ON_CHAIN_SPANS`), and only under the two guards W2's block used: the database the shell names as the gate's (5(g))
+  // and no live gateway's heartbeat there (R-6). The id goes with the run's tenant at the sweep. Where either guard
+  // refuses, the row stands without an id, and beat 3's first publish reads the refusal and stops the run (rule 29).
+  const onChainGuard = await (async () => {
+    if (SHELL_GATE_DATABASE === "") return { ok: false, reason: "the shell names no gate database" };
+    const named = verdict(SHELL_GATE_DATABASE, process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset", "from the shell or .env", false);
+    if (!named.ok) return named;
+    const [beat] = await sql(HEARTBEAT_SQL);
+    const refusal = heartbeatRefusal({
+      subject: "the smoke's on-chain id",
+      database: SHELL_GATE_DATABASE,
+      heartbeatAgeSeconds: beat?.age ?? null,
+      instance: beat?.instance ?? null,
+    });
+    return refusal ? { ok: false, reason: refusal } : { ok: true };
+  })();
+  // THE SPAN: 4,200,000,000 and up — above the worlds' (4,100,000,000 + 8 × their last four hex digits), the test
+  // files' (4,150,000,000–4,150,002,999) and the fixture's (below the largest it finds).
+  const smokeOnChainId = onChainGuard.ok ? (4_200_000_000n + (BigInt(`0x${runId.slice(0, 6)}`) % 10_000_000n)).toString() : null;
   const [smokeChainAsset] = await sql(
-    `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state)
-     select tenant_id, id, $2, total_supply, 'complete' from assets where id = $1
+    `insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
+     select tenant_id, id, $2, total_supply, 'complete', $3 from assets where id = $1
      on conflict (asset_id) do update set code = chain_assets.code
      returning id, tenant_id`,
-    [assetId, `ZZSMK${runId.slice(0, 5)}`],
+    [assetId, `ZZSMK${runId.slice(0, 5)}`, smokeOnChainId],
+  );
+  log(
+    onChainGuard.ok
+      ? `the run's asset is on chain for the run — chain asset #${smokeOnChainId}, complete (desk chore 10)`
+      : `the run's asset has no on-chain id — ${onChainGuard.reason}; its first publish will be refused (desk chore 10)`,
   );
   // THE TOKENIZE PAGE IS GONE ONCE THE ASSET HAS A CHAIN ROW (desk chore 7, §3.4): in flight or on chain, the one 404 —
   // the On chain card says where the burst got to.
@@ -1113,6 +1146,15 @@ try {
   const publishUrl = publishHrefFrom(offeringsTab);
   const publishPage = await readPage(publishUrl);
   assertShell(publishPage, publishUrl, tenantSlug, null, { back: [MENU.entities, entityName, assetName] });
+  // A SMOKE THAT CANNOT PUBLISH CANNOT SMOKE (desk chore 10, addendum 1, E): with no on-chain id the page says why in
+  // place of its form — read, and the run stops here naming what it needs, rather than skipping its own middle.
+  if (!onChainGuard.ok) {
+    assert(says(publishPage, NOT_ON_CHAIN), `${publishUrl} drew no sentence for an asset with no on-chain id`);
+    throw new Error(
+      `the smoke publishes on an asset on chain, and plants its on-chain id only on the gate's database with no live gateway — ` +
+        `${onChainGuard.reason}; its first publish page said "${NOT_ON_CHAIN}" (desk chore 10, rule 29)`,
+    );
+  }
   const publishDone = await submitForm(
     publishPage,
     cookie,
@@ -1354,6 +1396,50 @@ try {
   }
   log("with a second marketplace both its pickers demand an explicit choice; the second asset and entity need none");
 
+  // DESK CHORE 10 (R-56; stop 8): A DRAFT ON AN ASSET NOT ON CHAIN — the second asset, made above through New asset and
+  // never tokenised. Its draft's publish page draws the sentence in place of the form; a post forged past it — the first
+  // asset's own publish form, carried as a browser carries it, its offering and asset swapped — is answered by the code,
+  // and the draft stays a draft.
+  {
+    const [unissued] = await sql(`select id from assets where name = $1`, [`${assetName} II`]);
+    assert(unissued, "the second asset is not in the database");
+    const unissuedUrl = `${operatorAt}/assets/${unissued.id}`;
+    const unissuedForm = await readPage(`${unissuedUrl}/offerings/new`);
+    const unissuedName = `${offeringName} on an unissued asset`;
+    const unissuedDraft = await submitForm(
+      unissuedForm,
+      cookie,
+      { marketplaceId: optionValueByLabel(unissuedForm, "marketplaceId", "Smoke Market"), name: unissuedName, pricePerToken: "1.00", tokensOffered: "10" },
+      `${unissuedUrl}/offerings/new`,
+    );
+    assert(unissuedDraft.location.includes("msg=offering_created"), `the unissued asset's draft redirected to ${unissuedDraft.location}`);
+    const [draftRow] = await sql(`select id from offerings where name = $1`, [unissuedName]);
+    const unissuedPublishUrl = publishHrefFrom(await readPage(`${unissuedUrl}?tab=offerings`), draftRow.id);
+    const unissuedPage = await readPage(unissuedPublishUrl);
+    assert(says(unissuedPage, NOT_ON_CHAIN), `${unissuedPublishUrl} does not say the asset is not on chain`);
+    assert(!/name="rulesetVersion"/.test(markupOf(unissuedPage)), `${unissuedPublishUrl} draws a form for an asset not on chain`);
+    assert(markupOf(unissuedPage).includes(`href="${unissuedUrl}?tab=offerings"`), `${unissuedPublishUrl} offers no way back to the Offerings tab`);
+    const formUrl = publishHrefFrom(await readPage(offeringsUrl));
+    const formPage = await readPage(formUrl);
+    const forged = await submitForm(
+      formPage,
+      cookie,
+      {
+        offeringId: draftRow.id,
+        assetId: unissued.id,
+        rulesetVersion: optionValueByLabel(formPage, "rulesetVersion", `Professional only ${runId}`),
+        mediatorRequired: "false",
+        mediatorRequirementReason: "a post forged past the page's sentence",
+      },
+      formUrl,
+      { near: 'name="offeringId"' },
+    );
+    assert(forged.location.endsWith(`${unissuedPublishUrl}?msg=offering_not_on_chain`), `the forged publish redirected to ${forged.location}`);
+    const [{ status: unissuedStatus }] = await sql(`select status from offerings where id = $1`, [draftRow.id]);
+    assert(unissuedStatus === "draft", `the forged publish left the draft ${unissuedStatus}`);
+    log("a draft on an asset not on chain: its publish page says why in place of the form, and a forged post is refused by the code (desk chore 10)");
+  }
+
   // W3 — A SEAT INVITATION, END TO END (the brief's clicks 3–6; the order §2,
   // §4.6–4.7), ON THE SEATS PAGE since desk chore 6 (§3.3–§3.7; its order §0.8):
   // minted by the owner from the seats page's invite form, the link shown once by
@@ -1463,10 +1549,10 @@ try {
       "the invitee landed without the seat — the Seats card has no row of theirs, marked · you, saying auditor",
     );
     assertShell(seated, assetUrl, tenantSlug, null, { owner: false, here: assetName });
-    // THE ON CHAIN CARD IS THE SEAT'S TOO (desk chore 7; addendum 1, A6): the asset is in flight here — a chain row, no id —
-    // and the burst's own word is everyone's; nothing that writes, no act's page. A seat on an asset with NO chain row,
-    // where an owner's card would offer Tokenize, is asset-page.test's (Tom and Mel on A): this world has no such seat.
-    assert(/>tokenizing — [a-z]+/.test(markupOf(seated)), "a seat holder's On chain card does not say where the burst got to");
+    // THE ON CHAIN CARD IS THE SEAT'S TOO (desk chore 7; addendum 1, A6): since desk chore 10 the run's asset is on chain
+    // for the run (addendum 1, L), so the card says the tokenised keys to everyone; nothing that writes, no act's page. A
+    // seat on an asset with NO chain row, where an owner's card would offer Tokenize, is asset-page.test's (Tom and Mel on A).
+    assert(markupOf(seated).includes(">chain asset</dt>"), "a seat holder's On chain card does not say the asset's chain keys");
     assert(!seated.includes('name="tokenizeAssetId"') && !seated.includes(`href="${tokenizeUrl}"`), "a seat holder was offered Tokenize");
     log("the invitee signs in marked for the seat, the redeem decides, and they land on the asset holding it — the Seats card says so — no tenant (W3; desk chore 6)");
 
@@ -3077,30 +3163,18 @@ try {
     // THE FORMS RENDER ONLY WHERE THE GATES WOULD ADMIT THEM (rule 18): for the
     // auditor seat on a TOKENISED asset — and the attest form only with a
     // cursor to attest at. The seat is planted as the mediator seat above was
-    // (no form grants one yet). The tokenisation is an on-chain id, and an
-    // invented one is a hazard to any database a gateway uses (the fixture's
-    // C1d guard; R-6) — so it is planted only on the database the shell NAMED
-    // as the gate's (`CHAIN_GATE_DATABASE`, 5(g)), which `pnpm chain` and CI
-    // both name, after the cursor's hold has refused any live gateway, from a
-    // span no world or fixture uses (rule 27), and taken back before the
-    // section ends. Every row the forms write goes with the run's tenant
+    // (no form grants one yet). The tokenisation is an on-chain id — since desk
+    // chore 10 planted with the asset's chain row for the whole run, under the
+    // two guards this block used (the shell's gate database, 5(g); no live
+    // gateway, R-6), and gone with the run's tenant (addendum 1, F). A run that
+    // could not plant it stopped at its first publish, so this block always
+    // runs. The cursor's hold stays: the attest form needs a block to attest
+    // at. Every row the forms write goes with the run's tenant
     // (`sweepFixtures` — the owner's DELETE, which W2's ruling 1 keeps).
-    const gate =
-      SHELL_GATE_DATABASE === ""
-        ? { ok: false, reason: "the shell names no gate database" }
-        : verdict(SHELL_GATE_DATABASE, process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset", "from the shell or .env", false);
-    if (!gate.ok) {
-      log(
-        `W2's auditor forms NOT driven — ${gate.reason}. Their asset needs an on-chain id, which smoke plants only on ` +
-          "the database the shell names as the gate's — `pnpm chain` and CI name it",
-      );
-    } else {
+    {
       const w2Cursor = output.length;
       const heldCursor = await holdCursor({ interpreter: { block: 4_200_000n, at: new Date() } });
-      // THE SPAN: 4,200,000,000 and up — above the worlds' (4,100,000,000 + 8 × their last four hex digits) and the fixture's (below the largest it finds).
-      const onChainId = (4_200_000_000n + (BigInt(`0x${runId.slice(0, 6)}`) % 10_000_000n)).toString();
       try {
-        await sql(`update chain_assets set on_chain_asset_id = $2 where id = $1`, [smokeChainAsset.id, onChainId]);
         await sql(
           `insert into seats (tenant_id, asset_id, user_id, role, granted_by)
            select a.tenant_id, a.id, u.id, 'auditor', u.id from assets a, users u where a.id = $1 and u.email = $2`,
@@ -3247,7 +3321,6 @@ try {
         assertNoServerErrors(w2Cursor, "recording, explaining, closing and reopening a finding, and attesting, each through its page");
         log("✓ an attestation is made through its page — the tab says its block, its row its sum, and its file is its stored bytes");
       } finally {
-        await sql(`update chain_assets set on_chain_asset_id = null where id = $1`, [smokeChainAsset.id]);
         await heldCursor.release();
       }
     }
@@ -3574,6 +3647,27 @@ try {
       assert(says(atV1, `${DUTIES.permit} · v1 · ${DUTIES.theDefault}`), "the Duties card's head does not say the policy in force at v1");
       assert(atV1.includes(`href="${policyUrl}"`) && says(atV1, DUTIES.change), "the Duties card offers no way to the policy page");
       log("the seats page's Duties card: permit with warning · v1 · the default, and Change the policy (W4)");
+
+      // 1a · THE REASON'S FLOOR (desk chore 10, ruling 3.4): nine characters, past each field's `minLength` courtesy
+      // (the harness posts as a forged form would), refused by the platform on the policy page and on a revoke — each
+      // by its own sentence, nothing recorded, the seat still live.
+      const shortPolicy = await submitForm(await readPage(policyUrl), cookie, { duties: "forbid", reason: "ninechars" }, policyUrl);
+      assert(shortPolicy.location === `${policyUrl}?msg=policy_reason`, `a nine-character policy reason redirected to ${shortPolicy.location}`);
+      assert(says(await readPage(shortPolicy.location), REASON_FLOOR_WORDS.policy), "the policy page does not say the reason's floor");
+      const [{ n: policyVersions }] = await sql(`select count(*)::int as n from asset_policies where asset_id = $1`, [assetId]);
+      assert(policyVersions === 1, `a nine-character reason recorded a policy: ${policyVersions} versions`);
+      const [auditorSeat] = await sql(
+        `select s.id from seats s join users u on u.id = s.user_id where s.asset_id = $1 and u.email = $2 and s.role = 'auditor' and s.revoked_at is null`,
+        [assetId, email],
+      );
+      assert(auditorSeat, "the owner's auditor seat on the run's asset is not there to revoke");
+      const revokeUrl = `${seatsUrl}/${auditorSeat.id}/revoke`;
+      const shortRevoke = await submitForm(await readPage(revokeUrl), cookie, { reason: "ninechars" }, revokeUrl);
+      assert(shortRevoke.location === `${revokeUrl}?msg=seat_reason`, `a nine-character revoke reason redirected to ${shortRevoke.location}`);
+      assert(says(await readPage(shortRevoke.location), REASON_FLOOR_WORDS.seat), "the revoke page does not say the reason's floor");
+      const [{ live }] = await sql(`select (revoked_at is null) as live from seats where id = $1`, [auditorSeat.id]);
+      assert(live === true, "a nine-character revoke reason ended the seat");
+      log("a nine-character reason is refused on the policy page and on a revoke, each by its sentence — nothing recorded (desk chore 10)");
 
       // 2 · FORBID, through the policy page's own form — the radios and the reason the page's, the banner read back.
       const policyForm = await readPage(policyUrl);

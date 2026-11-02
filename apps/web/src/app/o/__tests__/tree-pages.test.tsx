@@ -1165,14 +1165,20 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
 
   it("a blank reason goes back to the form with its sentence, and nothing is recorded; a word that is neither goes back too", async () => {
     const carried = formOf(await openPolicy("martin"));
-    expect(await postPolicy("martin", { ...carried, duties: "forbid", reason: "   " })).toBe(`${policyUrl}?msg=policy_reason`);
-    expect(words(await openPolicy("martin", W.assets.a.id, { msg: "policy_reason" }))).toContain(
-      "a reason is required — at least ten characters; nothing was recorded",
-    );
-    // NINE CHARACTERS, THE SAME ANSWER (desk chore 10, ruling 3.4): the platform's floor, said by the same sentence.
-    expect(await postPolicy("martin", { ...carried, duties: "forbid", reason: "ninechars" })).toBe(`${policyUrl}?msg=policy_reason`);
-    expect(await postPolicy("martin", { ...carried, duties: "allow", reason: "a reason" })).toBe(`${policyUrl}?msg=policy_invalid`);
-    expect(await versions()).toEqual([{ version: 1, duties: "permit", reason: "the default, written by a test" }]);
+    // A REGRESSION HERE WRITES (rule 10): a reason the floor should refuse would record a version — so whatever this
+    // test reaches, it leaves A at v1 for the next.
+    try {
+      expect(await postPolicy("martin", { ...carried, duties: "forbid", reason: "   " })).toBe(`${policyUrl}?msg=policy_reason`);
+      expect(words(await openPolicy("martin", W.assets.a.id, { msg: "policy_reason" }))).toContain(
+        "a reason is required — at least ten characters; nothing was recorded",
+      );
+      // NINE CHARACTERS, THE SAME ANSWER (desk chore 10, ruling 3.4): the platform's floor, said by the same sentence.
+      expect(await postPolicy("martin", { ...carried, duties: "forbid", reason: "ninechars" })).toBe(`${policyUrl}?msg=policy_reason`);
+      expect(await postPolicy("martin", { ...carried, duties: "allow", reason: "a reason" })).toBe(`${policyUrl}?msg=policy_invalid`);
+      expect(await versions()).toEqual([{ version: 1, duties: "permit", reason: "the default, written by a test" }]);
+    } finally {
+      await resetPolicies(w4owner, W);
+    }
   });
 
   it("success lands on the seats page with the banner's code and the version — the record is the act's, the recorder the session's", async () => {
