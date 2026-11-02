@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
+import { ChainSeam } from "@/modules/chain";
 import { listRulesets } from "@/modules/compliance";
 import { listAssetOfferings, ownsOrAdministers, readDeskOperator, resolveAsset } from "@/modules/platform";
 import { ClearFlash } from "../../../../../../_components/clear-flash";
@@ -47,6 +48,11 @@ import { publishDraft } from "../../../actions";
  * which the act answers a crafted *not required* with. The owner's and an
  * admin's page keeps its two.
  *
+ * ON AN ASSET THAT IS ON CHAIN, OR NOT AT ALL (desk chore 10, R-56): where
+ * the asset's chain half is not complete — the settle interlock's question,
+ * `ChainSeam.assetOnChain` — the sentence stands in place of the form, with
+ * *Cancel* back to the tab, for every reader alike; and before the shelf's.
+ *
  * A FORM REFUSAL COMES BACK HERE with its `?msg=` — its banner, the form
  * beneath — and `failed` and `no_tenant` page-wide, as the form pages say
  * them; the act's success lands on the Offerings tab.
@@ -84,8 +90,12 @@ export default async function PublishOfferingPage({
 
   const parsed = issuanceSearchParams.safeParse(await searchParams);
   const msg = parsed.success ? parsed.data.msg : undefined;
+  // ON CHAIN, OR THE SENTENCE IN PLACE OF THE FORM (desk chore 10, stop 3): the settle interlock's own question, as
+  // `publishOffering` asks it — the asset's fact before the operator's shelf (addendum 1, G), so off chain the shelf
+  // is not read at all. The platform refuses regardless of this page.
+  const onChain = await new ChainSeam().assetOnChain({ tenantId: desk.tenantId, assetId: asset.assetId });
   // THE AVAILABLE VERSIONS ONLY: an archived one is not choosable (ADR-0016).
-  const shelf = (await listRulesets(desk.tenantId)).filter((ruleset) => ruleset.status === "available");
+  const shelf = onChain ? (await listRulesets(desk.tenantId)).filter((ruleset) => ruleset.status === "available") : [];
   const choice = choiceOf(shelf.length, "Select a ruleset…");
   const back = assetPath(operator.slug, asset.assetId, "offerings");
   // THE CRUMB, the asset's ancestors for the owner or an admin; THE ASSET ALONE for the issuer seat (`offeringTrail`'s precedent).
@@ -102,13 +112,25 @@ export default async function PublishOfferingPage({
     <main className="flex flex-col gap-4">
       <PageHeader crumb={crumb} title={publishTitle(offering.name)} />
 
-      <Banner code={bannerFor(msg, "offering_")} />
+      {/* A CRAFTED POST'S ANSWER, said once: off chain the page draws the same sentence in place of its form. */}
+      <Banner code={!onChain && msg === "offering_not_on_chain" ? undefined : bannerFor(msg, "offering_")} />
       {msg === "no_tenant" || msg === "failed" ? <Banner code={msg} /> : null}
       <Suspense fallback={null}>
         <ClearFlash />
       </Suspense>
 
-      {shelf.length === 0 ? (
+      {!onChain ? (
+        // THE ASSET IS NOT ON CHAIN (desk chore 10, R-56): the sentence alone and the way back — no ruleset, no
+        // requirement, no *Publish*, for the owner and the seat alike.
+        <>
+          <Blocked>{BANNERS.offering_not_on_chain.text}</Blocked>
+          <div className="flex items-center gap-4">
+            <a href={back} className={cancelClass}>
+              {ISSUER_WORDS.cancel}
+            </a>
+          </div>
+        </>
+      ) : shelf.length === 0 ? (
         <Blocked>
           {ISSUER_WORDS.compileFirst}{" "}
           {/* THE WAY TO IT IS THE OPERATOR'S (W4): rulesets stay the owner's or an admin's — a seat reads the sentence. */}

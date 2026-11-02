@@ -4728,13 +4728,20 @@ export class IssuerSeatRequiresMediatorError extends Error {
   }
 }
 
-/** DESK CHORE 10, COMMIT 0 — a stub: the refusal is defined here and thrown by `publishOffering` from commit 1. */
+/**
+ * A DRAFT PUBLISHES ONLY ON AN ASSET THAT IS ON CHAIN (desk chore 10, R-56; the founder's ruling 3.1): the settle
+ * interlock's own question, asked at publication (`ChainSeam.assetOnChain`). An order under an offering on an asset
+ * whose chain half is not complete would be accepted and its money posted, and its settlement refused
+ * `AssetNotOnChain` with no re-raise built (ruling 18) — a promise the chain could not keep. `publishOffering` throws
+ * it before the ruleset is read or anything is written: the draft stays a draft, for the owner and the seat alike —
+ * the asset's fact, not the reader's. Named apart from the seam's `AssetNotOnChain` code, which is the settle door's.
+ */
 export class OfferingAssetNotOnChainError extends Error {
   readonly name = "OfferingAssetNotOnChainError";
   readonly offeringId: string;
   readonly assetId: string;
   constructor(offeringId: string, assetId: string) {
-    super("DESK CHORE 10, COMMIT 0");
+    super(`Offering ${offeringId} cannot be published: its asset ${assetId} is not on chain — an order under it could not settle until it is.`);
     this.offeringId = offeringId;
     this.assetId = assetId;
   }
@@ -4912,6 +4919,10 @@ export interface PublishOfferingResult {
  * where the seat alone admitted the actor, *not required* is refused by name
  * (`IssuerSeatRequiresMediatorError`) before anything else is asked. The
  * owner's and an admin's path is unchanged.
+ *
+ * ON AN ASSET THAT IS ON CHAIN (desk chore 10, R-56): then the settle
+ * interlock's own question, `ChainSeam.assetOnChain` — where the asset's chain
+ * half is not complete, `OfferingAssetNotOnChainError`, nothing written.
  */
 export async function publishOffering(request: unknown): Promise<PublishOfferingResult> {
   const input = parse(publishOfferingSchema, request);
@@ -4925,6 +4936,13 @@ export async function publishOffering(request: unknown): Promise<PublishOffering
   // R-55, RULED (addendum 2, A–B): an issuer seat publishes with a mediator required; the owner or an admin alone may
   // publish *not required*. Refused here, before the ruleset is read or anything written — never flipped to required.
   if (standing === "issuer" && !input.mediatorRequired) throw new IssuerSeatRequiresMediatorError(input.offeringId);
+  // ON CHAIN, OR NOT PUBLISHED (desk chore 10, R-56): the settle interlock's own question, asked here — the asset's fact,
+  // for every reader alike. Before the ruleset is read and outside the transaction: a chain half only moves forward to
+  // `complete`, so an asset found on chain stays on chain. Before the *already live* branch too, so a repeat of an
+  // offering put live before this gate on an asset not on chain is refused by name; no page reaches it (addendum 1, K).
+  if (!(await new ChainSeam().assetOnChain({ tenantId: input.tenantId, assetId: target.assetId }))) {
+    throw new OfferingAssetNotOnChainError(input.offeringId, target.assetId);
+  }
 
   // The publish gate (ADR-0016). Refuses an unknown version and an archived one
   // separately — see `resolveForPublish`, whose docblock also owns the residual

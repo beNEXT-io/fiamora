@@ -249,6 +249,37 @@ function latestPerStep(rows: readonly EvidenceRecord[]): EvidenceRow[] {
 /** A transaction under one tenant, as `withTenant` hands it — what an act's command writes in. */
 type TenantTx = Parameters<Parameters<typeof withTenant>[1]>[0];
 
+/** An asset's chain half as the interlock reads it: its burst's state and its on-chain id. */
+type ChainHalf = { burstState: string; onChainAssetId: number | null };
+
+/**
+ * THE CHAIN HALF OF AN ASSET, READ IN THE CALLER'S TRANSACTION (desk chore 10, stop 1; addendum 1, A) — or null, where
+ * the asset has no row. Module-private: `settle` reads it inside its own transaction, the one its enqueue writes in;
+ * `assetOnChain` reads it under a `withTenant` of its own. Under the tenant, so another tenant's asset is no row here.
+ */
+async function chainHalfOf(tx: TenantTx, assetId: string): Promise<ChainHalf | null> {
+  const [half] = await tx
+    .select({
+      burstState: chainAssets.burstState,
+      onChainAssetId: chainAssets.onChainAssetId,
+    })
+    .from(chainAssets)
+    .where(eq(chainAssets.assetId, assetId))
+    .limit(1);
+  return half ?? null;
+}
+
+/**
+ * THE INTERLOCK'S PREDICATE — ONE TEXT FOR BOTH DOORS (architect ruling, 26 Aug; desk chore 10, ruling 3.1): a COMPLETE
+ * chain half, `burst_state = 'complete'` WITH an `on_chain_asset_id`. Both halves, not the row's existence: a burst
+ * that reached `registering` has a row and no asset on chain, and one with its id that has not minted (#116) holds
+ * nothing. Where it is false `settle` refuses `AssetNotOnChain`, and `publishOffering` — asking `assetOnChain` —
+ * refuses to publish, so no offering goes live that an order under it could not settle into.
+ */
+function isOnChain(half: ChainHalf | null): boolean {
+  return half !== null && half.burstState === "complete" && half.onChainAssetId !== null;
+}
+
 export class ChainSeam {
   /* NO CONSTRUCTOR PARAMETER — the wire protocol retired (#105).
    *
@@ -422,19 +453,14 @@ export class ChainSeam {
     }
 
     return withTenant(ref.tenantId, async (tx) => {
-      const [chainAsset] = await tx
-        .select({
-          burstState: chainAssets.burstState,
-          onChainAssetId: chainAssets.onChainAssetId,
-        })
-        .from(chainAssets)
-        .where(eq(chainAssets.assetId, intent.assetId))
-        .limit(1);
+      // READ IN THIS TRANSACTION, the one the enqueue below writes in (desk chore 10, addendum 1, A).
+      const chainAsset = await chainHalfOf(tx, intent.assetId);
 
       // THE INTERLOCK. Both halves checked, not just the row's existence: a
       // burst that reached `registering` has a row and no asset on chain, and
-      // settling into it would be settling into nothing.
-      if (!chainAsset || chainAsset.burstState !== "complete" || chainAsset.onChainAssetId === null) {
+      // settling into it would be settling into nothing. One text with the
+      // publication's question (`isOnChain`, desk chore 10).
+      if (!isOnChain(chainAsset)) {
         return refuse(
           "AssetNotOnChain",
           `asset ${intent.assetId} has no completed chain half ` +
@@ -808,10 +834,15 @@ export class ChainSeam {
     });
   }
 
-  /** DESK CHORE 10, COMMIT 0 — a stub: the interlock's question at publication, answered for real at commit 1. */
+  /**
+   * IS THIS ASSET ON CHAIN, AS THE INTERLOCK ASKS IT? (desk chore 10, stops 1–3; ruling 3.1) — `settle`'s own
+   * predicate (`isOnChain`), asked at publication: `publishOffering` refuses a draft on an asset where this is false,
+   * and the publish page says why in place of its form. Under the tenant, so another tenant's asset is not on chain
+   * here. The desk's word for the card, *tokenised* (`isTokenised`, a row with an id), is not this question: between
+   * `create_asset` and the mint the card shows the asset's number while publication still refuses.
+   */
   async assetOnChain(ref: AssetRef): Promise<boolean> {
-    void ref;
-    return true;
+    return withTenant(ref.tenantId, async (tx) => isOnChain(await chainHalfOf(tx, ref.assetId)));
   }
 
   /** What became of an order on-chain, or null if nothing has been raised. */
