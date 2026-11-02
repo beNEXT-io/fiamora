@@ -3544,7 +3544,7 @@ const CC4_PEOPLE = [
 ];
 
 /**
- * W4 — THE DUTIES POLICY'S NINE (the order §0.9; addendum 1, C, L), on the chain run, the fixture's A and B as it
+ * W4 — THE DUTIES POLICY'S TEN (the order §0.9; addendum 1, C, L; addendum 2, F), on the chain run, the fixture's A and B as it
  * plants them: Martin issuer and mediator on A, Nadia B's issuer and nothing else. Taken in the order the state
  * allows — A at v1: the Duties card (w4-01), the policy page (w4-02), the warning beneath the live seats (w4-03), the
  * Overview's Seats card with its aside and its line (w4-05); forbid recorded THROUGH THE POLICY PAGE'S FORM (v2): the
@@ -3553,7 +3553,8 @@ const CC4_PEOPLE = [
  * B's W1 referred case with an issuer seat STAGED for him on B — named in the picture's file, so nobody reading
  * `docs/gates/w4/` thinks Riverside has two issuers (addendum 1, C) — the decision card's duties row (w4-06), the seat
  * removed by its id after it, the seat census equal. Then Nadia: her Desk (w4-08), and B's Offerings tab with *Publish*
- * on the layer's Tranche 1 draft and *New offering* drawn, neither pressed (w4-09; addendum 1, L). A's two versions
+ * on the layer's Tranche 1 draft and *New offering* drawn, neither pressed (w4-09; addendum 1, L), and that draft's
+ * publish page: a mediator required alone, checked, and R-55's sentence beneath it (w4-10; addendum 2, F). A's two versions
  * stay on the scratch; the fixture's replay before the next run resets them. The fixture's ids are read from
  * `deskFixture()`, never typed (rule 15).
  */
@@ -3566,6 +3567,7 @@ const W4_PERMIT_YOU = "you hold the issuer and mediator seats on this asset — 
 const W4_FORBID_YOU = "you hold the issuer and mediator seats on this asset — the policy forbids it since v2; revoke one";
 const W4_CASE_ROW = "you hold the issuer seat on this asset — the operator's policy permits you to decide; a real operator would not";
 const W4_REFUSAL = "The policy forbids one person holding the issuer and mediator seats on this asset.";
+const W4_REQUIRES_MEDIATOR = "An issuer seat publishes with a mediator required — the operator may publish without.";
 /** The issuer seat w4-06 stages for Martin on B — in the fixture's seats' group, past TOM_SEAT_ON_B's — and removes by its id. */
 const MARTIN_ISSUER_ON_B = { id: "de5cf1a7-0009-4000-8000-0000000000c9", note: "staged by the shots for w4-06, and removed after it" };
 let seatsBeforeMartinOnB = null;
@@ -3726,6 +3728,15 @@ const W4_PEOPLE = [
           [`${W4_B}/offerings/new`, "New offering"],
         ],
         never: ["Walkthrough", ...ABC_ONLY],
+      },
+      {
+        // R-55, RULED (addendum 2, F): her publish page — the one choice, checked, and the ruling's sentence beneath it.
+        name: "w4-10-nadia-asset-b-publish-page-mediator-required",
+        path: () => `${W4_B}/offerings/${W4_TRANCHE}/publish`,
+        status: 200,
+        contains: ["a mediator is required", W4_REQUIRES_MEDIATOR, "Publish"],
+        htmlIncludes: ['value="true"'],
+        never: ["not required", "Walkthrough", ...ABC_ONLY],
       },
     ],
   },

@@ -3,9 +3,9 @@ import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { listRulesets } from "@/modules/compliance";
-import { listAssetOfferings, ownsOrAdministers, readDeskOperator } from "@/modules/platform";
+import { listAssetOfferings, ownsOrAdministers, readDeskOperator, resolveAsset } from "@/modules/platform";
 import { ClearFlash } from "../../../../../../_components/clear-flash";
-import { assetsAt, deskAt, entitiesAt } from "../../../../../../_components/offering-desk";
+import { deskAt, refusalToNull } from "../../../../../../_components/offering-desk";
 import { admitted, assetPath, entitiesPath, entityPath, newRulesetPath } from "../../../../../../_components/operator-form";
 import { PageHeader } from "../../../../../../_components/page-header";
 import {
@@ -72,14 +72,14 @@ export default async function PublishOfferingPage({
   if (!desk || !admitted(desk, assetId)) notFound();
   const holdsOperator = ownsOrAdministers(desk);
 
-  const [operator, assets, entities] = await Promise.all([readDeskOperator(desk), assetsAt(desk), entitiesAt(desk)]);
-  const asset = assets.find((row) => row.id === assetId);
+  // THE ASSET ALONE, AND ITS ISSUER OF RECORD (W4 commit 8b): `resolveAsset`, as every other page under the asset reads
+  // it — never the shell's lists of the operator's every asset and entity, which the issuer seat may not read and which,
+  // awaited here, `next dev` carried into the page's source. Another operator's asset and an id that is not one, the one
+  // refusal; a missing entity too — the read joins it, never a 500.
+  const [operator, asset] = await Promise.all([readDeskOperator(desk), resolveAsset(desk, assetId).catch(refusalToNull)]);
   if (!asset) notFound();
-  const entity = entities.find((row) => row.id === asset.legalEntityId);
-  // A SAME-TENANT KEY: an asset's entity is always there — and if it ever is not, the one sentence, never a 500.
-  if (!entity) notFound();
   // THE OFFERING IS THIS ASSET'S, AND A DRAFT — or the one refusal.
-  const offering = (await listAssetOfferings(desk, asset.id)).find((row) => row.id === offeringId);
+  const offering = (await listAssetOfferings(desk, asset.assetId)).find((row) => row.id === offeringId);
   if (!offering || offering.status !== "draft") notFound();
 
   const parsed = issuanceSearchParams.safeParse(await searchParams);
@@ -87,13 +87,13 @@ export default async function PublishOfferingPage({
   // THE AVAILABLE VERSIONS ONLY: an archived one is not choosable (ADR-0016).
   const shelf = (await listRulesets(desk.tenantId)).filter((ruleset) => ruleset.status === "available");
   const choice = choiceOf(shelf.length, "Select a ruleset…");
-  const back = assetPath(operator.slug, asset.id, "offerings");
+  const back = assetPath(operator.slug, asset.assetId, "offerings");
   // THE CRUMB, the asset's ancestors for the owner or an admin; THE ASSET ALONE for the issuer seat (`offeringTrail`'s precedent).
-  const assetCrumb = { text: asset.name, href: assetPath(operator.slug, asset.id) };
+  const assetCrumb = { text: asset.name, href: assetPath(operator.slug, asset.assetId) };
   const crumb = holdsOperator
     ? [
         { text: ISSUER_WORDS.legalEntities, href: entitiesPath(operator.slug) },
-        { text: entity.legalName, href: entityPath(operator.slug, entity.id) },
+        { text: asset.issuerOfRecord, href: entityPath(operator.slug, asset.legalEntityId) },
         assetCrumb,
       ]
     : [assetCrumb];
@@ -122,7 +122,7 @@ export default async function PublishOfferingPage({
         <form action={publishDraft} className={formClass}>
           <input type="hidden" name="slug" value={operator.slug} />
           <input type="hidden" name="offeringId" value={offering.id} />
-          <input type="hidden" name="assetId" value={asset.id} />
+          <input type="hidden" name="assetId" value={asset.assetId} />
           <select name="rulesetVersion" required aria-label="Ruleset" defaultValue={choice.defaultValue} className={inputClass}>
             {choice.placeholder}
             {shelf.map((ruleset) => (

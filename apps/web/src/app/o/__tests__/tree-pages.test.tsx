@@ -87,6 +87,28 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
+/**
+ * THE OPERATOR'S TWO LISTS, COUNTED (W4 commit 8b): `listAssets` and `listLegalEntities` read every asset and every entity
+ * of the operator — the shell's tree, for the owner or an admin. Passed through untouched and counted, so a test can say
+ * that a page the issuer seat opens never asked for them: under `next dev` what a page awaits reaches its source, and
+ * Nadia's publish page carried A's entity there until 8b.
+ */
+const operatorLists = vi.hoisted(() => ({ assets: 0, entities: 0 }));
+vi.mock("@/modules/platform", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/platform")>();
+  return {
+    ...actual,
+    listAssets: (...args: Parameters<typeof actual.listAssets>) => {
+      operatorLists.assets += 1;
+      return actual.listAssets(...args);
+    },
+    listLegalEntities: (...args: Parameters<typeof actual.listLegalEntities>) => {
+      operatorLists.entities += 1;
+      return actual.listLegalEntities(...args);
+    },
+  };
+});
+
 vi.mock("next/headers", () => ({
   // BY BASE NAME: over https the store is asked for `__Host-…`, over http for the bare name (W3, R-26).
   cookies: async () => ({
@@ -1182,16 +1204,15 @@ describe("W4 — Publish and New offering for the issuer seat on its own asset: 
     });
   /** A draft's publish page, as a W4 person reads it. */
   const publishPageOf = (asset: "a" | "b") => `/o/${slug}/assets/${W.assets[asset].id}/offerings/${W.drafts[asset].id}/publish`;
-  async function openPublish(person: W4Person, asset: "a" | "b"): Promise<string> {
-    const { default: render } = await moved<{ default: Page<{ slug: string; assetId: string; offeringId: string }> }>(
-      "assets/[assetId]/offerings/[offeringId]/publish/page",
-    );
+  /** A page under the operator, as a W4 person reads it. */
+  async function openAs(person: W4Person, pagePath: string, params: Record<string, string>): Promise<string> {
+    const { default: render } = await moved<{ default: Page<Record<string, string>> }>(pagePath);
     who.userId = W.people[person].id;
     who.email = W.people[person].email;
-    return renderToStaticMarkup(
-      await render({ params: Promise.resolve({ slug, assetId: W.assets[asset].id, offeringId: W.drafts[asset].id }), searchParams: Promise.resolve({}) }),
-    );
+    return renderToStaticMarkup(await render({ params: Promise.resolve({ slug, ...params }), searchParams: Promise.resolve({}) }));
   }
+  const openPublish = (person: W4Person, asset: "a" | "b") =>
+    openAs(person, "assets/[assetId]/offerings/[offeringId]/publish/page", { assetId: W.assets[asset].id, offeringId: W.drafts[asset].id });
   const draft = (person: W4Person, asset: W4Asset, name: string) =>
     postW(person, "assets/[assetId]/offerings/new/actions", "draftOffering", {
       slug,
@@ -1225,6 +1246,23 @@ describe("W4 — Publish and New offering for the issuer seat on its own asset: 
     for (const name of ["W4 06 A by Nadia", "W4 06 B by Priya", "W4 06 B by Lee"]) expect(await named(name), name).toEqual([]);
     expect(await draft("nadia", "b", "W4 06 B by Nadia")).toBe(`${tab("b")}&msg=offering_created`);
     expect(await named("W4 06 B by Nadia")).toEqual([W.assets.b.id]);
+  });
+
+  it("W4 commit 8b: the issuer seat's three pages — New offering, Publish, Tokenize — read its asset alone, never the operator's lists of assets and entities; the owner's entities page asks for them, the counter's control", async () => {
+    operatorLists.assets = 0;
+    operatorLists.entities = 0;
+    const pages = [
+      await openAs("nadia", "assets/[assetId]/offerings/new/page", { assetId: W.assets.b.id }),
+      await openPublish("nadia", "b"),
+      await openAs("nadia", "assets/[assetId]/tokenize/page", { assetId: W.assets.b.id }),
+    ];
+    // EACH PAGE DREW, its asset named — the count below is of pages that rendered, not of refusals.
+    for (const html of pages) expect(html).toContain(W.assets.b.name);
+    expect({ ...operatorLists }, "a page the issuer seat opens asked for the operator's every asset or entity").toEqual({ assets: 0, entities: 0 });
+    // THE CONTROL: the counter sees a call where one is made — the owner's entities list reads both.
+    await openAs("martin", "entities/page", {});
+    expect(operatorLists.assets, "the counter saw the entities page's asset read").toBeGreaterThan(0);
+    expect(operatorLists.entities, "the counter saw the entities page's entity read").toBeGreaterThan(0);
   });
 
   it("R-55 (addendum 2, C): Nadia's publish page draws the one choice, checked, and the sentence beneath it; Martin's — the owner, and A's issuer — draws the two, neither checked, and no sentence", async () => {
