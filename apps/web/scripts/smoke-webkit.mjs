@@ -243,7 +243,8 @@ async function signIn() {
   await page.fill('input[name="slug"]', slug);
   await page.fill('input[name="ownerEmail"]', ownerEmail);
   await page.locator('form:has(input[name="slug"]) button[type="submit"]').first().click();
-  await page.waitForURL((url) => url.pathname === "/console/operators" && url.searchParams.get("made") === slug, { timeout: 15_000 });
+  // R1b (stop 7): the code follows the act — `?created=`.
+  await page.waitForURL((url) => url.pathname === "/console/operators" && url.searchParams.get("created") === slug, { timeout: 15_000 });
   log(`the console made the run's operator in WebKit: ${slug}`);
 
   // The staff sign out from the profile block, as a person does — the block opened by its summary. THE ROUTE WARMED

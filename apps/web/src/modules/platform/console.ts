@@ -95,11 +95,8 @@ export interface OperatorRow {
   createdAt: Date;
   /** The owner memberships' people, oldest first. */
   owners: ConsolePerson[];
-  /** Who created it (R1b, stop 4). */
+  /** Who created it, from its `TenantCreated` and its payload (R1b, stop 4) — *before the console* where none exists. */
   created: OperatorCreation;
-  /** Who made it, from its `TenantCreated` — null where none exists: *before the console*. */
-  madeBy: ConsolePerson | null;
-  madeAt: Date | null;
   assets: number;
   /** Of them, on chain — the settle interlock's predicate, the seam's to answer. */
   onChain: number;
@@ -230,18 +227,116 @@ export async function readConsoleHome(viewerUserId: string): Promise<ConsoleHome
   };
 }
 
-/** AN OPERATOR'S OWN PAGE, by its slug (R1b, stop 5) — or null where no operator has it. Read-only; it never enters the operator. */
+/** The order a person's membership reads in, a seat-only person after every member. */
+const MEMBERSHIP_ORDER = ["owner", "admin", "member"] as const;
+
+/**
+ * AN OPERATOR'S OWN PAGE, by its slug (R1b, stop 5; addendum 1, I) — or null
+ * where no operator has it, a slug that is not one included. Read-only: the
+ * console reads an operator, it never enters one (P-4). The row is the
+ * register's own; then the operator's assets — name, supply, denomination —
+ * with their chain halves from the seam (`chainHalvesOf`, never `platform`
+ * reading `chain_assets`, rule 5); its marketplaces; its people, each once,
+ * with their membership's role and every LIVE seat by asset and role; its
+ * jobs, the seam's rows. Every read under `withUser` alone through 0065's
+ * policies; nothing new admitted. No entity's name: `legal_entities` has no
+ * console read until R1c's 0066, and the page says so.
+ */
 export async function readOperator(viewerUserId: string, slug: string): Promise<OperatorPage | null> {
-  void viewerUserId;
-  void slug;
-  throw new Error("R1b, COMMIT 0: readOperator is commit 2's");
+  const { userId } = await resolveConsole(viewerUserId);
+  if (!SLUG_PATTERN.test(slug)) return null;
+  const row = (await operatorsRead(userId)).rows.find((candidate) => candidate.slug === slug);
+  if (!row) return null;
+  const seam = new ChainSeam();
+  const [detail, halves, jobs] = await Promise.all([
+    withUser(userId, async (tx) => ({
+      assets: await tx
+        .select({ id: assets.id, name: assets.name, totalSupply: assets.totalSupply, currency: assets.denominationCurrency })
+        .from(assets)
+        .where(eq(assets.tenantId, row.tenantId))
+        .orderBy(asc(assets.name), asc(assets.id)),
+      marketplaces: await tx
+        .select({ id: marketplaces.id, name: marketplaces.name, slug: marketplaces.slug })
+        .from(marketplaces)
+        .where(eq(marketplaces.tenantId, row.tenantId))
+        .orderBy(asc(marketplaces.name), asc(marketplaces.id)),
+      memberships: await tx.select({ userId: memberships.userId, role: memberships.role }).from(memberships).where(eq(memberships.tenantId, row.tenantId)),
+      seats: await tx
+        .select({ userId: seats.userId, assetId: seats.assetId, role: seats.role })
+        .from(seats)
+        .where(and(eq(seats.tenantId, row.tenantId), isNull(seats.revokedAt))),
+    })),
+    seam.chainHalvesOf(userId, row.tenantId),
+    seam.jobsAcrossOperators(userId, { tenantId: row.tenantId }, { limit: CONSOLE_PAGE_SIZE, offset: 0 }),
+  ]);
+
+  const ids = [...new Set([...detail.memberships, ...detail.seats].map((entry) => entry.userId))];
+  const found =
+    ids.length === 0
+      ? []
+      : await withUser(userId, (tx) => tx.select({ id: users.id, name: users.displayName, email: users.email }).from(users).where(inArray(users.id, ids)));
+  const assetName = new Map(detail.assets.map((asset) => [asset.id, asset.name] as const));
+  const people = found
+    .map((person) => {
+      const membership = detail.memberships.find((entry) => entry.userId === person.id)?.role ?? null;
+      const held = detail.seats
+        .filter((seat) => seat.userId === person.id)
+        .map((seat) => ({ assetName: assetName.get(seat.assetId) ?? "", role: seat.role }))
+        .sort((a, b) => (a.assetName < b.assetName ? -1 : a.assetName > b.assetName ? 1 : a.role < b.role ? -1 : 1));
+      return { userId: person.id, person: { name: person.name, email: person.email }, membership, seats: held };
+    })
+    .sort((a, b) => {
+      const rank = (m: string | null) => (m === null ? MEMBERSHIP_ORDER.length : MEMBERSHIP_ORDER.indexOf(m as (typeof MEMBERSHIP_ORDER)[number]));
+      const byRank = rank(a.membership) - rank(b.membership);
+      if (byRank !== 0) return byRank;
+      const [x, y] = [(a.person.name ?? a.person.email).toLowerCase(), (b.person.name ?? b.person.email).toLowerCase()];
+      return x < y ? -1 : x > y ? 1 : 0;
+    });
+
+  return {
+    row,
+    assets: detail.assets.map((asset) => ({ ...asset, chain: halves.get(asset.id) ?? null })),
+    marketplaces: detail.marketplaces,
+    people,
+    jobs: jobs.rows,
+  };
 }
 
-/** THE JOBS PAGE'S READ (R1b, stop 6): every operator's jobs, newest first, filtered, a hundred a page — the seam's rows, the operators named here. */
+/**
+ * THE JOBS PAGE'S READ (R1b, stop 6; addendum 1, G, N): every operator's
+ * jobs, newest first, a hundred a page, filtered by standing, kind, operator
+ * or the 24 hours' failures — the seam's rows (`chain_jobs` is the chain
+ * module's table), the operators named here. An operator nobody holds
+ * matches nothing, never every job; a page past the last is the last.
+ */
 export async function listJobs(viewerUserId: string, query: JobsQuery): Promise<ConsoleJobs> {
-  void viewerUserId;
-  void query;
-  throw new Error("R1b, COMMIT 0: listJobs is commit 2's");
+  const { userId } = await resolveConsole(viewerUserId);
+  const operators = await withUser(userId, (tx) =>
+    tx.select({ id: tenants.id, name: tenants.name, slug: tenants.slug }).from(tenants).orderBy(asc(tenants.name), asc(tenants.slug)),
+  );
+  const offered = operators.map(({ name, slug }) => ({ name, slug }));
+  let tenantId: string | undefined;
+  if (query.operatorSlug !== undefined) {
+    tenantId = operators.find((operator) => operator.slug === query.operatorSlug)?.id;
+    if (tenantId === undefined) return { rows: [], total: 0, page: 1, operators: offered };
+  }
+  const filter: JobsFilter = {
+    ...(query.standing ? { standing: query.standing } : {}),
+    ...(query.kind ? { kind: query.kind } : {}),
+    ...(tenantId ? { tenantId } : {}),
+    ...(query.failures24h ? { failures24h: true } : {}),
+  };
+  const seam = new ChainSeam();
+  const read = async (page: number) => seam.jobsAcrossOperators(userId, filter, { limit: CONSOLE_PAGE_SIZE, offset: (page - 1) * CONSOLE_PAGE_SIZE });
+  let page = Math.max(1, query.page);
+  let jobs = await read(page);
+  const last = Math.max(1, Math.ceil(jobs.total / CONSOLE_PAGE_SIZE));
+  if (page > last) {
+    page = last;
+    jobs = await read(page);
+  }
+  const named = new Map(operators.map((operator) => [operator.id, { name: operator.name, slug: operator.slug }] as const));
+  return { rows: jobs.rows.map((job) => ({ ...job, operator: named.get(job.tenantId) ?? null })), total: jobs.total, page, operators: offered };
 }
 
 /** THE HOME'S GATEWAY: each continuous worker, ordered by instance, and the queue's five numbers across every operator. */
@@ -323,8 +418,6 @@ async function operatorsRead(userId: string): Promise<{ rows: OperatorRow[]; peo
         createdAt: tenant.createdAt,
         owners,
         created: createdOf(creation, by, ownerIds),
-        madeBy: by,
-        madeAt: creation?.at ?? null,
         assets: count(rows.assets, tenant.id),
         onChain: onChain.get(tenant.id) ?? 0,
         marketplaces: count(rows.marketplaces, tenant.id),

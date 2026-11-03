@@ -6,7 +6,7 @@ import type { StackedCell } from "./words";
  * A TABLE'S CELL (SPEC-0005 desk chore 5, §3.4): a string as text; a link;
  * a stored word as a pill; a muted aside; or a node drawn as itself.
  */
-export type Cell = string | { text: string; href: string } | { pill: PillWord } | { muted: string } | ReactNode;
+export type Cell = string | { text: string; href: string } | { pill: PillWord } | { muted: string } | { zero: string } | ReactNode;
 
 /**
  * A HEADER THAT SORTS (desk chore 9, the order §0.5): its words, the link that
@@ -20,10 +20,16 @@ export interface SortingHeader {
   sort?: "ascending" | "descending";
 }
 
-/** A column: its label (empty for an unlabelled one), or a header that sorts; and its content's width, a CSS length — the `<col>` adds the cell's own padding. */
+/**
+ * A column: its label (empty for an unlabelled one), or a header that sorts;
+ * its content's width, a CSS length — the `<col>` adds the cell's own
+ * padding; and whether it holds figures (SPEC-0005 R1b, stop 4): a figure's
+ * column, head and cells, is right-aligned, so its digits line up by place.
+ */
 export interface TableColumn {
   label: string | SortingHeader;
   width?: string;
+  numeric?: boolean;
 }
 
 /** A column's words, whatever its header. */
@@ -48,11 +54,19 @@ export interface TableRow {
   cells: readonly Cell[];
 }
 
-/** One of the three cell shapes this component draws itself — never an element, a list or a promise, which are nodes. */
-const shaped = (cell: Cell): cell is { text: string; href: string } | { pill: PillWord } | { muted: string } =>
-  typeof cell === "object" && cell !== null && !isValidElement(cell) && !Array.isArray(cell) && ("href" in cell || "pill" in cell || "muted" in cell);
+/** One of the four cell shapes this component draws itself — never an element, a list or a promise, which are nodes. */
+const shaped = (cell: Cell): cell is { text: string; href: string } | { pill: PillWord } | { muted: string } | { zero: string } =>
+  typeof cell === "object" &&
+  cell !== null &&
+  !isValidElement(cell) &&
+  !Array.isArray(cell) &&
+  ("href" in cell || "pill" in cell || "muted" in cell || "zero" in cell);
 
-/** A cell as the reader sees it: a link underlined as every link is, a pill, a muted aside — or the text or node itself. */
+/**
+ * A cell as the reader sees it: a link underlined as every link is, a pill, a
+ * muted aside, a zero greyed — the founder's register (R1b): greyed so the eye
+ * lands on what is there — or the text or node itself.
+ */
 function drawn(cell: Cell): ReactNode {
   if (!shaped(cell)) return cell as ReactNode;
   if ("href" in cell) {
@@ -63,6 +77,7 @@ function drawn(cell: Cell): ReactNode {
     );
   }
   if ("pill" in cell) return <Pill word={cell.pill} />;
+  if ("zero" in cell) return <span className="text-neutral-400">{cell.zero}</span>;
   return <span className="text-neutral-600">{cell.muted}</span>;
 }
 
@@ -139,7 +154,7 @@ export function Table({ cols, rows }: { cols: readonly TableColumn[]; rows: read
                   key={index}
                   scope="col"
                   aria-sort={typeof col.label === "string" ? undefined : col.label.sort}
-                  className="border-b border-neutral-300 py-1.5 pr-4 text-left text-xs font-semibold tracking-wide text-neutral-600"
+                  className={`border-b border-neutral-300 py-1.5 pr-4 ${col.numeric ? "text-right" : "text-left"} text-xs font-semibold tracking-wide text-neutral-600`}
                 >
                   {head(col.label)}
                 </th>
@@ -151,7 +166,7 @@ export function Table({ cols, rows }: { cols: readonly TableColumn[]; rows: read
           {rows.map((row) => (
             <tr key={row.key} className={labelled ? "border-b border-neutral-200" : undefined}>
               {row.cells.map((cell, index) => (
-                <td key={index} className={`${labelled ? "py-2" : "py-1.5"} pr-4 align-top tabular-nums`}>
+                <td key={index} className={`${labelled ? "py-2" : "py-1.5"} pr-4 align-top tabular-nums${cols[index]?.numeric ? " text-right" : ""}`}>
                   {drawn(cell)}
                 </td>
               ))}

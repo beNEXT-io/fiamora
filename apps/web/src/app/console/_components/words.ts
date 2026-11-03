@@ -9,6 +9,13 @@
  * the evidence page's own rows — the version pair, the heartbeat, the watcher,
  * the registers and their ages — from `o/_components/words.ts`. None of an
  * operator's words: the console reads an operator, it never enters one.
+ *
+ * CREATED AND UPDATED — THE FOUNDER'S RULE, 3 NOVEMBER (R1b, stop 7): a
+ * record's clock columns are *Created* and *Updated*, never *Made* or
+ * *Modified*; an act's own verb — granted, revoked, published, recorded —
+ * stays where the act is the thing. The act here is *Create the operator*, so
+ * its banner, its refusals and its address code (`?created=`) say so too.
+ * The charter's §2a carries the rule.
  */
 import type { GatewayInstance, QueueAcross } from "@/modules/chain";
 import type { ConsoleHome, OperatorCreation, OperatorRefusalCode, OperatorRow } from "@/modules/platform";
@@ -189,15 +196,9 @@ export function consoleMessageOf(value: string | string[] | undefined): ConsoleM
   return typeof value === "string" && Object.hasOwn(CONSOLE_MESSAGES, value) ? (value as ConsoleMessage) : null;
 }
 
-const STUB = (what: string): never => {
-  throw new Error(`R1b, COMMIT 0: ${what}`);
-};
-
-/** The Operators register's banner after a create (R1b, stop 7). */
+/** The Operators register's banner after a create (R1b, stop 7): *created*, the act's own verb. */
 export function operatorCreatedBanner(name: string, ownerEmail: string): string {
-  void name;
-  void ownerEmail;
-  return STUB("operatorCreatedBanner is commit 2's");
+  return `Operator created — ${name}; ${ownerEmail} signs in with this address and lands on its desk.`;
 }
 
 /** A person as the console names them: the display name, else the address. */
@@ -219,33 +220,32 @@ export function createdBy(created: OperatorCreation): string {
   return created.byOwner ? CREATED_WORDS.byItsOwner : `by ${actor}, ${CREATED_WORDS.atSignIn}`;
 }
 
-/** The by-line as the CSV writes it (addendum 1, M): the address, never the display name. */
+/**
+ * The by-line as the CSV writes it (addendum 1, M): the address, never the
+ * display name — `ops@fiamora.demo`, `its owner, at sign-in`, `⟨address⟩, at
+ * sign-in`, `before the console`.
+ */
 export function createdByForFile(created: OperatorCreation): string {
-  void created;
-  return STUB("createdByForFile is commit 2's");
+  if (created.kind === "none") return CREATED_WORDS.beforeConsole;
+  const actor = created.by === null ? CREATED_WORDS.unknown : created.by.email;
+  if (created.kind === "console") return actor;
+  return created.byOwner ? CREATED_WORDS.byItsOwner.replace(/^by /, "") : `${actor}, ${CREATED_WORDS.atSignIn}`;
 }
 
-/** The register's Created cell: the clock, then who beneath it — or *before the console* alone. */
+/**
+ * The register's Created cell (addendum 1, L): the clock on one line — the
+ * register's clock, without seconds — and who beneath it, muted; *before the
+ * console* alone where no event names anyone.
+ */
 export function createdCell(row: Pick<OperatorRow, "created" | "createdAt">): StackedCell {
-  void row;
-  return STUB("createdCell is commit 2's");
+  if (row.created.kind === "none") return { lines: [], beneath: [CREATED_WORDS.beforeConsole] };
+  return { lines: [clock(row.createdAt)], beneath: [createdBy(row.created)] };
 }
 
 /** The platform card's last row: `⟨name⟩ · ⟨the by-line⟩ · ⟨the clock with seconds⟩`; none yet where there is none. */
 export function lastCreatedWords(row: Pick<OperatorRow, "name" | "created" | "createdAt"> | null): string {
   if (row === null) return PLATFORM_WORDS.noneYet;
   return `${row.name} · ${createdBy(row.created)} · ${clockSeconds(row.createdAt)}`;
-}
-
-/** The R1a Made cell — the register's Created cell replaces it at commit 2. */
-export function madeCell(row: Pick<OperatorRow, "madeBy" | "madeAt">): string {
-  if (row.madeBy === null || row.madeAt === null) return CREATED_WORDS.beforeConsole;
-  return `made by ${personWords(row.madeBy)} · ${clock(row.madeAt)}`;
-}
-
-/** The R1a Assets cell — the register's two columns replace it at commit 2. */
-export function assetsCell(row: Pick<OperatorRow, "assets" | "onChain">): string {
-  return row.onChain > 0 ? `${num(row.assets)} · ${num(row.onChain)} on chain` : num(row.assets);
 }
 
 /** One gateway card, finished on the server: the instance and its rows. */

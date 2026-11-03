@@ -555,10 +555,14 @@ try {
     [otherName, otherSlugMade, otherEmail],
   ]) {
     const made = await submitForm(await readNewOperator(), staff, { name, slug: slugMade, ownerEmail: owner, note: "the smoke's operator" }, newOperatorUrl);
-    assert(made.location.endsWith(`/console/operators?made=${slugMade}`), `New operator redirected to ${made.location || "(nothing)"}, not the operators page`);
-    const madeHtml = await (await fetch(`${ORIGIN}/console/operators?made=${slugMade}`, { headers: { cookie: staff } })).text();
+    // R1b (stop 7; addendum 1, O): the code follows the act — `?created=`, and the banner says *Operator created*.
+    assert(made.location.endsWith(`/console/operators?created=${slugMade}`), `New operator redirected to ${made.location || "(nothing)"}, not the operators page`);
+    const madeHtml = await (await fetch(`${ORIGIN}/console/operators?created=${slugMade}`, { headers: { cookie: staff } })).text();
     assertActionsUnbound(madeHtml, "/console/operators");
-    assert(says(madeHtml, name) && says(madeHtml, owner) && madeHtml.includes('role="status"'), `the operators page did not say ${name} was made, for ${owner}`);
+    assert(
+      says(madeHtml, `Operator created — ${name}; ${owner} signs in with this address and lands on its desk.`) && madeHtml.includes('role="status"'),
+      `the operators page did not say ${name} was created, for ${owner}`,
+    );
   }
   // A SLUG SOMEONE HOLDS is the database's answer, said on the form, nothing made.
   const slugHeld = await submitForm(await readNewOperator(), staff, { name: "Smoke Squatter", slug: tenantSlug, ownerEmail: strangerEmail, note: "" }, newOperatorUrl);

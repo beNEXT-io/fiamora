@@ -30,8 +30,6 @@ const row = (slug: string, overrides: Partial<OperatorRow> = {}): OperatorRow =>
   createdAt: at("2026-10-01T09:00:00.000Z"),
   owners: [{ name: null, email: `${slug}@halford.demo` }],
   created: { kind: "sign-in", by: { name: null, email: `${slug}@halford.demo` }, byOwner: true },
-  madeBy: null,
-  madeAt: null,
   assets: 0,
   onChain: 0,
   marketplaces: 0,

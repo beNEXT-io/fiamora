@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, ne, notLike, sql } from "drizzle-orm";
+import { type SQL, and, asc, desc, eq, inArray, isNull, ne, notLike, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db, withTenant, withUser } from "@/db";
 import {
@@ -44,6 +44,7 @@ import type {
   InterpreterCursor,
   JobsFilter,
   JobsRead,
+  JobStanding,
   JudgedExternalView,
   JudgedLegView,
   LaidHand,
@@ -1798,17 +1799,62 @@ export class ChainSeam {
    * ids; `platform` names the operators.
    */
   async jobsAcrossOperators(viewerUserId: string, filter: JobsFilter, page: { limit: number; offset: number }): Promise<JobsRead> {
-    void viewerUserId;
-    void filter;
-    void page;
-    throw new Error("R1b, COMMIT 0: jobsAcrossOperators is commit 2's");
+    const conditions: SQL[] = [];
+    if (filter.tenantId !== undefined) conditions.push(eq(chainJobs.tenantId, filter.tenantId));
+    // A KIND THE TABLE DOES NOT DECLARE MATCHES NOTHING — never every job.
+    if (filter.kind !== undefined) conditions.push(CHAIN_JOB_KINDS.includes(filter.kind) ? sql`${chainJobs.kind} = ${filter.kind}` : sql`false`);
+    if (filter.failures24h) conditions.push(FAILURE_24H);
+    switch (filter.standing) {
+      case "queued":
+      case "running":
+      case "done":
+        conditions.push(eq(chainJobs.state, filter.standing));
+        break;
+      case "failed":
+        // FAILING: a retry scheduled. A yield is not a failing job.
+        conditions.push(sql`(${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`);
+        break;
+      case "awaiting":
+        conditions.push(sql`${YIELDED} and not ${DECIDED}`);
+        break;
+      default:
+        break;
+    }
+    const where = conditions.length === 0 ? undefined : and(...conditions);
+    return withUser(viewerUserId, async (tx) => {
+      const rows = await tx
+        .select({
+          id: chainJobs.id,
+          tenantId: chainJobs.tenantId,
+          kind: chainJobs.kind,
+          domainRef: chainJobs.domainRef,
+          // THE YIELD TOLD APART (addendum 1, N): with its case still with a person, or decided.
+          standing: sql<JobStanding>`case when ${YIELDED} then (case when ${DECIDED} then 'decided' else 'awaiting' end) else ${chainJobs.state} end`,
+          attempts: chainJobs.attempts,
+          lastAttemptAt: chainJobs.lastAttemptAt,
+          nextAttemptAt: chainJobs.nextAttemptAt,
+          lastError: chainJobs.lastError,
+          createdAt: chainJobs.createdAt,
+        })
+        .from(chainJobs)
+        .where(where)
+        .orderBy(desc(chainJobs.createdAt), desc(chainJobs.id))
+        .limit(page.limit)
+        .offset(page.offset);
+      const [count] = await tx.select({ n: sql<string>`count(*)` }).from(chainJobs).where(where);
+      return { rows, total: whole(count?.n) };
+    });
   }
 
   /** ONE OPERATOR'S CHAIN HALVES, by domain asset id (SPEC-0005 R1b, stop 5) — read here so `platform` never reads `chain_assets` (rule 5). */
   async chainHalvesOf(viewerUserId: string, tenantId: string): Promise<Map<string, ChainHalfRead>> {
-    void viewerUserId;
-    void tenantId;
-    throw new Error("R1b, COMMIT 0: chainHalvesOf is commit 2's");
+    const halves = await withUser(viewerUserId, (tx) =>
+      tx
+        .select({ assetId: chainAssets.assetId, onChainAssetId: chainAssets.onChainAssetId, code: chainAssets.code, burstState: chainAssets.burstState })
+        .from(chainAssets)
+        .where(eq(chainAssets.tenantId, tenantId)),
+    );
+    return new Map(halves.map(({ assetId, ...half }) => [assetId, half] as const));
   }
 
   /** EACH OPERATOR'S OPEN JOBS, by tenant: queued, running, and failed with a retry scheduled — never done, never a hand's. */

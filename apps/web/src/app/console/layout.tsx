@@ -7,12 +7,12 @@ import { standingAt } from "@/app/o/_components/offering-desk";
 import { type MenuSection, ShellMenu } from "@/app/o/_components/shell-menu";
 import { standingLine } from "@/app/o/_components/words";
 import { consoleAt } from "./_components/console-reads";
-import { CONSOLE_WORDS } from "./_components/words";
+import { CONSOLE_PATHS, CONSOLE_WORDS } from "./_components/words";
 
 /**
  * THE CONSOLE'S SHELL (SPEC-0005 R1a, stop 5; addendum 1, G, L): the desk's
  * side menu reused — the profile block at the top, then the console's one
- * section, *Console* › *Home*, *Operators* — and the page beside it in the
+ * section, *Console* › *Home*, *Operators*, *Jobs* (R1b) — and the page beside it in the
  * working pane, at the shell's one width.
  *
  * THE PROFILE BLOCK: *The platform* above the person, *platform seat* as the
@@ -39,8 +39,10 @@ export default async function ConsoleShell({ children }: { children: ReactNode }
     {
       label: CONSOLE_WORDS.section,
       words: [
-        { href: "/console", text: CONSOLE_WORDS.home },
-        { href: "/console/operators", text: CONSOLE_WORDS.operators, beneath: ["/console/operators/"] },
+        { href: CONSOLE_PATHS.home, text: CONSOLE_WORDS.home },
+        { href: CONSOLE_PATHS.operators, text: CONSOLE_WORDS.operators, beneath: [`${CONSOLE_PATHS.operators}/`] },
+        // R1b (stop 6): the jobs page, every operator's — the queue card's *see the jobs* lands here too.
+        { href: CONSOLE_PATHS.jobs, text: CONSOLE_WORDS.jobs },
       ],
     },
   ];

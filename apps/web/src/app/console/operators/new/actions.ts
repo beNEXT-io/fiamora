@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { logDriverError } from "@/app/_lib/log";
 import { ConsoleRefusal, OperatorRefusal, createOperator } from "@/modules/platform";
-import type { ConsoleMessage } from "../../_components/words";
+import { CONSOLE_PATHS, type ConsoleMessage } from "../../_components/words";
 
 /** The form page, where every refusal is said. */
 const FORM = "/console/operators/new";
@@ -19,7 +19,7 @@ const field = (formData: FormData, name: string): string => {
  * NEW OPERATOR'S ACT (SPEC-0005 R1a, stop 5; the charter's P-3): `createOperator`
  * for the session's person, then one redirect —
  *
- *   - made: the Operators page with `?made=<slug>`, whose banner names the owner;
+ *   - created: the Operators register with `?created=<slug>` (R1b, stop 7), whose banner names the owner;
  *   - a refusal by name: the form page with `?msg=operator_<code>`;
  *   - no live platform seat — a crafted post: the form page bare, whose own
  *     gate answers the one sentence (the seats refusal's shape); nothing written;
@@ -42,7 +42,8 @@ export async function makeOperator(formData: FormData): Promise<void> {
       { name: field(formData, "name"), slug: field(formData, "slug"), ownerEmail: field(formData, "ownerEmail"), note: field(formData, "note") },
       session.userId,
     );
-    destination = `/console/operators?made=${encodeURIComponent(made.slug)}`;
+    // R1b (stop 7; addendum 1, O): the code follows the act — `?created=`.
+    destination = `${CONSOLE_PATHS.operators}?created=${encodeURIComponent(made.slug)}`;
   } catch (cause) {
     if (cause instanceof ConsoleRefusal) destination = FORM;
     else if (cause instanceof OperatorRefusal) {

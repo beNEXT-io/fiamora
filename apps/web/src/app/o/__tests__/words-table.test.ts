@@ -3329,8 +3329,6 @@ const operatorRow = (overrides: Partial<OperatorRow> = {}): OperatorRow => ({
   createdAt: new Date("2026-11-03T21:02:17.000Z"),
   owners: [{ name: null, email: "owner@cinecity.demo" }],
   created: { kind: "console", by: { name: null, email: "ops@fiamora.demo" } },
-  madeBy: null,
-  madeAt: null,
   assets: 0,
   onChain: 0,
   marketplaces: 0,

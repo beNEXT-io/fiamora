@@ -1,4 +1,9 @@
 import { formatTokenAmount, type RegisterHolder } from "@/modules/platform";
+import { type PageCut, type SortDirection, REGISTER_PAGE_SIZE, csvField, directionOr, inertName, pageOf } from "./register";
+
+// THE GENERIC HALF LIVES IN `register.ts` (SPEC-0005 R1b; addendum 1, J) — shared with the console's Operators
+// register, reused never copied; re-exported here so the tab's readers and tests read one name as before.
+export { type PageCut, type SortDirection, pageNumberOf, pageOf, queryOf } from "./register";
 
 /**
  * THE HOLDERS TAB'S PURE FUNCTIONS (SPEC-0005 desk chore 9, the order §0.3,
@@ -14,10 +19,9 @@ import { formatTokenAmount, type RegisterHolder } from "@/modules/platform";
 /** The six columns' sort keys, in the table's order — a header's link carries one. */
 export const HOLDER_SORTS = ["holder", "held", "of-issued", "since", "last-settled", "settlements"] as const;
 export type HolderSort = (typeof HOLDER_SORTS)[number];
-export type SortDirection = "asc" | "desc";
 
-/** A hundred rows a page (the brief §2.C). */
-export const HOLDERS_PAGE_SIZE = 100;
+/** A hundred rows a page (the brief §2.C) — the registers' one number. */
+export const HOLDERS_PAGE_SIZE = REGISTER_PAGE_SIZE;
 
 /** The register sorts as it reads by default: the largest holding first (the brief §2.C). */
 export const DEFAULT_SORT: HolderSort = "held";
@@ -32,17 +36,7 @@ export function sortOf(value: string | undefined): HolderSort {
 
 /** `?dir=` as a direction, or the column's first for anything that is not one. */
 export function directionOf(value: string | undefined, sort: HolderSort): SortDirection {
-  return value === "asc" || value === "desc" ? value : firstDirection(sort);
-}
-
-/** `?page=` as a page, or 1 for anything that is not a whole number from 1. */
-export function pageNumberOf(value: string | undefined): number {
-  return value !== undefined && /^[1-9]\d{0,5}$/.test(value) ? Number.parseInt(value, 10) : 1;
-}
-
-/** `?q=` trimmed, at most two hundred characters — a search, never an instruction. */
-export function queryOf(value: string | undefined): string {
-  return (value ?? "").trim().slice(0, 200);
+  return directionOr(value, firstDirection(sort));
 }
 
 /** What a row is sorted and searched by as the Holder: its name, or its key where it has none. */
@@ -84,26 +78,6 @@ export function filterHolders(rows: readonly RegisterHolder[], q: string): Regis
   const wanted = q.trim().toLowerCase();
   if (wanted === "") return [...rows];
   return rows.filter((row) => (row.party.kind !== "unknown" && row.party.name.toLowerCase().includes(wanted)) || row.accountKey.toLowerCase().includes(wanted));
-}
-
-/** One page of a list, and where it sits in the whole (§0.3): `from` and `to` count from 1; `earlier` and `later` are pages, or null. */
-export interface PageCut<T> {
-  rows: T[];
-  from: number;
-  to: number;
-  total: number;
-  earlier: number | null;
-  later: number | null;
-}
-
-/** THE CUT (§0.3): a page of `size` rows, the page asked for held to the pages there are. */
-export function pageOf<T>(rows: readonly T[], page: number, size = HOLDERS_PAGE_SIZE): PageCut<T> {
-  const total = rows.length;
-  const pages = Math.max(1, Math.ceil(total / size));
-  const at = Math.min(Math.max(1, page), pages);
-  const start = (at - 1) * size;
-  const cut = rows.slice(start, start + size);
-  return { rows: cut, from: cut.length === 0 ? 0 : start + 1, to: start + cut.length, total, earlier: at > 1 ? at - 1 : null, later: at < pages ? at + 1 : null };
 }
 
 /** The tab's state, as its address carries it (§0.5): the search, the block asked for, the sort and its direction, the page. */
@@ -174,20 +148,9 @@ export function ofIssued(held: bigint, issued: bigint): string {
 /** THE CSV'S HEADER (§0.6; ruling 9.4). */
 export const CSV_HEADER = ["holder", "account_key", "held", "of_issued", "since", "last_settled", "settlements"] as const;
 
-/** A field as RFC 4180 writes it: quoted where it carries a comma, a quote or a line break, its quotes doubled. */
-function field(value: string): string {
-  return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
-}
-
-/**
- * A NAME A SPREADSHEET WILL NOT RUN (desk chore 9, the review's finding): a
- * legal entity's name is free text and a person's falls back to an address, so
- * one opening with `=`, `+`, `-`, `@`, a tab or a carriage return would be read
- * by Excel as a formula. Such a name gains a leading `'` — the spreadsheet's
- * own mark for "this is text" — and only the name: every other field is
- * written by the platform (a key, a figure, a day).
- */
-const inert = (name: string): string => (/^[=+\-@\t\r]/.test(name) ? `'${name}` : name);
+/** A field as RFC 4180 writes it, and a name a spreadsheet will not run — `register.ts`' two rules (R1b; rule 9). */
+const field = csvField;
+const inert = inertName;
 
 /** A figure unformatted: the asset's decimals as the point, no grouping, a negative's sign in front. */
 const plainTokens = (amount: bigint, decimals: number): string =>

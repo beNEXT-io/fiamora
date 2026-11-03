@@ -588,9 +588,9 @@ describe("R1a, stop 4 — createOperator: one transaction, its TenantCreated ins
     ]);
     // The owner signs in with this address and lands on its desk.
     expect(await landingFor(result.ownerUserId)).toBe("/o/r1a-console-three/desk");
-    // And the console reads who made it, and when.
+    // And the console reads who created it — the console's door, by its payload (R1b, stop 4).
     const listed = (await listOperators(PERSON.sam)).find((row) => row.tenantId === result.tenantId);
-    expect(listed?.madeBy).toEqual({ name: DISPLAY.sam, email: EMAIL.sam });
+    expect(listed?.created).toEqual({ kind: "console", by: { name: DISPLAY.sam, email: EMAIL.sam } });
   });
 
   it("finds an owner who already has a user row by address — the row is theirs, nothing duplicated — and a person may own two operators", async () => {
@@ -756,7 +756,8 @@ describe("R1b — the console's reads: who created each operator, the platform c
     ]);
     expect(page?.jobs.map((job) => job.domainRef)).toEqual(["r1a-console:running", "r1a-console:queued", "r1a-console:retrying", "r1a-console:hand", "r1a-console:done"]);
     expect(page?.jobs.find((job) => job.domainRef === "r1a-console:hand")?.standing).toBe("awaiting");
-    expect(JSON.stringify(page)).not.toContain(NAME.two);
+    // A supply is a bigint (ADR-0011 §4): written as text for the search.
+    expect(JSON.stringify(page, (_, value) => (typeof value === "bigint" ? value.toString() : value))).not.toContain(NAME.two);
   });
 
   it("an operator's page for a slug nobody holds is null — and the person with no seat is refused before anything is read", async () => {

@@ -1,0 +1,316 @@
+/**
+ * THE CONSOLE'S PAGES, FINISHED ON THE SERVER (SPEC-0005 R1b, stops 4–6;
+ * rule 19): the Operators register, an operator's own page and the jobs page
+ * made into what the pages draw — every word from `words.ts`, every listing
+ * from `operators.ts`, nothing of the domain's vocabulary handed to a page
+ * unfinished. Framework-free.
+ */
+import { CHAIN_JOB_KINDS, type JobRead } from "@/modules/chain";
+import type { ConsoleJobs, OperatorPage, OperatorRow } from "@/modules/platform";
+import { type HiddenField, type StackedCell, type ToneLine, chainAssetCell, clockSeconds, count, num } from "@/app/o/_components/words";
+import { pageOf } from "@/app/o/_components/register";
+import {
+  OPERATOR_SHOWS,
+  OPERATOR_SORTS,
+  type OperatorShow,
+  type OperatorsState,
+  operatorHeaderHref,
+  operatorsHref,
+  operatorsListing,
+  showCounts,
+} from "./operators";
+import {
+  CONSOLE_PATHS,
+  CREATED_WORDS,
+  JOBS_WORDS,
+  OPERATOR_COLUMNS,
+  OPERATOR_PAGE_WORDS,
+  REGISTER_WORDS,
+  consoleOperatorPath,
+  createdBy,
+  createdCell,
+  operatorCreatedBanner,
+  personWords,
+} from "./words";
+
+/** A figure's cell: the number, greyed where it is zero (the founder's register). */
+export type FigureCell = string | { zero: string };
+const figure = (n: number | bigint): FigureCell => (n === 0 || n === 0n ? { zero: num(n) } : num(n));
+
+/** A header as the register draws it: its words, the link that sorts by it, and which way where it is the sorted one. */
+export interface HeadView {
+  text: string;
+  href: string;
+  sort?: "ascending" | "descending";
+}
+
+/** One operator's row as it draws. */
+export interface OperatorRowView {
+  key: string;
+  name: string;
+  href: string;
+  slug: string;
+  /** The owners' names or addresses, a line each — empty where there is none, which the page says in amber. */
+  owners: string[];
+  created: StackedCell;
+  figures: [FigureCell, FigureCell, FigureCell, FigureCell, FigureCell];
+}
+
+/** THE OPERATORS REGISTER, FINISHED (R1b, stop 4; addendum 1, J, L, M). */
+export interface OperatorsView {
+  banner: string | null;
+  search: { q: string; hidden: readonly HiddenField[] };
+  filters: { show: OperatorShow; text: string; href: string; current: boolean }[];
+  heads: HeadView[];
+  table: { rows: OperatorRowView[] } | { empty: string };
+  foot: string;
+  cut: { line: string; earlier: string | null; later: string | null } | null;
+  csvHref: string;
+}
+
+/** The register's foot, as the founder drew it: the count, the order where it is the default, how to sort, where a name leads. */
+export function registerFoot(total: number, newestFirst: boolean): string {
+  return [count(total, "operator"), ...(newestFirst ? ["newest first"] : []), "click a heading to sort", "an operator's name opens its page in the console (read-only)"].join(
+    " · ",
+  );
+}
+
+/** The register's cut, where it is cut: `operators 1–100 of 101`. */
+export const operatorsCut = (from: number, to: number, total: number): string => `operators ${num(from)}–${num(to)} of ${num(total)}`;
+
+/** A search that matched nothing: `no operator matches "zzz"`. */
+export const noOperatorMatches = (q: string): string => `no operator matches "${q}"`;
+
+/**
+ * THE REGISTER'S VIEW: the banner after a create (the owner's address read
+ * from the row this request read, never from the query); the search, its
+ * form keeping the filter and the sort; the four filters with their counts
+ * over the whole register, each a link keeping the search and the sort; the
+ * eight heads, each a link that sorts; a hundred rows of the listing — or
+ * the one sentence; the foot; the cut; the file's address with the view's
+ * search, filter and sort.
+ */
+export function operatorsView(rows: readonly OperatorRow[], state: OperatorsState, created: string | null): OperatorsView {
+  const base = CONSOLE_PATHS.operators;
+  const createdRow = created === null ? undefined : rows.find((row) => row.slug === created);
+  const createdOwner = createdRow?.owners[0];
+  const counts = showCounts(rows);
+  const listing = operatorsListing(rows, state);
+  const cut = pageOf(listing, state.page);
+  const page = (n: number | null) => (n === null ? null : operatorsHref(base, { q: state.q, show: state.show, sort: state.sort, dir: state.dir, page: n }));
+  const fileParams = operatorsHref(CONSOLE_PATHS.operatorsFile, { q: state.q, show: state.show, sort: state.sort, dir: state.dir });
+  return {
+    banner: createdRow && createdOwner ? operatorCreatedBanner(createdRow.name, createdOwner.email) : null,
+    search: {
+      q: state.q,
+      hidden: [...(state.show === "all" ? [] : [["show", state.show] as const]), ["sort", state.sort], ["dir", state.dir]],
+    },
+    filters: OPERATOR_SHOWS.map((show) => ({
+      show,
+      text: `${REGISTER_WORDS.filters[show]} ${num(counts[show])}`,
+      href: operatorsHref(base, { q: state.q, show, sort: state.sort, dir: state.dir }),
+      current: state.show === show,
+    })),
+    heads: OPERATOR_SORTS.map((sort, i) => ({
+      text: OPERATOR_COLUMNS[i] as string,
+      href: operatorHeaderHref(base, state, sort),
+      ...(state.sort === sort ? { sort: state.dir === "asc" ? ("ascending" as const) : ("descending" as const) } : {}),
+    })),
+    table:
+      cut.total === 0
+        ? { empty: noOperatorMatches(state.q) }
+        : {
+            rows: cut.rows.map((row) => ({
+              key: row.tenantId,
+              name: row.name,
+              href: consoleOperatorPath(row.slug),
+              slug: row.slug,
+              owners: row.owners.map(personWords),
+              created: createdCell(row),
+              figures: [figure(row.assets), figure(row.onChain), figure(row.marketplaces), figure(row.people), figure(row.openJobs)],
+            })),
+          },
+    foot: registerFoot(listing.length, state.sort === "created" && state.dir === "desc"),
+    cut: cut.total > cut.rows.length ? { line: operatorsCut(cut.from, cut.to, cut.total), earlier: page(cut.earlier), later: page(cut.later) } : null,
+    csvHref: fileParams,
+  };
+}
+
+/* ─── THE JOBS PAGE (R1b, stop 6; addendum 1, G, N) ─────────────────────────── */
+
+/** The standings the page filters by, as `?state=` carries them — `decided` has no filter, it reads under *all*. */
+export const JOB_STATES = ["queued", "running", "failed", "awaiting", "done"] as const;
+export type JobStateFilter = (typeof JOB_STATES)[number];
+
+/** The jobs page's state, as its address carries it. */
+export interface JobsState {
+  standing: JobStateFilter | null;
+  failures24h: boolean;
+  kind: string | null;
+  operator: string | null;
+  page: number;
+}
+
+const one = (value: string | string[] | undefined): string | undefined => (typeof value === "string" ? value : undefined);
+
+/** The address's query as the page's state — each part parsed, anything it does not know left out. */
+export function jobsStateOf(query: Record<string, string | string[] | undefined>): JobsState {
+  const state = one(query.state);
+  const kind = one(query.kind);
+  const operator = one(query.operator)?.trim();
+  const page = one(query.page);
+  return {
+    standing: state !== undefined && (JOB_STATES as readonly string[]).includes(state) ? (state as JobStateFilter) : null,
+    failures24h: one(query.failures) === "24h",
+    kind: kind !== undefined && CHAIN_JOB_KINDS.includes(kind) ? kind : null,
+    operator: operator ? operator.slice(0, 63) : null,
+    page: page !== undefined && /^[1-9]\d{0,5}$/.test(page) ? Number.parseInt(page, 10) : 1,
+  };
+}
+
+/** THE PAGE'S ADDRESS FOR A STATE: the operator, the kind, the standing or the 24 hours, the page past the first. */
+export function jobsHref(state: Omit<JobsState, "page"> & { page?: number }): string {
+  const params = new URLSearchParams();
+  if (state.operator) params.set("operator", state.operator);
+  if (state.kind) params.set("kind", state.kind);
+  if (state.standing) params.set("state", state.standing);
+  if (state.failures24h) params.set("failures", "24h");
+  if (state.page !== undefined && state.page > 1) params.set("page", String(state.page));
+  const query = params.toString();
+  return query === "" ? CONSOLE_PATHS.jobs : `${CONSOLE_PATHS.jobs}?${query}`;
+}
+
+/** A job's standing in words: the yield told apart — awaiting a mediator, or decided. */
+const standingWords = (job: JobRead): ToneLine => ({ text: JOBS_WORDS.standings[job.standing], tone: "plain" });
+
+/** The Error column: a failure as the gateway wrote it; on a queued row, a wait's reason, muted; nothing on a done one. */
+function errorCell(job: JobRead): ToneLine | null {
+  if (job.lastError === null || job.standing === "done") return null;
+  if (job.standing === "queued") return { text: `waiting — ${job.lastError}`, tone: "muted" };
+  return { text: job.lastError, tone: "plain" };
+}
+
+/** One job's row as it draws — the operator, where the page names one, a link to its page in the console. */
+export interface JobRowView {
+  key: string;
+  operator: { text: string; href: string } | null;
+  kind: string;
+  reference: string;
+  state: ToneLine;
+  attempts: string;
+  lastAttempt: string;
+  nextAttempt: string;
+  error: ToneLine | null;
+  created: string;
+}
+
+/** A job's row: the clocks with seconds — the gateway's own record, the cards' kin — `—` where there is none. */
+export function jobRowView(job: JobRead, operator: { name: string; slug: string } | null): JobRowView {
+  const at = (d: Date | null) => (d === null ? "—" : clockSeconds(d));
+  return {
+    key: job.id,
+    operator: operator === null ? null : { text: operator.name, href: consoleOperatorPath(operator.slug) },
+    kind: job.kind,
+    reference: job.domainRef,
+    state: standingWords(job),
+    attempts: num(job.attempts),
+    lastAttempt: at(job.lastAttemptAt),
+    nextAttempt: at(job.nextAttemptAt),
+    error: errorCell(job),
+    created: at(job.createdAt),
+  };
+}
+
+/** THE JOBS PAGE, FINISHED: its state links, its kind and operator form, its rows or the one sentence, its cut. */
+export interface JobsView {
+  states: { text: string; href: string; current: boolean }[];
+  kinds: { value: string; text: string }[];
+  operators: { value: string; text: string }[];
+  form: { kind: string; operator: string; hidden: readonly HiddenField[] };
+  table: { rows: JobRowView[] } | { empty: string };
+  cut: { line: string; earlier: string | null; later: string | null } | null;
+}
+
+/** The jobs page's cut: `jobs 1–100 of 237`. */
+export const jobsCut = (from: number, to: number, total: number): string => `jobs ${num(from)}–${num(to)} of ${num(total)}`;
+
+export function jobsView(jobs: ConsoleJobs, state: JobsState): JobsView {
+  const keep = { operator: state.operator, kind: state.kind };
+  const size = 100;
+  const from = jobs.total === 0 ? 0 : (jobs.page - 1) * size + 1;
+  const to = (jobs.page - 1) * size + jobs.rows.length;
+  const pages = Math.max(1, Math.ceil(jobs.total / size));
+  const page = (n: number) => jobsHref({ ...keep, standing: state.standing, failures24h: state.failures24h, page: n });
+  return {
+    states: [
+      { text: JOBS_WORDS.standings.all, href: jobsHref({ ...keep, standing: null, failures24h: false }), current: state.standing === null && !state.failures24h },
+      ...JOB_STATES.map((standing) => ({
+        text: JOBS_WORDS.standings[standing],
+        href: jobsHref({ ...keep, standing, failures24h: false }),
+        current: state.standing === standing,
+      })),
+      { text: JOBS_WORDS.failures24h, href: jobsHref({ ...keep, standing: null, failures24h: true }), current: state.failures24h },
+    ],
+    kinds: [{ value: "", text: JOBS_WORDS.everyKind }, ...CHAIN_JOB_KINDS.map((kind) => ({ value: kind, text: kind }))],
+    operators: [{ value: "", text: JOBS_WORDS.everyOperator }, ...jobs.operators.map((operator) => ({ value: operator.slug, text: operator.name }))],
+    form: {
+      kind: state.kind ?? "",
+      operator: state.operator ?? "",
+      hidden: [...(state.standing ? [["state", state.standing] as const] : []), ...(state.failures24h ? [["failures", "24h"] as const] : [])],
+    },
+    table: jobs.rows.length === 0 ? { empty: JOBS_WORDS.none } : { rows: jobs.rows.map((job) => jobRowView(job, job.operator)) },
+    cut: jobs.total > jobs.rows.length ? { line: jobsCut(from, to, jobs.total), earlier: jobs.page > 1 ? page(jobs.page - 1) : null, later: jobs.page < pages ? page(jobs.page + 1) : null } : null,
+  };
+}
+
+/* ─── AN OPERATOR'S OWN PAGE (R1b, stop 5) ───────────────────────────────────── */
+
+/** AN OPERATOR'S PAGE, FINISHED: its key table, its four sections, each a table or its one sentence. */
+export interface OperatorPageView {
+  title: string;
+  keys: (readonly [string, string])[];
+  assets: { rows: { key: string; cells: [string, string, string, string] }[] } | { empty: string };
+  marketplaces: { rows: { key: string; cells: [string, string] }[] } | { empty: string };
+  people: { rows: { key: string; cells: [string, string, string[]] }[] } | { empty: string };
+  jobs: { rows: JobRowView[] } | { empty: string };
+}
+
+/** An asset's chain half: `#41 · P7EVSZXN4G · burst complete`, or *not tokenised* where it has no id. */
+function chainHalfCell(chain: OperatorPage["assets"][number]["chain"]): string {
+  if (chain === null || chain.onChainAssetId === null) return OPERATOR_PAGE_WORDS.notTokenised;
+  return `${chainAssetCell({ onChainAssetId: chain.onChainAssetId, code: chain.code })} · burst ${chain.burstState}`;
+}
+
+export function operatorPageView(page: OperatorPage): OperatorPageView {
+  const { row } = page;
+  const keys = OPERATOR_PAGE_WORDS.keys;
+  return {
+    title: row.name,
+    keys: [
+      [keys.name, row.name],
+      [keys.slug, row.slug],
+      [keys.created, row.created.kind === "none" ? CREATED_WORDS.beforeConsole : `${clockSeconds(row.createdAt)} · ${createdBy(row.created)}`],
+      [keys.owners, row.owners.length === 0 ? REGISTER_WORDS.noOwner : row.owners.map(personWords).join(", ")],
+      [keys.people, num(row.people)],
+      [keys.openJobs, num(row.openJobs)],
+    ],
+    assets:
+      page.assets.length === 0
+        ? { empty: OPERATOR_PAGE_WORDS.noAssets }
+        : { rows: page.assets.map((asset) => ({ key: asset.id, cells: [asset.name, num(asset.totalSupply), asset.currency, chainHalfCell(asset.chain)] })) },
+    marketplaces:
+      page.marketplaces.length === 0
+        ? { empty: OPERATOR_PAGE_WORDS.noMarketplaces }
+        : { rows: page.marketplaces.map((market) => ({ key: market.id, cells: [market.name, market.slug] })) },
+    people:
+      page.people.length === 0
+        ? { empty: OPERATOR_PAGE_WORDS.noPeople }
+        : {
+            rows: page.people.map((person) => ({
+              key: person.userId,
+              cells: [personWords(person.person), person.membership ?? "—", person.seats.map((seat) => `${seat.role} on ${seat.assetName}`)],
+            })),
+          },
+    jobs: page.jobs.length === 0 ? { empty: OPERATOR_PAGE_WORDS.noJobs } : { rows: page.jobs.map((job) => jobRowView(job, null)) },
+  };
+}
