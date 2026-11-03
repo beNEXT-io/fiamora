@@ -305,6 +305,17 @@ if (DC10_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=desk-chore-10 is the plain
  */
 const R1A_RUN = process.env.SHOTS_SET === "r1a";
 if (R1A_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=r1a is the plain fixture's: unset SHOTS_CHAIN — the console's pictures want no chain layer");
+/**
+ * R1b — A SET OF ITS OWN (the order's stop 8; addendum 1, P): `SHOTS_SET=r1b` on the PLAIN fixture takes five, as Sam
+ * F. — the console's home with its three cards, the gateway fresh (r1b-01); the gateway card in both MISMATCH forms,
+ * two instances planted so both stand in one frame (r1b-02); the Operators register under *without an owner*, an
+ * ownerless operator planted for it (r1b-03); Halford Demo's page in the console (r1b-04); and the jobs page under
+ * *awaiting a mediator*, a held case's yield planted beside a decided case's yield and its decision (r1b-05). Every
+ * plant is taken back after its picture, and again in the run's finally, into `docs/gates/r1b/`. R1a's set stays as
+ * history, not re-run (addendum 1, P): its home tiles and its button's verb are R1b's words now.
+ */
+const R1B_RUN = process.env.SHOTS_SET === "r1b";
+if (R1B_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=r1b is the plain fixture's: unset SHOTS_CHAIN — the console's pictures plant their own chain rows");
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
   : path.resolve(
@@ -326,7 +337,9 @@ const OUT = process.env.SHOTS_OUT
                 ? ["desk-chore-10"]
                 : R1A_RUN
                   ? ["r1a"]
-                  : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
+                  : R1B_RUN
+                    ? ["r1b"]
+                    : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
     );
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
@@ -3953,10 +3966,11 @@ const DC10_PEOPLE = [
  * gateway using this database, and its pulse is not the pictures' to fake), and removed by its instance after.
  */
 const R1A_GATEWAY = { instance: "gateway", spec: 8001020, dart: "bbfb31e3", block: 26_512_408 };
-async function plantR1aGateway() {
+/** R1b's r1b-01 plants the same fresh gateway (addendum 1, P), so the plant is one function named by its picture (rule 9). */
+const freshGateway = (picture) => async () => {
   await withDatabase(async (client) => {
     const { rows } = await client.query(`select count(*)::int as n from chain_service_status`);
-    assert(rows[0].n === 0, `${rows[0].n} status row(s) here already — a gateway uses this database, and r1a-01 plants no pulse beside a real one`);
+    assert(rows[0].n === 0, `${rows[0].n} status row(s) here already — a gateway uses this database, and ${picture} plants no pulse beside a real one`);
     await client.query(
       `insert into chain_service_status
          (instance, runtime_spec_version, vendored_spec_version, dart_rev, version_pair_at, version_pair_by,
@@ -3965,8 +3979,9 @@ async function plantR1aGateway() {
       [R1A_GATEWAY.instance, R1A_GATEWAY.spec, R1A_GATEWAY.dart, R1A_GATEWAY.block],
     );
   });
-  log("planted a fresh gateway's row for r1a-01 — its pulse 12 s old, the pair agreeing, the roots matching");
-}
+  log(`planted a fresh gateway's row for ${picture} — its pulse 12 s old, the pair agreeing, the roots matching`);
+};
+const plantR1aGateway = freshGateway("r1a-01");
 async function removeR1aGateway() {
   return withDatabase(async (client) => (await client.query(`delete from chain_service_status where instance = $1 and dart_rev = $2`, [R1A_GATEWAY.instance, R1A_GATEWAY.dart])).rowCount ?? 0);
 }
@@ -4048,6 +4063,232 @@ const R1A_PEOPLE = [
           const removed = await unseatR1aMartin();
           assert(removed === 1, `r1a-04's staged seat was not the one row removed after its picture: ${removed}`);
           log("✓ Martin's staged platform seat removed after r1a-04");
+        },
+      },
+    ],
+  },
+];
+
+/* ------------------------------------------------------------------ */
+/* R1b — the console's words and registers (the order's stop 8)        */
+/* ------------------------------------------------------------------ */
+
+/** R1b's plants take their ids from one group of the fixture's namespace, `00b1`, which nothing else uses (rule 27). */
+const r1bId = (n) => `de5cf1a7-00b1-4000-8000-${n.padStart(12, "0")}`;
+
+/**
+ * r1b-02's TWO INSTANCES (addendum 1, P; the reading's Q21 (c)): `gateway`, its node at 8001030 against its vendored
+ * 8001020 and its watcher halted on that boundary — the pair's MISMATCH — and `gateway-b`, its pair in step and its
+ * registers not matching the chain — the registers' MISMATCH. Both continuous workers, so the card draws both, and
+ * both sentences stand in one frame. Planted only where no status row exists at all, removed by instance after.
+ */
+const R1B_DART = "76f766f7";
+const R1B_INSTANCES = [
+  { instance: "gateway", runtime: 8001030, vendored: 8001020, halted: true, rootMatches: true },
+  { instance: "gateway-b", runtime: 8001030, vendored: 8001030, halted: false, rootMatches: false },
+];
+async function plantR1bMismatch() {
+  await withDatabase(async (client) => {
+    const { rows } = await client.query(`select count(*)::int as n from chain_service_status`);
+    assert(rows[0].n === 0, `${rows[0].n} status row(s) here already — a gateway uses this database, and r1b-02 plants no instance beside a real one`);
+    for (const row of R1B_INSTANCES) {
+      await client.query(
+        `insert into chain_service_status
+           (instance, runtime_spec_version, vendored_spec_version, dart_rev, version_pair_at, version_pair_by,
+            watch_halted_at, watch_halt_block, watch_halt_text,
+            last_synced_block, root_matches, account_root_age_seconds, asset_root_age_seconds, heartbeat_at, updated_at)
+         values ($1, $2, $3, $4, now() - interval '1 hour', 'serve',
+                 case when $5::boolean then now() - interval '2 hours 10 minutes' end,
+                 case when $5::boolean then 26495435 end,
+                 case when $5::boolean then $6::text end,
+                 26512408, $7, 446, 3790, now() - interval '12 seconds', now())`,
+        [row.instance, row.runtime, row.vendored, R1B_DART, row.halted, HALT_TEXT, row.rootMatches],
+      );
+    }
+  });
+  log("planted r1b-02's two instances — gateway on 8001030 against its vendored 8001020, halted; gateway-b, its registers not matching");
+}
+async function removeR1bMismatch() {
+  return withDatabase(async (client) => {
+    const { rowCount } = await client.query(`delete from chain_service_status where instance = any($1) and dart_rev = $2`, [
+      R1B_INSTANCES.map((row) => row.instance),
+      R1B_DART,
+    ]);
+    return rowCount ?? 0;
+  });
+}
+
+/**
+ * r1b-03's OPERATOR WITH NO OWNER (the reading's Q21 (a)): on the plain fixture every operator has one, so the
+ * picture plants a tenant and no membership — *before the console*, since no event made it — and takes it back by
+ * its id, asking after by its id, its slug or its name: broader than the delete.
+ */
+const R1B_OWNERLESS = { id: r1bId("c1"), name: "Lapsed Holdings Ltd", slug: "lapsed-holdings" };
+async function plantR1bOwnerless() {
+  await withDatabase(async (client) => {
+    await client.query(`insert into tenants (id, name, slug) values ($1, $2, $3)`, [R1B_OWNERLESS.id, R1B_OWNERLESS.name, R1B_OWNERLESS.slug]);
+  });
+  log(`planted ${R1B_OWNERLESS.name}, an operator with no owner, for r1b-03`);
+}
+async function removeR1bOwnerless() {
+  return withDatabase(async (client) => {
+    const { rowCount } = await client.query(`delete from tenants where id = $1`, [R1B_OWNERLESS.id]);
+    const { rows } = await client.query(`select id from tenants where id = $1 or slug = $2 or name = $3`, [R1B_OWNERLESS.id, R1B_OWNERLESS.slug, R1B_OWNERLESS.name]);
+    assert(rows.length === 0, `${R1B_OWNERLESS.name} outlived its picture: ${rows.length} tenant(s) by its id, its slug or its name`);
+    return rowCount ?? 0;
+  });
+}
+
+/**
+ * r1b-05's THREE JOBS ON HALFORD DEMO (the reading's Q21 (d); addendum 1, F): a held case's yield — the engine's
+ * `mediate` failed with no retry, a hold on the settlement — and a decided case's yield beside its decision's own
+ * `mediate`, done. Under *awaiting a mediator* the first stands alone: the decided case and its decision are not on
+ * the page at all. The yields' errors are the gateway's own line (`runner_yield_line`). Jobs alone, no settlement
+ * rows: the standing is read from `chain_jobs` (Q8). Removed by id, asked after by the settlements' references.
+ */
+const R1B_CASES = {
+  held: { settlement: r1bId("a1"), engine: r1bId("b1"), job: r1bId("1") },
+  decided: { settlement: r1bId("a2"), engine: r1bId("b2"), job: r1bId("2"), person: r1bId("b3"), decision: r1bId("3") },
+};
+const yieldLine = (job, settlement, verdict, datum) =>
+  `mediate job ${job} yields — a person's hand on settlement ${settlement} (${datum}); verdict ${verdict} not linked, nothing signed, never retried`;
+async function plantR1bJobs() {
+  await withDatabase(async (client) => {
+    const { rows } = await client.query(`select id from tenants where slug = 'halford-demo'`);
+    assert(rows.length === 1, "no halford-demo to plant r1b-05's jobs on — is the fixture planted?");
+    const tenant = rows[0].id;
+    const { held, decided } = R1B_CASES;
+    // The gateway writes the hold's clock to the second (`SecondsFormat::Secs`).
+    const toTheSecond = (at) => `${at.toISOString().slice(0, 19)}Z`;
+    const holdUntil = toTheSecond(new Date(Date.now() + 22 * 3600_000));
+    const decidedHold = toTheSecond(new Date(Date.now() - 1 * 3600_000));
+    await client.query(
+      `insert into chain_jobs (id, tenant_id, kind, domain_ref, params, state, attempts, last_attempt_at, next_attempt_at, last_error, created_at)
+       values ($1, $2, 'mediate', $3, $4, 'failed', 1, now() - interval '1 hour', null, $5, now() - interval '1 hour 5 minutes'),
+              ($6, $2, 'mediate', $7, $8, 'failed', 1, now() - interval '3 hours', null, $9, now() - interval '3 hours 5 minutes'),
+              ($10, $2, 'mediate', $11, $12, 'done', 1, now() - interval '50 minutes', null, null, now() - interval '55 minutes')`,
+      [
+        held.job, tenant, `${held.settlement}:${held.engine}`, { verdictId: held.engine, outcome: "approved" },
+        yieldLine(held.job, held.settlement, held.engine, `hold until ${holdUntil}`),
+        decided.job, `${decided.settlement}:${decided.engine}`, { verdictId: decided.engine, outcome: "approved" },
+        yieldLine(decided.job, decided.settlement, decided.engine, `hold until ${decidedHold}`),
+        decided.decision, `${decided.settlement}:${decided.person}`, { verdictId: decided.person, outcome: "rejected" },
+      ],
+    );
+  });
+  log("planted r1b-05's jobs on halford-demo — a held case's yield, a decided case's yield and its decision, done");
+}
+async function removeR1bJobs() {
+  return withDatabase(async (client) => {
+    const { held, decided } = R1B_CASES;
+    const { rowCount } = await client.query(`delete from chain_jobs where id = any($1)`, [[held.job, decided.job, decided.decision]]);
+    const { rows } = await client.query(`select id from chain_jobs where id = any($1) or split_part(domain_ref, ':', 1) = any($2)`, [
+      [held.job, decided.job, decided.decision],
+      [held.settlement, decided.settlement],
+    ]);
+    assert(rows.length === 0, `r1b-05's jobs outlived their picture: ${rows.length} job(s) by their ids or their settlements`);
+    return rowCount ?? 0;
+  });
+}
+
+const R1B_PEOPLE = [
+  {
+    who: "sam",
+    email: "sam@fiamora.demo",
+    // PLATFORM STAFF, A SEAT AND NOTHING ELSE: sign-in lands on the console.
+    landing: { path: "/console", never: [] },
+    shots: [
+      {
+        name: "r1b-01-sam-console-home",
+        before: freshGateway("r1b-01"),
+        path: () => "/console",
+        status: 200,
+        contains: [
+          "The gateway",
+          `chain: ${R1A_GATEWAY.spec} · gateway: ${R1A_GATEWAY.spec} · dart protocol ${R1A_GATEWAY.dart} · at `,
+          "alive — last seen",
+          "chain: matches · gateway's copy at block 26,512,408",
+          "The queue",
+          "nothing queued",
+          "The platform",
+          "last operator created",
+        ],
+        anchorsInclude: [["/console/operators", "Operators"]],
+        never: ["MISMATCH", "no pulse for", "EXPIRED", "no worker has reported yet"],
+        after: async () => {
+          const removed = await removeR1aGateway();
+          assert(removed === 1, `r1b-01's gateway row was not the one row removed after its picture: ${removed}`);
+          log("✓ r1b-01's gateway row removed after its picture");
+        },
+      },
+      {
+        // THE CAPTION (addendum 1, P): the two instances are planted so both MISMATCH forms stand in one frame.
+        name: "r1b-02-sam-console-gateway-mismatch",
+        before: plantR1bMismatch,
+        path: () => "/console",
+        status: 200,
+        contains: [
+          "gateway-b",
+          `chain: 8001030 · gateway: 8001020 — MISMATCH: gateway halted. Contact technical support.`,
+          "chain: does not match · gateway's copy at block 26,512,408 — MISMATCH: settlements will fail. Contact technical support.",
+          // The ages at the last heartbeat, as planted; the age now, before them, moves with the clock.
+          "(7 min 26 s at the last heartbeat,",
+          "(1 h 3 min 10 s at the last heartbeat,",
+        ],
+        // AMBER IN THE MARKUP, which the body's text cannot show: `Toned`'s one class, on each MISMATCH sentence alone.
+        htmlIncludes: [
+          '<span class="text-amber-800">MISMATCH: gateway halted. Contact technical support.</span>',
+          '<span class="text-amber-800">MISMATCH: settlements will fail. Contact technical support.</span>',
+        ],
+        never: ["no worker has reported yet"],
+        frame: 'section[aria-label="The gateway"]',
+        after: async () => {
+          const removed = await removeR1bMismatch();
+          assert(removed === 2, `r1b-02's two instances were not the two rows removed after its picture: ${removed}`);
+          log("✓ r1b-02's two instances removed after its picture");
+        },
+      },
+      {
+        name: "r1b-03-sam-console-operators-without-owner",
+        before: plantR1bOwnerless,
+        path: () => "/console/operators?show=without-owner",
+        status: 200,
+        contains: ["Operators", "without an owner 1", R1B_OWNERLESS.name, R1B_OWNERLESS.slug, "no owner", "before the console", "1 operator"],
+        anchorsInclude: [[`/console/operators/${R1B_OWNERLESS.slug}`, R1B_OWNERLESS.name]],
+        // THE FILTER HOLDS: the owned operators are nowhere in the page — and no row opens a desk (P-4).
+        never: ["Halford Demo Ltd", "ABC Fintech Ltd", 'href="/o/', `/o/${R1B_OWNERLESS.slug}`],
+        after: async () => {
+          const removed = await removeR1bOwnerless();
+          assert(removed === 1, `r1b-03's ownerless operator was not the one row removed after its picture: ${removed}`);
+          log(`✓ ${R1B_OWNERLESS.name} removed after r1b-03`);
+        },
+      },
+      {
+        name: "r1b-04-sam-console-operator-halford-demo",
+        path: () => "/console/operators/halford-demo",
+        status: 200,
+        contains: ["Halford Demo Ltd", "halford-demo", A, B, "not tokenised", "entity names arrive with the custody page", "Martin H.", "No jobs."],
+        // THE CONSOLE READS AN OPERATOR, IT NEVER ENTERS ONE (P-4) — and the entities' names wait for R1c's 0066.
+        never: ['href="/o/', "/o/halford-demo", RIVERSIDE, WALKTHROUGH],
+      },
+      {
+        name: "r1b-05-sam-console-jobs-awaiting",
+        before: plantR1bJobs,
+        path: () => "/console/jobs?state=awaiting",
+        status: 200,
+        contains: [
+          "Jobs",
+          "awaiting a mediator",
+          `${R1B_CASES.held.settlement}:${R1B_CASES.held.engine}`,
+          `mediate job ${R1B_CASES.held.job} yields — a person's hand on settlement ${R1B_CASES.held.settlement}`,
+        ],
+        anchorsInclude: [["/console/operators/halford-demo", "Halford Demo Ltd"]],
+        // THE DECIDED CASE IS ABSENT — its yield and its decision both, anywhere in the page's source.
+        never: [R1B_CASES.decided.settlement, R1B_CASES.decided.job, R1B_CASES.decided.decision, "stepped aside — decided"],
+        after: async () => {
+          const removed = await removeR1bJobs();
+          assert(removed === 3, `r1b-05's three jobs were not the three rows removed after its picture: ${removed}`);
+          log("✓ r1b-05's three jobs removed after its picture");
         },
       },
     ],
@@ -4262,6 +4503,13 @@ try {
   // R1a: Martin's staged seat and r1a-01's gateway row, left by a run interrupted before their `after`: removed first.
   if (R1A_RUN && (await unseatR1aMartin()) > 0) log("removed r1a-04's staged platform seat, left by an interrupted run");
   if (R1A_RUN && (await removeR1aGateway()) > 0) log("removed r1a-01's gateway row, left by an interrupted run");
+  // R1b: every plant of the set, left by a run interrupted before its `after`: removed first, and said.
+  if (R1B_RUN) {
+    if ((await removeR1aGateway()) > 0) log("removed r1b-01's gateway row, left by an interrupted run");
+    if ((await removeR1bMismatch()) > 0) log("removed r1b-02's instances, left by an interrupted run");
+    if ((await removeR1bOwnerless()) > 0) log(`removed ${R1B_OWNERLESS.name}, left by an interrupted run`);
+    if ((await removeR1bJobs()) > 0) log("removed r1b-05's jobs, left by an interrupted run");
+  }
   if (CHAIN_RUN) {
     // THE EXCEPTION ON B, left by a run interrupted before its picture's `after` (desk chore 7, dc7-07): put right first, and said.
     const put = await unplantException();
@@ -4297,7 +4545,7 @@ try {
   /** The pictures showing a record list at its default key column (desk chore 8a, A3). */
   let recorded = 0;
 
-  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : W4_RUN ? W4_PEOPLE : DC10_RUN ? DC10_PEOPLE : R1A_RUN ? R1A_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
+  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : W4_RUN ? W4_PEOPLE : DC10_RUN ? DC10_PEOPLE : R1A_RUN ? R1A_PEOPLE : R1B_RUN ? R1B_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
 
     // THE LANDING — checked, not photographed: C1b's pictures stand; this is
@@ -4414,6 +4662,10 @@ try {
     // R1a's SET IS ITS OWN: four pictures on the plain fixture — the console's three as Sam, and the combined case.
     assert(taken === 4, `R1a's set took ${taken} pictures, expected four`);
     console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — R1a's set; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`);
+  } else if (R1B_RUN) {
+    // R1b's SET IS ITS OWN: five pictures on the plain fixture, all Sam's — the home, the mismatch forms, the register, an operator, the jobs.
+    assert(taken === 5, `R1b's set took ${taken} pictures, expected five`);
+    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — R1b's set; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`);
   } else {
     // ONE REFUSAL. Every one taken above — ABC's asset under Halford's address,
     // an id that is nobody's, Halford's asset under ABC's address, an asset the
@@ -4508,6 +4760,27 @@ try {
         console.error(`✗ r1a-01's gateway row may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
         process.exitCode = 1;
       });
+  }
+  // R1b: every plant of the set, whatever happened — removed, and said.
+  if (R1B_RUN) {
+    for (const [what, remove] of [
+      ["r1b-01's gateway row", removeR1aGateway],
+      ["r1b-02's instances", removeR1bMismatch],
+      [`r1b-03's ${R1B_OWNERLESS.name}`, removeR1bOwnerless],
+      ["r1b-05's jobs", removeR1bJobs],
+    ]) {
+      await remove()
+        .then((left) => {
+          if (left > 0) {
+            console.error(`✗ ${what} outlived its picture — taken back by the run's finally`);
+            process.exitCode = 1;
+          }
+        })
+        .catch((cause) => {
+          console.error(`✗ ${what} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+          process.exitCode = 1;
+        });
+    }
   }
   if (CHAIN_RUN) {
     // THE GATEWAY'S ROW HELD FOR A PICTURE THAT FAILED BEFORE ITS `after` (chain chore 3): put back, whatever happened.
