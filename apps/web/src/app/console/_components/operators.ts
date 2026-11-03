@@ -1,5 +1,5 @@
 import type { OperatorRow } from "@/modules/platform";
-import { type SortDirection, csvField, directionOr, inertName, pageNumberOf, queryOf } from "@/app/o/_components/register";
+import { type SortDirection, csvField, directionOr, inertName, pageNumberOf, queryOf, queryValue as one } from "@/app/o/_components/register";
 import { createdByForFile, personWords } from "./words";
 
 /**
@@ -34,9 +34,6 @@ export interface OperatorsState {
 
 /** A column's first direction: a name A–Z, a figure or a clock largest or latest first. */
 const firstDirection = (sort: OperatorSort): SortDirection => (sort === "operator" || sort === "owner" ? "asc" : "desc");
-
-/** One value of a query, or nothing where it is absent or given twice — an address carries each part once. */
-const one = (value: string | string[] | undefined): string | undefined => (typeof value === "string" ? value : undefined);
 
 /** A member of a list by value, never a name the prototype lends — or the fallback. */
 const member = <T extends string>(list: readonly T[], value: string | undefined, fallback: T): T =>
@@ -150,8 +147,10 @@ export const OPERATORS_CSV_HEADER = ["operator", "slug", "owners", "created_at",
 /**
  * THE CSV (addendum 1, M): the header, then every row given in the order given
  * — the view unpaged — the owners' addresses, the created clock as ISO, who
- * created it in the file's four forms; a name a spreadsheet would run made
- * inert; `\r\n` line ends, no BOM, no totals row.
+ * created it in the file's four forms; `\r\n` line ends, no BOM, no totals row.
+ * EVERY FIELD A PERSON'S TEXT CAN OPEN IS MADE INERT (the review): the name,
+ * and the owners and the by-line, which open with an address — and the house's
+ * address check admits `+1@x.co` and `-2+3@x.co`, which a spreadsheet runs.
  */
 export function operatorsCsv(rows: readonly OperatorRow[]): string {
   return [
@@ -160,9 +159,9 @@ export function operatorsCsv(rows: readonly OperatorRow[]): string {
       [
         inertName(row.name),
         row.slug,
-        row.owners.map((owner) => owner.email).join("; "),
+        inertName(row.owners.map((owner) => owner.email).join("; ")),
         row.createdAt.toISOString(),
-        createdByForFile(row.created),
+        inertName(createdByForFile(row.created)),
         String(row.assets),
         String(row.onChain),
         String(row.marketplaces),

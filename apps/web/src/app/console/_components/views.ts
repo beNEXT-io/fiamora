@@ -8,7 +8,7 @@
 import { CHAIN_JOB_KINDS, type JobRead } from "@/modules/chain";
 import type { ConsoleJobs, OperatorPage, OperatorRow } from "@/modules/platform";
 import { type HiddenField, type StackedCell, type ToneLine, chainAssetCell, clockSeconds, count, num } from "@/app/o/_components/words";
-import { pageOf } from "@/app/o/_components/register";
+import { pageNumberOf, pageOf, queryValue as one } from "@/app/o/_components/register";
 import {
   OPERATOR_SHOWS,
   OPERATOR_SORTS,
@@ -151,20 +151,17 @@ export interface JobsState {
   page: number;
 }
 
-const one = (value: string | string[] | undefined): string | undefined => (typeof value === "string" ? value : undefined);
-
 /** The address's query as the page's state — each part parsed, anything it does not know left out. */
 export function jobsStateOf(query: Record<string, string | string[] | undefined>): JobsState {
   const state = one(query.state);
   const kind = one(query.kind);
   const operator = one(query.operator)?.trim();
-  const page = one(query.page);
   return {
     standing: state !== undefined && (JOB_STATES as readonly string[]).includes(state) ? (state as JobStateFilter) : null,
     failures24h: one(query.failures) === "24h",
     kind: kind !== undefined && CHAIN_JOB_KINDS.includes(kind) ? kind : null,
     operator: operator ? operator.slice(0, 63) : null,
-    page: page !== undefined && /^[1-9]\d{0,5}$/.test(page) ? Number.parseInt(page, 10) : 1,
+    page: pageNumberOf(one(query.page)),
   };
 }
 
@@ -234,9 +231,16 @@ export interface JobsView {
 /** The jobs page's cut: `jobs 1–100 of 237`. */
 export const jobsCut = (from: number, to: number, total: number): string => `jobs ${num(from)}–${num(to)} of ${num(total)}`;
 
+/**
+ * THE JOBS PAGE'S VIEW. An operator the address names and nobody holds keeps
+ * its own option (the review): its list is empty — `listJobs` matches nothing,
+ * never every job — and the form says which operator emptied it rather than
+ * falling back to *every operator* over a list that is not every operator's.
+ */
 export function jobsView(jobs: ConsoleJobs, state: JobsState): JobsView {
   const keep = { operator: state.operator, kind: state.kind };
-  const size = 100;
+  const size = jobs.pageSize;
+  const unheld = state.operator !== null && !jobs.operators.some((operator) => operator.slug === state.operator) ? [{ value: state.operator, text: state.operator }] : [];
   const from = jobs.total === 0 ? 0 : (jobs.page - 1) * size + 1;
   const to = (jobs.page - 1) * size + jobs.rows.length;
   const pages = Math.max(1, Math.ceil(jobs.total / size));
@@ -252,7 +256,7 @@ export function jobsView(jobs: ConsoleJobs, state: JobsState): JobsView {
       { text: JOBS_WORDS.failures24h, href: jobsHref({ ...keep, standing: null, failures24h: true }), current: state.failures24h },
     ],
     kinds: [{ value: "", text: JOBS_WORDS.everyKind }, ...CHAIN_JOB_KINDS.map((kind) => ({ value: kind, text: kind }))],
-    operators: [{ value: "", text: JOBS_WORDS.everyOperator }, ...jobs.operators.map((operator) => ({ value: operator.slug, text: operator.name }))],
+    operators: [{ value: "", text: JOBS_WORDS.everyOperator }, ...jobs.operators.map((operator) => ({ value: operator.slug, text: operator.name })), ...unheld],
     form: {
       kind: state.kind ?? "",
       operator: state.operator ?? "",
@@ -272,7 +276,8 @@ export interface OperatorPageView {
   assets: { rows: { key: string; cells: [string, string, string, string] }[] } | { empty: string };
   marketplaces: { rows: { key: string; cells: [string, string] }[] } | { empty: string };
   people: { rows: { key: string; cells: [string, string, string[]] }[] } | { empty: string };
-  jobs: { rows: JobRowView[] } | { empty: string };
+  /** Its jobs — and where it has more than the page shows, the cut said and the way to all of them on the jobs page. */
+  jobs: { rows: JobRowView[]; more: { line: string; href: string } | null } | { empty: string };
 }
 
 /** An asset's chain half: `#41 · P7EVSZXN4G · burst complete`, or *not tokenised* where it has no id. */
@@ -311,6 +316,15 @@ export function operatorPageView(page: OperatorPage): OperatorPageView {
               cells: [personWords(person.person), person.membership ?? "—", person.seats.map((seat) => `${seat.role} on ${seat.assetName}`)],
             })),
           },
-    jobs: page.jobs.length === 0 ? { empty: OPERATOR_PAGE_WORDS.noJobs } : { rows: page.jobs.map((job) => jobRowView(job, null)) },
+    jobs:
+      page.jobs.length === 0
+        ? { empty: OPERATOR_PAGE_WORDS.noJobs }
+        : {
+            rows: page.jobs.map((job) => jobRowView(job, null)),
+            more:
+              page.jobsTotal > page.jobs.length
+                ? { line: jobsCut(1, page.jobs.length, page.jobsTotal), href: jobsHref({ operator: row.slug, kind: null, standing: null, failures24h: false }) }
+                : null,
+          },
   };
 }

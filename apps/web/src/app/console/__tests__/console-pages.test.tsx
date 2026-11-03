@@ -229,7 +229,12 @@ describe("R1a — the console's pages, for a person who holds a live platform se
       // The gateway's card reads its row: the registers' block, the pair in the founder's words, and nothing amber.
       expect(seen).toContain("chain: matches · gateway's copy at block 4,242");
       expect(seen.some((line) => line.startsWith("chain: 8001020 · gateway: 8001020 · dart protocol r1apages · at ")), "the pair in step, one line").toBe(true);
-      expect(html).not.toContain("text-amber-800");
+      // NOTHING AMBER IN THE GATEWAY'S CARD — the card this test planted, and only it (rule 17; the review): the queue
+      // card reads every operator's jobs, so a failing job any other file left would turn the whole page amber.
+      const [from, to] = [html.indexOf(`aria-label="${CONSOLE_WORDS.gateway}"`), html.indexOf(`aria-label="${CONSOLE_WORDS.queue}"`)];
+      expect(from, "the gateway's card is on the page").toBeGreaterThan(-1);
+      expect(to, "the queue's card follows it").toBeGreaterThan(from);
+      expect(html.slice(from, to)).not.toContain("text-amber-800");
       // R1a's two tiles are gone: one platform card in their place.
       expect(seen).not.toContain("Platform seats");
     } finally {

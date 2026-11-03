@@ -137,6 +137,8 @@ export const OPERATOR_PAGE_WORDS = {
   noMarketplaces: "No marketplaces.",
   noPeople: "No people.",
   noJobs: "No jobs.",
+  /** Beside the cut where an operator has more jobs than the page shows: the way to every one of them. */
+  allJobs: "all of them on the jobs page",
   noOperator: "No operator has that address.",
 } as const;
 
@@ -281,9 +283,13 @@ export interface CardRow {
 /** A card row with nothing amber and no link. */
 const row = (label: string, number: string, says: string): CardRow => ({ label, number, amber: false, says, link: null });
 
-/** The soonest retry, from now: `next in 4 min 50 s`, or `next due now` once its clock has passed (addendum 1, H). */
+/**
+ * The soonest retry, from now: `next in 4 min 50 s`, or `next due now` once its clock has passed (addendum 1, H) —
+ * or is less than a second away, which a duration in whole seconds would say as `next in 0 s` (the review).
+ */
 function nextRetryWords(next: Date, now: Date): string {
-  return next.getTime() <= now.getTime() ? "next due now" : `next in ${exactDuration(secondsSince(now, next))}`;
+  const wait = secondsSince(now, next);
+  return wait === 0 ? "next due now" : `next in ${exactDuration(wait)}`;
 }
 
 /**

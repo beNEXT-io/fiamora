@@ -9,9 +9,11 @@
  * created in the same second.
  */
 import { describe, expect, it } from "vitest";
-import type { OperatorRow } from "@/modules/platform";
+import type { JobRead } from "@/modules/chain";
+import type { OperatorPage, OperatorRow } from "@/modules/platform";
 import {
   OPERATORS_CSV_HEADER,
+  type OperatorShow,
   operatorHeaderHref,
   operatorsCsv,
   operatorsHref,
@@ -19,6 +21,7 @@ import {
   operatorsStateOf,
   showCounts,
 } from "../_components/operators";
+import { jobsStateOf, jobsView, operatorPageView, operatorsView } from "../_components/views";
 
 const at = (iso: string) => new Date(iso);
 const OPS = { name: null, email: "ops@fiamora.demo" };
@@ -39,8 +42,17 @@ const row = (slug: string, overrides: Partial<OperatorRow> = {}): OperatorRow =>
 });
 
 /** The founder's drawing's register, in miniature: the console's newest, sign-in's, the fixture's two, the ownerless. */
+const HALFORD = row("halford-demo", {
+  name: "Halford Demo Ltd",
+  owners: [{ name: "Martin H.", email: "martin@halford.demo" }],
+  createdAt: at("2026-09-29T23:23:00.000Z"),
+  assets: 2,
+  onChain: 2,
+  marketplaces: 1,
+  people: 4,
+});
 const ROWS: OperatorRow[] = [
-  row("halford-demo", { name: "Halford Demo Ltd", owners: [{ name: "Martin H.", email: "martin@halford.demo" }], createdAt: at("2026-09-29T23:23:00.000Z"), assets: 2, onChain: 2, marketplaces: 1, people: 4 }),
+  HALFORD,
   row("cinecity", {
     name: "Cinecity Capital Ltd",
     owners: [{ name: null, email: "owner@cinecity.demo" }],
@@ -108,7 +120,13 @@ describe("R1b — the search, the filters and their counts (addendum 1, L)", () 
   it("the counts are the whole register's — a search does not move them", () => {
     const counts = { all: 6, "with-people": 4, "with-assets": 3, "without-owner": 2 };
     expect(showCounts(ROWS)).toEqual(counts);
-    expect(showCounts(ROWS), "the counts take no state at all").toEqual(counts);
+    // AS THE PAGE DRAWS THEM (the review): under a search that leaves one row, and under a filter, the four links
+    // still say the whole register's counts — so a view that counted its listing would read 1, 0, 0, 0 here.
+    const filters = (state: { q?: string; show?: OperatorShow }) => operatorsView(ROWS, { ...DEFAULT, ...state }, null).filters.map((filter) => filter.text);
+    const whole = ["all 6", "with people 4", "with assets 3", "without an owner 2"];
+    expect(filters({ q: "cine" })).toEqual(whole);
+    expect(filters({ show: "without-owner" })).toEqual(whole);
+    expect(operatorsListing(ROWS, { ...DEFAULT, q: "cine" }), "the search did leave one row").toHaveLength(1);
   });
 
   it("the search and a filter together: both must hold", () => {
@@ -188,5 +206,63 @@ describe("R1b — the register as a file (addendum 1, M)", () => {
       row("two-owners", { name: "=HYPERLINK(\"x\")", owners: [{ name: "A", email: "a@x.demo" }, { name: "B", email: "b@x.demo" }] }),
     ]);
     expect(file.split("\r\n")[1]).toBe("\"'=HYPERLINK(\"\"x\"\")\",two-owners,a@x.demo; b@x.demo,2026-10-01T09:00:00.000Z,\"its owner, at sign-in\",0,0,0,1,0");
+  });
+
+  it("an ADDRESS a spreadsheet would run is made inert too — the owners and the by-line (the review)", () => {
+    // The house's address check (`z.string().email()`) admits both of these, and a spreadsheet reads each as a formula.
+    const file = operatorsCsv([
+      row("plus-owner", { name: "Plus Ltd", owners: [{ name: null, email: "+1@x.demo" }], created: { kind: "console", by: { name: null, email: "-2+3@x.demo" } } }),
+      row("minus-signin", { name: "Minus Ltd", owners: [], created: { kind: "sign-in", by: { name: null, email: "-9@x.demo" }, byOwner: false } }),
+    ]);
+    expect(file.split("\r\n").slice(1, 3)).toEqual([
+      "Plus Ltd,plus-owner,'+1@x.demo,2026-10-01T09:00:00.000Z,'-2+3@x.demo,0,0,0,1,0",
+      "Minus Ltd,minus-signin,,2026-10-01T09:00:00.000Z,\"'-9@x.demo, at sign-in\",0,0,0,1,0",
+    ]);
+  });
+});
+
+/** A job as the seam reads one — the operator's page and the jobs page draw the same row. */
+const job = (n: number, overrides: Partial<JobRead> = {}): JobRead => ({
+  id: `c0b105e0-0002-4000-8000-${String(n).padStart(12, "0")}`,
+  tenantId: HALFORD.tenantId,
+  kind: "settle",
+  domainRef: `c0b105e0-0003-4000-8000-${String(n).padStart(12, "0")}`,
+  standing: "done",
+  attempts: 1,
+  lastAttemptAt: at("2026-11-03T20:00:00.000Z"),
+  nextAttemptAt: null,
+  lastError: null,
+  createdAt: at("2026-11-03T19:00:00.000Z"),
+  ...overrides,
+});
+
+describe("R1b — the review's two cuts and one filter, said where they are made", () => {
+  const page = (jobs: JobRead[], jobsTotal: number): OperatorPage => ({ row: HALFORD, assets: [], marketplaces: [], people: [], jobs, jobsTotal });
+
+  it("an operator's page that shows the first hundred of its jobs SAYS so, and leads to all of them on the jobs page", () => {
+    const hundred = Array.from({ length: 100 }, (_, i) => job(i + 1));
+    const view = operatorPageView(page(hundred, 140)).jobs;
+    expect("rows" in view && view.rows).toHaveLength(100);
+    expect("rows" in view && view.more).toEqual({ line: "jobs 1–100 of 140", href: "/console/jobs?operator=halford-demo" });
+    // Every job on the page: no cut to say.
+    const all = operatorPageView(page(hundred.slice(0, 3), 3)).jobs;
+    expect("rows" in all && all.more).toBeNull();
+  });
+
+  it("an operator the address names and nobody holds: the list is empty, and the form names that operator — never *every operator*", () => {
+    const state = jobsStateOf({ operator: "nobody-holds-this" });
+    const view = jobsView({ rows: [], total: 0, page: 1, pageSize: 100, operators: [{ name: "Halford Demo Ltd", slug: "halford-demo" }] }, state);
+    expect(view.table).toEqual({ empty: "No jobs." });
+    expect(view.form.operator).toBe("nobody-holds-this");
+    expect(view.operators).toContainEqual({ value: "nobody-holds-this", text: "nobody-holds-this" });
+    // An operator someone holds is offered once, by its name.
+    const held = jobsView({ rows: [], total: 0, page: 1, pageSize: 100, operators: [{ name: "Halford Demo Ltd", slug: "halford-demo" }] }, jobsStateOf({ operator: "halford-demo" }));
+    expect(held.operators.filter((option) => option.value === "halford-demo")).toEqual([{ value: "halford-demo", text: "Halford Demo Ltd" }]);
+  });
+
+  it("the jobs page's cut comes from the read's own page size, never a number typed here", () => {
+    const rows = Array.from({ length: 2 }, (_, i) => ({ ...job(i + 1), operator: { name: "Halford Demo Ltd", slug: "halford-demo" } }));
+    const view = jobsView({ rows, total: 5, page: 2, pageSize: 2, operators: [] }, jobsStateOf({ page: "2" }));
+    expect(view.cut).toEqual({ line: "jobs 3–4 of 5", earlier: "/console/jobs", later: "/console/jobs?page=3" });
   });
 });

@@ -56,7 +56,7 @@ export class OperatorRefusal extends Error {
   readonly name = "OperatorRefusal";
   readonly code: OperatorRefusalCode;
   constructor(code: OperatorRefusalCode) {
-    super(`the operator was not made: ${code}`);
+    super(`the operator was not created: ${code}`);
     this.code = code;
   }
 }
@@ -135,8 +135,10 @@ export interface OperatorPage {
   marketplaces: { id: string; name: string; slug: string }[];
   /** Each person once — their membership's role where they hold one, and every live seat by asset and role. */
   people: { userId: string; person: ConsolePerson; membership: "owner" | "admin" | "member" | null; seats: { assetName: string; role: "issuer" | "mediator" | "auditor" }[] }[];
-  /** Its jobs, newest first — the jobs page's rows, read by the seam. */
+  /** Its jobs, newest first — the jobs page's rows, read by the seam: the first `CONSOLE_PAGE_SIZE` of them. */
   jobs: JobRead[];
+  /** How many jobs it has in all — so a page that shows the first hundred says so (the review). */
+  jobsTotal: number;
 }
 
 /** A hundred rows a page — the jobs page's cut, in SQL (R1b, stop 6; addendum 1, N). */
@@ -154,11 +156,13 @@ export interface JobsQuery {
 /** One job with its operator named — null where the operator's row is gone. */
 export type ConsoleJobRow = JobRead & { operator: { name: string; slug: string } | null };
 
-/** The jobs page's read: its page of rows, how many matched, the page it is, and every operator for the filter. */
+/** The jobs page's read: its page of rows, how many matched, the page it is and its size, and every operator for the filter. */
 export interface ConsoleJobs {
   rows: ConsoleJobRow[];
   total: number;
   page: number;
+  /** The cut the read made — `CONSOLE_PAGE_SIZE` — said by the read, so the page's arithmetic never retypes it (rule 9). */
+  pageSize: number;
   operators: { name: string; slug: string }[];
 }
 
@@ -299,6 +303,7 @@ export async function readOperator(viewerUserId: string, slug: string): Promise<
     marketplaces: detail.marketplaces,
     people,
     jobs: jobs.rows,
+    jobsTotal: jobs.total,
   };
 }
 
@@ -318,7 +323,7 @@ export async function listJobs(viewerUserId: string, query: JobsQuery): Promise<
   let tenantId: string | undefined;
   if (query.operatorSlug !== undefined) {
     tenantId = operators.find((operator) => operator.slug === query.operatorSlug)?.id;
-    if (tenantId === undefined) return { rows: [], total: 0, page: 1, operators: offered };
+    if (tenantId === undefined) return { rows: [], total: 0, page: 1, pageSize: CONSOLE_PAGE_SIZE, operators: offered };
   }
   const filter: JobsFilter = {
     ...(query.standing ? { standing: query.standing } : {}),
@@ -336,10 +341,16 @@ export async function listJobs(viewerUserId: string, query: JobsQuery): Promise<
     jobs = await read(page);
   }
   const named = new Map(operators.map((operator) => [operator.id, { name: operator.name, slug: operator.slug }] as const));
-  return { rows: jobs.rows.map((job) => ({ ...job, operator: named.get(job.tenantId) ?? null })), total: jobs.total, page, operators: offered };
+  return {
+    rows: jobs.rows.map((job) => ({ ...job, operator: named.get(job.tenantId) ?? null })),
+    total: jobs.total,
+    page,
+    pageSize: CONSOLE_PAGE_SIZE,
+    operators: offered,
+  };
 }
 
-/** THE HOME'S GATEWAY: each continuous worker, ordered by instance, and the queue's five numbers across every operator. */
+/** THE HOME'S GATEWAY: each continuous worker, ordered by instance, and the queue across every operator — the card's six rows' facts. */
 export async function readConsoleGateway(viewerUserId: string): Promise<ConsoleGateway> {
   const { userId } = await resolveConsole(viewerUserId);
   const seam = new ChainSeam();

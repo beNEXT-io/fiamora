@@ -80,7 +80,21 @@ export default async function ConsoleOperatorPage({ params }: { params: Promise<
         )}
       </Card>
       <Card title={OPERATOR_PAGE_WORDS.jobs}>
-        {"empty" in view.jobs ? <p className="text-neutral-600">{view.jobs.empty}</p> : <JobsTable rows={view.jobs.rows} withOperator={false} />}
+        {"empty" in view.jobs ? (
+          <p className="text-neutral-600">{view.jobs.empty}</p>
+        ) : (
+          <>
+            <JobsTable rows={view.jobs.rows} withOperator={false} />
+            {view.jobs.more ? (
+              <p className="flex gap-3 text-sm text-neutral-600">
+                <span>{view.jobs.more.line}</span>
+                <a href={view.jobs.more.href} className="text-neutral-900 underline underline-offset-4">
+                  {OPERATOR_PAGE_WORDS.allJobs}
+                </a>
+              </p>
+            ) : null}
+          </>
+        )}
       </Card>
     </main>
   );

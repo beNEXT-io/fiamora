@@ -13,6 +13,11 @@ export type SortDirection = "asc" | "desc";
 /** A hundred rows a page (the Holders brief §2.C; the console's register, R1b). */
 export const REGISTER_PAGE_SIZE = 100;
 
+/** One value of a query, or nothing where it is absent or given twice — an address carries each part once. */
+export function queryValue(value: string | string[] | undefined): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
 /** `?dir=` as a direction, or the column's first for anything that is not one. */
 export function directionOr(value: string | undefined, first: SortDirection): SortDirection {
   return value === "asc" || value === "desc" ? value : first;

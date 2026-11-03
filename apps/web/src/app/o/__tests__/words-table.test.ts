@@ -3300,6 +3300,13 @@ describe("R1b — the queue card's six rows, as the founder drew them (stop 2; r
     expect(failed).toEqual({ label: "failed", number: "1", amber: true, says: "will be retried automatically — next due now", link: null });
     // At the very second, due now.
     expect(queueCard(queue({ failed: 1, nextRetryAt: NOW }), NOW).find((row) => row.label === "failed")?.says).toBe("will be retried automatically — next due now");
+    // Less than a second away is due now too — never `next in 0 s` (the review); a whole second away is a second.
+    expect(queueCard(queue({ failed: 1, nextRetryAt: new Date(NOW.getTime() + 400) }), NOW).find((row) => row.label === "failed")?.says).toBe(
+      "will be retried automatically — next due now",
+    );
+    expect(queueCard(queue({ failed: 1, nextRetryAt: new Date(NOW.getTime() + 1_000) }), NOW).find((row) => row.label === "failed")?.says).toBe(
+      "will be retried automatically — next in 1 s",
+    );
   });
 
   it("its words, by name", () => {
@@ -3463,6 +3470,7 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
       noMarketplaces: "No marketplaces.",
       noPeople: "No people.",
       noJobs: "No jobs.",
+      allJobs: "all of them on the jobs page",
       noOperator: "No operator has that address.",
     });
   });
