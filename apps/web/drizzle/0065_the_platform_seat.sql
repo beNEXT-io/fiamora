@@ -65,7 +65,12 @@ CREATE UNIQUE INDEX "platform_seats_live_key" ON "platform_seats" USING btree ("
 --     count, nothing about anybody else. Unset or cleared context is NULL,
 --     which matches nothing: false.
 --   * ITS search_path IS PINNED, empty, and every name in it qualified, so
---     nothing a caller puts on the path is resolved inside it.
+--     nothing a caller puts on the path is resolved inside it. The cast's
+--     type too (`pg_catalog.uuid`): an empty path still searches the
+--     session's `pg_temp` FIRST for a type's name, so a bare `::uuid` met a
+--     `pg_temp.uuid` a session made and raised (the review pass, proved on
+--     fiamora_scratch, rolled back) — closed, but the console shut for that
+--     session. Qualified, nothing a caller makes is found.
 --   * ITS AUDIT STORY IS THE SUBSTRATE TEST: owner, SECURITY DEFINER,
 --     STABLE, the pinned path, the body in full, and EXECUTE to `fiamora_app`
 --     alone — revoked from PUBLIC, never granted to `fiamora_chain`.
@@ -88,7 +93,7 @@ CREATE FUNCTION platform_seat_held() RETURNS boolean
 AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.platform_seats s
-     WHERE s.user_id = nullif(pg_catalog.current_setting('app.user_id', true), '')::uuid
+     WHERE s.user_id = nullif(pg_catalog.current_setting('app.user_id', true), '')::pg_catalog.uuid
        AND s.revoked_at IS NULL
   )
 $$;--> statement-breakpoint
@@ -114,6 +119,25 @@ GRANT EXECUTE ON FUNCTION platform_seat_held() TO fiamora_app;--> statement-brea
 --       the bootstrap alone, as the migration role).
 --   `platform_seats_console_revoke`   FOR UPDATE USING and WITH CHECK — a
 --       seat revoked only by a person who holds one (R1b).
+--
+-- A SEAT'S HISTORY IS THE DATABASE'S, NOT THE WRITER'S (the review pass,
+-- proved on fiamora_scratch inside a transaction that rolled back: with the
+-- seat alone asked, a seated person un-revoked a revoked seat, rewrote whose
+-- revocation it was, granted a seat "by" nobody — the bootstrap's meaning —
+-- and backdated it, or granted one born revoked by somebody else). So each
+-- write policy also says what the row must be, the way a tenant policy says
+-- whose tenant: never trusted from the request (CLAUDE.md iron rule 2's
+-- shape), the person from the session's `app.user_id`, the clock the
+-- transaction's.
+--   The grant: `granted_by` is the person granting, `granted_at` is now()
+--       (the column's default, so a writer that leaves it out passes), and
+--       the seat is born live — `revoked_at` null, and with it the other two
+--       (`platform_seats_revocation_whole`).
+--   The revoke: only a LIVE seat is revoked (USING `revoked_at IS NULL`), so
+--       a revocation, once written, is never rewritten or undone — a revoked
+--       person is seated again by a new grant, a new row; and the update must
+--       BE a revocation — `revoked_by` the person revoking, `revoked_at`
+--       now(), its reason present (the CHECK makes the three whole).
 --
 -- The two write policies exist before anything grants or revokes from a page
 -- because the table is born complete: until R1b nothing exercises them but
@@ -141,12 +165,21 @@ CREATE POLICY platform_seats_console_read ON platform_seats
 
 CREATE POLICY platform_seats_console_grant ON platform_seats
   FOR INSERT TO fiamora_app
-  WITH CHECK ((SELECT platform_seat_held()));--> statement-breakpoint
+  WITH CHECK (
+    (SELECT platform_seat_held())
+    AND granted_by = nullif(current_setting('app.user_id', true), '')::uuid
+    AND granted_at = now()
+    AND revoked_at IS NULL
+  );--> statement-breakpoint
 
 CREATE POLICY platform_seats_console_revoke ON platform_seats
   FOR UPDATE TO fiamora_app
-  USING ((SELECT platform_seat_held()))
-  WITH CHECK ((SELECT platform_seat_held()));--> statement-breakpoint
+  USING ((SELECT platform_seat_held()) AND revoked_at IS NULL)
+  WITH CHECK (
+    (SELECT platform_seat_held())
+    AND revoked_by = nullif(current_setting('app.user_id', true), '')::uuid
+    AND revoked_at = now()
+  );--> statement-breakpoint
 
 GRANT SELECT, INSERT ON platform_seats TO fiamora_app;--> statement-breakpoint
 GRANT UPDATE (revoked_at, revoked_by, revoke_note) ON platform_seats TO fiamora_app;

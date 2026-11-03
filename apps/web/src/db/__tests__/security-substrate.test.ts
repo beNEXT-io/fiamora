@@ -473,7 +473,8 @@ describe("security substrate", () => {
           args: "",
           result: "boolean",
           body:
-            " SELECT EXISTS ( SELECT 1 FROM public.platform_seats s WHERE s.user_id = nullif(pg_catalog.current_setting('app.user_id', true), '')::uuid AND s.revoked_at IS NULL ) ",
+            // The cast's type qualified too (the review pass): an empty path still searches pg_temp first for a type.
+            " SELECT EXISTS ( SELECT 1 FROM public.platform_seats s WHERE s.user_id = nullif(pg_catalog.current_setting('app.user_id', true), '')::pg_catalog.uuid AND s.revoked_at IS NULL ) ",
           owner_bypasses_rls: true,
           app: true,
           chain: false,
@@ -1759,14 +1760,16 @@ describe("security substrate", () => {
       },
       {
         // SPEC-0005 R1a (0065) — a seat granted only by a person who holds one (R1b's page). FOR INSERT,
-        // so it has no USING; the widening guard reads its WITH CHECK (addendum 1, B).
+        // so it has no USING; the widening guard reads its WITH CHECK (addendum 1, B). The review pass: the
+        // granter is the session's person, the clock the transaction's, the seat born live.
         tbl: "platform_seats",
         polname: "platform_seats_console_grant",
         cmd: "a",
         permissive: true,
         roles: "fiamora_app",
         usingExpr: "",
-        checkExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
+        checkExpr:
+          "(( SELECT platform_seat_held() AS platform_seat_held) AND (granted_by = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid) AND (granted_at = now()) AND (revoked_at IS NULL))",
       },
       {
         tbl: "platform_seats",
@@ -1778,14 +1781,16 @@ describe("security substrate", () => {
         checkExpr: "",
       },
       {
-        // …and revoked only by one (R1b). FOR UPDATE; never FOR ALL, which would bring DELETE.
+        // …and revoked only by one (R1b). FOR UPDATE; never FOR ALL, which would bring DELETE. The review
+        // pass: only a live seat, and the update must be a revocation by the session's person, now.
         tbl: "platform_seats",
         polname: "platform_seats_console_revoke",
         cmd: "w",
         permissive: true,
         roles: "fiamora_app",
-        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
-        checkExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
+        usingExpr: "(( SELECT platform_seat_held() AS platform_seat_held) AND (revoked_at IS NULL))",
+        checkExpr:
+          "(( SELECT platform_seat_held() AS platform_seat_held) AND (revoked_by = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid) AND (revoked_at = now()))",
       },
       {
         // A person's own seats, live or revoked, under `app.user_id` alone — sign-in, the shell and the

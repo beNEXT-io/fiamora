@@ -13,8 +13,10 @@
  * is the older, so a list ordered by anything but age reads Two first.
  *
  * WRITES ARE ATTEMPTED where the refusal is the assertion — the seated
- * person's INSERT into an operator's table under `withUser` alone — inside a
- * transaction that always rolls back, and counted after: zero (rule 10).
+ * person's INSERT into an operator's table under `withUser` alone, and (the
+ * review pass) every forged grant and rewritten revocation of a platform seat —
+ * inside a transaction that always rolls back, and counted after: zero, the
+ * seats' history the same (rule 10).
  *
  * The one transaction's fault is `console-atomic.test.ts`'s, which stands the
  * ledger's writer in for a failing one; nothing here is stood in for.
@@ -292,6 +294,138 @@ describe("R1a, stop 2 — the console's reads, admitted by a live platform seat 
       const { rows } = await owner.query(`select count(*)::int as n from marketplaces where slug = 'r1a-console-smuggled'`);
       expect(rows).toEqual([{ n: 0 }]);
     } finally {
+      await app.end();
+    }
+  });
+});
+
+/** One act AS THE APP for `person`, inside a transaction that ALWAYS rolls back: the rows it touched, or the refusal's words (rule 10). */
+async function attemptAs(app: Pool, person: string, statement: string, params: unknown[]): Promise<{ rows: number } | { refused: string }> {
+  const client = await app.connect();
+  try {
+    await client.query("begin");
+    await client.query(`select set_config('app.user_id', $1, true)`, [person]);
+    const result = await client.query(statement, params);
+    return { rows: result.rowCount ?? 0 };
+  } catch (cause) {
+    return { refused: cause instanceof Error ? cause.message : String(cause) };
+  } finally {
+    await client.query("rollback");
+    client.release();
+  }
+}
+
+/**
+ * THE REVIEW PASS — A PLATFORM SEAT'S HISTORY IS THE DATABASE'S. With the seat
+ * alone asked, a seated person un-revoked a revoked seat, rewrote whose
+ * revocation it was, granted a seat "by" nobody and backdated it (proved on
+ * fiamora_scratch before 0065 was changed). Each refusal here is the assertion,
+ * so the act is attempted — as the app, inside a transaction that always rolls
+ * back, twice — and the seats' history read whole before and after: the same.
+ * The lawful grant and revocation are the controls: they pass, so a refusal is
+ * the policy's, not the statement's.
+ */
+describe("R1a, the review pass — the granter and the revoker are the session's person, the clock the transaction's, a revocation once (rule 10: always rolled back, nothing left)", () => {
+  const RLS = expect.stringMatching(/row-level security/);
+  const history = async () =>
+    (
+      await owner.query(
+        `select id, user_id, granted_by, granted_at, note, revoked_at, revoked_by, revoke_note
+           from platform_seats where user_id = any($1::uuid[]) order by id`,
+        [PEOPLE],
+      )
+    ).rows;
+  const seatOf = async (person: keyof typeof PERSON) =>
+    ((await owner.query(`select id from platform_seats where user_id = $1`, [PERSON[person]])).rows[0] as { id: string }).id;
+
+  it("a revoked seat is never seated again nor its revocation rewritten — the revoke reaches a LIVE seat alone (Rex's, revoked by Sam, the decoy every seated reader can see)", async () => {
+    const app = appPool();
+    try {
+      const before = await history();
+      const rex = await seatOf("rex");
+      // WRITTEN NOTHING is the property: no row touched, whether the USING passes the row by or a WITH CHECK refuses
+      // it — so each clause's mutation is caught by the attempt only that clause stops, not by an earlier one's shape.
+      const written = (result: { rows: number } | { refused: string }) => ("rows" in result ? result.rows : 0);
+      for (const run of [1, 2]) {
+        expect(written(await attemptAs(app, PERSON.sam, `update platform_seats set revoked_at = null, revoked_by = null, revoke_note = null where id = $1`, [rex])), `un-revoke, run ${run}`).toBe(0);
+        expect(written(await attemptAs(app, PERSON.sam, `update platform_seats set revoked_by = $2, revoke_note = 'rewritten by the test' where id = $1`, [rex, PERSON.kim])), `re-attribute, run ${run}`).toBe(0);
+        // The one only USING stops: a revocation REWRITTEN as a lawful one — Sam's own name, now, a new reason —
+        // which every WITH CHECK clause admits. Rex's revocation was Sam's at at(-7), for "left the platform team".
+        expect(
+          written(await attemptAs(app, PERSON.sam, `update platform_seats set revoked_at = now(), revoked_by = $2, revoke_note = 'rewritten by the test' where id = $1`, [rex, PERSON.sam])),
+          `re-revoke, run ${run}`,
+        ).toBe(0);
+      }
+      // The decoy is reachable: Sam reads Rex's seat (the console's read), so 0 rows is the revoke policy's, not invisibility.
+      expect(await attemptAs(app, PERSON.sam, `select 1 from platform_seats where id = $1`, [rex])).toEqual({ rows: 1 });
+      expect(await history()).toEqual(before);
+    } finally {
+      await app.end();
+    }
+  });
+
+  it("a revocation is the session's person's, now, and a revocation — another's name, another clock or an update that leaves the seat live refused; Sam revoking Kim as himself the control; Olu, unseated, revokes nothing", async () => {
+    const app = appPool();
+    try {
+      const before = await history();
+      const kim = await seatOf("kim");
+      const revoke = `update platform_seats set revoked_at = now() - $3::interval, revoked_by = $2, revoke_note = 'left the platform team' where id = $1`;
+      for (const run of [1, 2]) {
+        expect(await attemptAs(app, PERSON.sam, revoke, [kim, PERSON.olu, "0"]), `in Olu's name, run ${run}`).toEqual({ refused: RLS });
+        expect(await attemptAs(app, PERSON.sam, revoke, [kim, PERSON.sam, "1 day"]), `backdated, run ${run}`).toEqual({ refused: RLS });
+        expect(await attemptAs(app, PERSON.sam, `update platform_seats set revoked_at = null where id = $1`, [kim]), `left live, run ${run}`).toEqual({ refused: RLS });
+        expect(await attemptAs(app, PERSON.sam, revoke, [kim, PERSON.sam, "0"]), `the control, run ${run}`).toEqual({ rows: 1 });
+        expect(await attemptAs(app, PERSON.olu, revoke, [kim, PERSON.olu, "0"]), `unseated, run ${run}`).toEqual({ rows: 0 });
+      }
+      expect(await history()).toEqual(before);
+    } finally {
+      await app.end();
+    }
+  });
+
+  it("a grant is the session's person's, now, born live — granted by nobody (the bootstrap's meaning) or by another, backdated, or born revoked refused; Sam granting Olu as himself the control; Olu, unseated, grants nothing", async () => {
+    const app = appPool();
+    try {
+      const before = await history();
+      const grant = `insert into platform_seats (user_id, granted_by, note) values ($1, $2, 'the console test')`;
+      for (const run of [1, 2]) {
+        expect(await attemptAs(app, PERSON.sam, `insert into platform_seats (user_id, granted_by, note) values ($1, null, 'the console test')`, [PERSON.olu]), `by nobody, run ${run}`).toEqual({ refused: RLS });
+        expect(await attemptAs(app, PERSON.sam, grant, [PERSON.olu, PERSON.kim]), `by Kim, run ${run}`).toEqual({ refused: RLS });
+        expect(
+          await attemptAs(app, PERSON.sam, `insert into platform_seats (user_id, granted_by, granted_at, note) values ($1, $2, now() - interval '1 day', 'the console test')`, [PERSON.olu, PERSON.sam]),
+          `backdated, run ${run}`,
+        ).toEqual({ refused: RLS });
+        expect(
+          await attemptAs(
+            app,
+            PERSON.sam,
+            `insert into platform_seats (user_id, granted_by, note, revoked_at, revoked_by, revoke_note) values ($1, $2, 'the console test', now(), $3, 'born revoked')`,
+            [PERSON.olu, PERSON.sam, PERSON.rex],
+          ),
+          `born revoked, run ${run}`,
+        ).toEqual({ refused: RLS });
+        expect(await attemptAs(app, PERSON.sam, grant, [PERSON.olu, PERSON.sam]), `the control, run ${run}`).toEqual({ rows: 1 });
+        expect(await attemptAs(app, PERSON.olu, grant, [PERSON.olu, PERSON.olu]), `unseated, run ${run}`).toEqual({ refused: RLS });
+      }
+      expect(await history()).toEqual(before);
+    } finally {
+      await app.end();
+    }
+  });
+
+  it("the predicate's types are its own — a pg_temp.uuid the session made changes nothing: Sam still holds his seat, Olu still none", async () => {
+    const app = appPool();
+    const client = await app.connect();
+    try {
+      await client.query("begin");
+      await client.query("create type pg_temp.uuid as (x int)");
+      for (const [person, held] of [["sam", true], ["olu", false]] as const) {
+        await client.query(`select set_config('app.user_id', $1, true)`, [PERSON[person]]);
+        expect((await client.query("select platform_seat_held() as held")).rows, person).toEqual([{ held }]);
+      }
+    } finally {
+      await client.query("rollback");
+      client.release();
       await app.end();
     }
   });

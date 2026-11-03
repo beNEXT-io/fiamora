@@ -63,7 +63,9 @@ export const OPERATOR_FORM = {
 export const CONSOLE_MESSAGES = {
   operator_name_required: "A name is required — at most 120 characters; nothing was made.",
   operator_slug_invalid: "The slug is lower-case letters, digits and hyphens, beginning and ending with a letter or a digit; nothing was made.",
-  operator_slug_taken: "That slug is taken; nothing was made.",
+  // The review pass: a form posted twice meets its own first post here, so the sentence points at the list
+  // rather than saying nothing was made — the first post may have made it.
+  operator_slug_taken: "That slug is taken — the Operators page shows who holds it; nothing new was made.",
   operator_email_invalid: "The owner's address is not an e-mail address; nothing was made.",
   operator_note_too_long: "The note is at most 200 characters; nothing was made.",
   // One transaction (R-1): a failure wrote nothing, so the sentence may say so.

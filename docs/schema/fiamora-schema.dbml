@@ -1,5 +1,5 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0065 (66 files), branch run/console-r1a at commit 1 (SPEC-0005 R1a), snapshot 0065_snapshot.json sha256 1fc5e78e603d9acc0270b2d370cecc7854a29624293f3aeec8dc35008541aad9
+// Basis: migrations 0000–0065 (66 files), branch run/console-r1a at commit 5 (SPEC-0005 R1a, the review pass), snapshot 0065_snapshot.json sha256 1fc5e78e603d9acc0270b2d370cecc7854a29624293f3aeec8dc35008541aad9
 // Snapshot id 995f3496-50a3-496b-9954-faa02c8824f7 (prev f9f60a35-90c0-4b29-a413-165ab838508e); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
@@ -7,7 +7,7 @@
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0065 (66 files), branch run/console-r1a at commit 1 (SPEC-0005 R1a), snapshot 0065_snapshot.json sha256 1fc5e78e603d9acc0270b2d370cecc7854a29624293f3aeec8dc35008541aad9.
+  Fiamora schema as built — migrations 0000–0065 (66 files), branch run/console-r1a at commit 5 (SPEC-0005 R1a, the review pass), snapshot 0065_snapshot.json sha256 1fc5e78e603d9acc0270b2d370cecc7854a29624293f3aeec8dc35008541aad9.
   39 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
@@ -519,7 +519,7 @@ Table platform_seats {
     - platform_seats_note_present: btrim("platform_seats"."note") <> ''
     - platform_seats_revocation_whole: ("platform_seats"."revoked_at" is null) = ("platform_seats"."revoked_by" is null) and ("platform_seats"."revoked_at" is null) = ("platform_seats"."revoke_note" is null)
   RLS: E+F (0065).
-  Policies: platform_seats_self_read (0065): FOR SELECT TO fiamora_app USING (user_id = app.user_id) — a person's own seats, before a tenant is bound; platform_seats_console_read (0065): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())); platform_seats_console_grant (0065): FOR INSERT TO fiamora_app WITH CHECK ((SELECT platform_seat_held())); platform_seats_console_revoke (0065): FOR UPDATE TO fiamora_app USING and WITH CHECK ((SELECT platform_seat_held())).
+  Policies: platform_seats_self_read (0065): FOR SELECT TO fiamora_app USING (user_id = app.user_id) — a person's own seats, before a tenant is bound; platform_seats_console_read (0065): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())); platform_seats_console_grant (0065): FOR INSERT TO fiamora_app WITH CHECK ((SELECT platform_seat_held()) AND granted_by = app.user_id AND granted_at = now() AND revoked_at IS NULL) — granted by the session's person, now, born live; platform_seats_console_revoke (0065): FOR UPDATE TO fiamora_app USING ((SELECT platform_seat_held()) AND revoked_at IS NULL) WITH CHECK ((SELECT platform_seat_held()) AND revoked_by = app.user_id AND revoked_at = now()) — a live seat alone, revoked by the session's person, now; a revocation never rewritten.
   Grants — fiamora_app: S I (0065), and U of the revocation's three columns alone — revoked_at, revoked_by, revoke_note: never the person, the granter or the note; no DELETE. The console predicate is platform_seat_held(), SECURITY DEFINER, search_path '', EXECUTE to fiamora_app alone (0065); fiamora_chain: — (the gateway reads no person's power).
   '''
 }
