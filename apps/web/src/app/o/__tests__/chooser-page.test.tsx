@@ -326,4 +326,37 @@ describe("/o — the chooser: where you hold seats, where you invest (SPEC-0005 
       }
     }
   });
+
+  /** A live platform seat for `person` while `body` runs — taken back after, whatever it did (rule 10's shape). */
+  async function seated<T>(person: keyof typeof PERSON, body: () => Promise<T>): Promise<T> {
+    const { rows } = await owner.query(`insert into platform_seats (user_id, note) values ($1, 'the chooser test') returning id`, [PERSON[person]]);
+    try {
+      return await body();
+    } finally {
+      await owner.query(`delete from platform_seats where id = $1`, [(rows[0] as { id: string }).id]);
+    }
+  }
+
+  it("R1a — a session holding a live platform seat reads a THIRD list, The console, its one row a plain anchor to /console, after the two", async () => {
+    const plain = await open("priya");
+    expect(anchors(plain).map(([href]) => href), "no seat, no third list").not.toContain("/console");
+    await seated("priya", async () => {
+      const html = await open("priya");
+      expect(words(html)).toEqual([...words(plain), CHOOSER_WORDS.console, CHOOSER_WORDS.consoleRow]);
+      expect(anchors(html)).toContainEqual(["/console", CHOOSER_WORDS.consoleRow]);
+      expect([CHOOSER_WORDS.console, CHOOSER_WORDS.consoleRow]).toEqual(["The console", "Console"]);
+    });
+  });
+
+  it("R1a — a person with a platform seat and nothing else never reads the nothing sentence, even at /o — the console's list instead; and / sends them to /console", async () => {
+    expect(await open("nobody")).toContain(CHOOSER_WORDS.nothing);
+    await seated("nobody", async () => {
+      const html = await open("nobody");
+      expect(html).not.toContain(CHOOSER_WORDS.nothing);
+      expect(anchors(html)).toContainEqual(["/console", CHOOSER_WORDS.consoleRow]);
+      expect(await root("nobody")).toBe("/console");
+    });
+    // The seat taken back: the sentence again — nothing else changed.
+    expect(await open("nobody")).toContain(CHOOSER_WORDS.nothing);
+  });
 });

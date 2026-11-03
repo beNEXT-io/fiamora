@@ -192,6 +192,8 @@ describe("tenant isolation (RLS, as fiamora_app)", () => {
           where polrelid = 'memberships'::regclass order by polname`,
       );
       expect(rows).toEqual([
+        // SPEC-0005 R1a (0065): the console's read, admitted by a live platform seat — SELECT, as every widening is.
+        { polname: "memberships_platform_seat_read", polcmd: "r" },
         { polname: "memberships_self_read", polcmd: "r" },
         { polname: "memberships_tenant_isolation", polcmd: "*" },
       ]);

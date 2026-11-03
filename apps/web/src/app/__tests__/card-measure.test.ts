@@ -62,7 +62,7 @@ const READERS: Record<string, string> = {
 const NOT_CARDS: Record<string, { count: number; why: string }> = {
   "app/o/_components/shared.tsx": { count: 1, why: "StatusLine — what an act came back to, a line, not a card" },
   "app/o/_components/shell-menu.tsx": { count: 1, why: "the profile block's panel — the menu's" },
-  "app/o/page.tsx": { count: 4, why: "the chooser, outside the shell — its status line, its link and its two lists" },
+  "app/o/page.tsx": { count: 5, why: "the chooser, outside the shell — its status line, its link and its three lists (R1a: the console's, one row)" },
   "app/o/[slug]/desk/page.tsx": { count: 1, why: "the awaiting rows — rows of a list, each a line" },
   "app/o/_components/issued-invite-link.tsx": { count: 1, why: "the invite link's box — the Invitations page's mask" },
   // FOUND BY THIS PARSER, MISSED BY THE READING'S SEARCH (cut at forty lines) — and not cards:

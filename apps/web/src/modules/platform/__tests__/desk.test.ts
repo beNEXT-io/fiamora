@@ -351,7 +351,7 @@ describe("the landing — where a person's standing sends them after sign-in (SP
 
   it("4b · landingOf is the landing of a standing already read — null for none at all, landingFor's answer for everyone else (desk chore 1, addendum 1 item 13)", async () => {
     // Pure: no read, and the empty standing is the one null.
-    expect(landingOf({ operators: [], venues: [] })).toBeNull();
+    expect(landingOf({ operators: [], venues: [], platform: false })).toBeNull();
     expect(landingOf(await listStanding(PERSON.rex))).toBeNull();
     expect(landingOf(await listStanding(PERSON.nobody))).toBeNull();
     for (const person of ["priya", "tom", "ade", "martin", "dee", "ivy", "uma"] as const) {
@@ -381,6 +381,7 @@ describe("the chooser — the two lists a person stands in", () => {
         { tenantId: TENANT.abc, name: NAME.abc, slug: SLUG.abc, seats: seats(0, 1, 0), membership: null },
       ],
       venues: [],
+      platform: false,
     });
 
     // Martin: his seats counted by role, and his membership beside them.
@@ -389,6 +390,7 @@ describe("the chooser — the two lists a person stands in", () => {
         { tenantId: TENANT.halford, name: NAME.halford, slug: SLUG.halford, seats: seats(1, 2, 0), membership: "owner" },
       ],
       venues: [],
+      platform: false,
     });
 
     // Dee: a membership is standing with no seat, the strongest of her rows
@@ -398,11 +400,12 @@ describe("the chooser — the two lists a person stands in", () => {
         { tenantId: TENANT.halford, name: NAME.halford, slug: SLUG.halford, seats: seats(0, 0, 0), membership: "admin" },
       ],
       venues: [],
+      platform: false,
     });
 
     // And nobody stands nowhere.
-    expect(await listStanding(PERSON.nobody)).toEqual({ operators: [], venues: [] });
-    expect(await listStanding(PERSON.rex)).toEqual({ operators: [], venues: [] });
+    expect(await listStanding(PERSON.nobody)).toEqual({ operators: [], venues: [], platform: false });
+    expect(await listStanding(PERSON.rex)).toEqual({ operators: [], venues: [], platform: false });
   });
 
   it("6 · Tom's venue is where he invests, never where he holds seats — and Uma's two venues read oldest first", async () => {
@@ -418,6 +421,7 @@ describe("the chooser — the two lists a person stands in", () => {
         { tenantId: TENANT.halford, name: NAME.halford, slug: SLUG.halford, seats: seats(0, 0, 1), membership: null },
       ],
       venues: [{ marketplaceId: VENUE.abc.id, name: VENUE.abc.name, slug: VENUE.abc.slug }],
+      platform: false,
     });
     expect(tom.operators.map((operator) => operator.tenantId)).not.toContain(TENANT.abc);
 
@@ -428,6 +432,7 @@ describe("the chooser — the two lists a person stands in", () => {
         { marketplaceId: VENUE.halford.id, name: VENUE.halford.name, slug: VENUE.halford.slug },
         { marketplaceId: VENUE.abc.id, name: VENUE.abc.name, slug: VENUE.abc.slug },
       ],
+      platform: false,
     });
   });
 });

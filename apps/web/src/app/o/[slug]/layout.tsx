@@ -82,6 +82,7 @@ export default async function DeskShell({ children, params }: { children: ReactN
       line: standingLine(other),
       current: other.tenantId === desk.tenantId,
     })),
+    console: standing.platform,
   };
 
   return (

@@ -13,9 +13,9 @@
  *  - Events are INSERT-only. Corrections are reversing entries, not updates.
  */
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { withTenant } from "@/db";
+import { withTenant, withUser } from "@/db";
 import { events, ledgerAccounts, ledgerEntries } from "@/db/schema";
 import type { Money } from "./money";
 import { MixedCurrencyError, assertCurrency, assertRepresentable } from "./money";
@@ -147,53 +147,120 @@ export class InvalidEventError extends Error {
  * database rather than by this function's good behaviour.
  */
 export async function recordEvent(request: RecordEventRequest): Promise<RecordEventResult> {
+  const input = parseEvent(request);
+  return withTenant(input.tenantId, (tx) => append(tx, input));
+}
+
+/** The executor `withTenant` hands its callback — a caller's own transaction. */
+export type EventTx = Parameters<Parameters<typeof withTenant>[1]>[0];
+
+/**
+ * APPENDS ONE EVENT INSIDE THE CALLER'S TRANSACTION (SPEC-0005 R1a; addendum
+ * 1, C) — `recordEvent`'s writer, taking the act's transaction instead of
+ * opening one, so the act and its record land together or not at all.
+ *
+ * WHY IT EXISTS: `createOperator` writes the tenant, its owner membership and
+ * its `TenantCreated` in ONE transaction — the register's R-1, closed: a crash
+ * between provisioning's two transactions once left a tenant with no creation
+ * record, and nothing ever repaired it. `platform` may not write `events`
+ * itself (modules/README rule 2; `module-boundaries.test.ts` refuses the
+ * import), so the ledger lends its writer instead.
+ *
+ * THE PRECEDENT AND ITS COST, said rather than hidden: `ChainSeam.layHand(tx,
+ * …)` takes the act's transaction for the same reason. A transaction handle
+ * is not a remote call's shape (rule 3), so this bends it exactly as `layHand`
+ * does; at the ledger's extraction (ADR-0003) it becomes an outbox row the
+ * act writes in its own transaction, drained into the Rust service.
+ *
+ * THE CALLER'S CONTEXT DECIDES: the row is checked by `events`' tenant policy
+ * against the transaction's `app.tenant_id`, so a caller that bound another
+ * tenant is refused by the database, not by this function.
+ */
+export async function recordEventIn(tx: EventTx, request: RecordEventRequest): Promise<RecordEventResult> {
+  return append(tx, parseEvent(request));
+}
+
+function parseEvent(request: RecordEventRequest): z.infer<typeof recordEventSchema> {
   const parsed = recordEventSchema.safeParse(request);
   if (!parsed.success) {
     throw new InvalidEventError(
       parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; "),
     );
   }
-  const input = parsed.data;
+  return parsed.data;
+}
 
-  return withTenant(input.tenantId, async (tx) => {
-    const inserted = await tx
-      .insert(events)
-      .values({
-        tenantId: input.tenantId,
-        stream: input.stream,
-        type: input.type,
-        payload: input.payload,
-        actorUserId: input.actorUserId ?? null,
-        reference: input.reference ?? null,
-      })
-      // Infers the unique index on (tenant_id, reference). Rows with a NULL
-      // reference never conflict — Postgres treats NULLs as distinct — so
-      // unreferenced events always append.
-      .onConflictDoNothing({ target: [events.tenantId, events.reference] })
-      .returning({ id: events.id });
+/** The one writer of `events`: the row, idempotent on its reference — both public writers call it, inside a transaction. */
+async function append(tx: EventTx, input: z.infer<typeof recordEventSchema>): Promise<RecordEventResult> {
+  const inserted = await tx
+    .insert(events)
+    .values({
+      tenantId: input.tenantId,
+      stream: input.stream,
+      type: input.type,
+      payload: input.payload,
+      actorUserId: input.actorUserId ?? null,
+      reference: input.reference ?? null,
+    })
+    // Infers the unique index on (tenant_id, reference). Rows with a NULL
+    // reference never conflict — Postgres treats NULLs as distinct — so
+    // unreferenced events always append.
+    .onConflictDoNothing({ target: [events.tenantId, events.reference] })
+    .returning({ id: events.id });
 
-    const row = inserted[0];
-    if (row) return { eventId: row.id, deduplicated: false };
+  const row = inserted[0];
+  if (row) return { eventId: row.id, deduplicated: false };
 
-    // Conflict: the reference has been used before, so return the original.
-    // Reaching here without a reference would mean the insert was silently
-    // dropped, which should be impossible — fail loudly rather than invent an id.
-    if (!input.reference) {
-      throw new InvalidEventError("insert appended no row and no reference was supplied");
-    }
+  // Conflict: the reference has been used before, so return the original.
+  // Reaching here without a reference would mean the insert was silently
+  // dropped, which should be impossible — fail loudly rather than invent an id.
+  if (!input.reference) {
+    throw new InvalidEventError("insert appended no row and no reference was supplied");
+  }
 
-    const existing = await tx
-      .select({ id: events.id })
+  const existing = await tx
+    .select({ id: events.id })
+    .from(events)
+    .where(and(eq(events.tenantId, input.tenantId), eq(events.reference, input.reference)))
+    .limit(1);
+
+  const found = existing[0];
+  if (!found) {
+    throw new InvalidEventError("conflicting event could not be read back");
+  }
+  return { eventId: found.id, deduplicated: true };
+}
+
+/** One operator's `TenantCreated`, as the console reads it (R1a): who made it, and when. */
+export interface TenantCreation {
+  tenantId: string;
+  /** The person who made the operator — null where the event names nobody. */
+  actorUserId: string | null;
+  at: Date;
+}
+
+/**
+ * EVERY OPERATOR'S CREATION, FOR A PERSON WHO HOLDS A LIVE PLATFORM SEAT
+ * (SPEC-0005 R1a; addendum 1, C): the earliest `TenantCreated` of each tenant
+ * — its actor and its clock — read under `withUser` ALONE through 0065's
+ * `events_platform_seat_read`, which admits that one type and nothing else a
+ * tenant wrote. The type is in the WHERE as well as in the policy, so the read
+ * says what it asks rather than leaning on the policy to narrow it. A person
+ * with no live seat reads none: an empty list, never a refusal — the console
+ * refuses before it asks (`resolveConsole`). `platform` never reads `events`.
+ */
+export async function tenantCreations(viewerUserId: string): Promise<TenantCreation[]> {
+  const viewer = z.string().uuid().parse(viewerUserId);
+  const rows = await withUser(viewer, (tx) =>
+    tx
+      .select({ tenantId: events.tenantId, actorUserId: events.actorUserId, at: events.createdAt })
       .from(events)
-      .where(and(eq(events.tenantId, input.tenantId), eq(events.reference, input.reference)))
-      .limit(1);
-
-    const found = existing[0];
-    if (!found) {
-      throw new InvalidEventError("conflicting event could not be read back");
-    }
-    return { eventId: found.id, deduplicated: true };
-  });
+      .where(eq(events.type, "TenantCreated"))
+      .orderBy(asc(events.createdAt), asc(events.id)),
+  );
+  const first = new Map<string, TenantCreation>();
+  for (const row of rows) if (!first.has(row.tenantId)) first.set(row.tenantId, row);
+  return [...first.values()];
 }
 
 /* ------------------------------------------------------------------ */

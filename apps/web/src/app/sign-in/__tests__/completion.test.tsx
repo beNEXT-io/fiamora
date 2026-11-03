@@ -137,6 +137,8 @@ const PERSON = {
   ade: id("0002", "04"),
   // W3: a professional whose one seat was revoked — and nothing else, anywhere.
   rex: id("0002", "05"),
+  // R1a: platform staff — a live platform seat and nothing else, anywhere.
+  sam: id("0002", "06"),
 };
 const EMAIL = {
   priya: "priya@c1b-signin.invalid",
@@ -145,6 +147,8 @@ const EMAIL = {
   invitee: "invitee@c1b-signin.invalid",
   rex: "rex@c1b-signin.invalid",
   seatInvitee: "seat-invitee@c1b-signin.invalid",
+  sam: "sam@c1b-signin.invalid",
+  martin: "martin@c1b-signin.invalid",
 };
 const ENTITY = { halford: id("0003", "01"), abc: id("0003", "02") };
 const ASSET = { walkthrough: id("0004", "01"), cinecity: id("0004", "02") };
@@ -184,6 +188,9 @@ async function sweep(): Promise<void> {
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [all]);
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [all]);
+  await owner.query(
+    `delete from platform_seats where user_id in (select id from users where email like '%@c1b-signin.invalid' or id::text like 'c1b51641-%')`,
+  );
   await owner.query(`delete from users where email like '%@c1b-signin.invalid' or id::text like 'c1b51641-%'`);
 }
 
@@ -380,29 +387,37 @@ describe("sign-in's completion — the no-tenant rule and the landing (SPEC-0005
     expect(rows).toEqual([{ memberships: 0 }]);
   });
 
-  it("3 · a stranger completes sign-in and is provisioned exactly as before — a tenant, an owner membership, one TenantCreated — and lands on that tenant's desk", async () => {
+  it("3 · R1a — sign-in provisions nothing (R-27): a stranger completes sign-in and lands on the chooser — no tenant, no membership, no TenantCreated written", async () => {
     const before = await census();
     const { landed } = await complete(EMAIL.stranger);
-    expect(await census()).toEqual({
-      tenants: before.tenants + 1,
-      memberships: before.memberships + 1,
-      created: before.created + 1,
-    });
+    expect(landed).toBe("/o");
+    expect(await census()).toEqual(before);
     const { rows } = await owner.query(
-      `select m.role, t.name, t.slug, (e.payload->>'name') as event_name
-         from users u
-         join memberships m on m.user_id = u.id
-         join tenants t on t.id = m.tenant_id
-         join events e on e.tenant_id = t.id and e.type = 'TenantCreated' and e.actor_user_id = u.id
-        where u.email = $1`,
+      `select (select count(*) from memberships m join users u on u.id = m.user_id where u.email = $1)::int as memberships,
+              (select count(*) from events e join users u on u.id = e.actor_user_id where u.email = $1)::int as events`,
       [EMAIL.stranger],
     );
-    expect(rows).toEqual([
-      { role: "owner", name: "stranger", slug: expect.stringMatching(/^stranger-[0-9a-f]{6}$/), event_name: "stranger" },
-    ]);
-    // THE LANDING (desk chore 1): the desk of the tenant just made, by its own slug.
-    expect(landed).toBe(`/o/${(rows[0] as { slug: string }).slug}/desk`);
+    expect(rows).toEqual([{ memberships: 0, events: 0 }]);
+    // The session was still issued, and the user row made — the rule is about operators, not about them.
     expect(stand.cookiesSet).toEqual(["fiamora_session"]);
+  });
+
+  it("8 · R1a — platform staff, a live platform seat and nothing else: sign-in lands on /console, and provisions nothing", async () => {
+    await owner.query(`insert into platform_seats (user_id, note) values ($1, 'the sign-in test')`, [PERSON.sam]);
+    const before = await census();
+    const { landed } = await complete(EMAIL.sam);
+    expect(landed).toBe("/console");
+    expect(await census()).toEqual(before);
+  });
+
+  it("9 · R1a — the combined case: an operator's owner who also holds a platform seat lands on his desk, as always (ruling 3.2)", async () => {
+    const { rows } = await owner.query(`insert into platform_seats (user_id, note) values ($1, 'the sign-in test') returning id`, [PERSON.martin]);
+    try {
+      const { landed } = await complete(EMAIL.martin);
+      expect(landed).toBe(`/o/${SLUG.halford}/desk`);
+    } finally {
+      await owner.query(`delete from platform_seats where id = $1`, [(rows[0] as { id: string }).id]);
+    }
   });
 
   it("4 · the invitee — the marker carried by the form's own hidden field, the hop's venue, and no tenant", async () => {

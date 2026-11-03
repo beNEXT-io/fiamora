@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, inArray, isNull, ne, notLike, sql } from "drizzle-orm";
-import { db, withTenant } from "@/db";
+import { db, withTenant, withUser } from "@/db";
 import {
   chainAssets,
   chainAssetSeats,
@@ -35,6 +35,7 @@ import type {
   ChainPanelView,
   ChainPartyRef,
   EvidenceRow,
+  GatewayInstance,
   HoldingPosition,
   HoldingsView,
   IngestedSettlementView,
@@ -44,6 +45,7 @@ import type {
   LaidHand,
   MediateJobRead,
   MediationHand,
+  QueueAcross,
   RegisterPosition,
   ServiceHealth,
   SettlementState,
@@ -279,6 +281,33 @@ async function chainHalfOf(tx: TenantTx, assetId: string): Promise<ChainHalf | n
 function isOnChain(half: ChainHalf | null): boolean {
   return half !== null && half.burstState === "complete" && half.onChainAssetId !== null;
 }
+
+/** WHAT A WORKER SAYS OF ITSELF, column by column — `observation()`'s read and the console's (R1a), one list. */
+const OBSERVED = {
+  runtimeSpecVersion: chainServiceStatus.runtimeSpecVersion,
+  dartRev: chainServiceStatus.dartRev,
+  lastSyncedBlock: chainServiceStatus.lastSyncedBlock,
+  rootMatches: chainServiceStatus.rootMatches,
+  accountRootAgeSeconds: chainServiceStatus.accountRootAgeSeconds,
+  assetRootAgeSeconds: chainServiceStatus.assetRootAgeSeconds,
+  heartbeatAt: chainServiceStatus.heartbeatAt,
+  vendoredSpecVersion: chainServiceStatus.vendoredSpecVersion,
+  versionPairAt: chainServiceStatus.versionPairAt,
+  versionPairBy: chainServiceStatus.versionPairBy,
+  watchHaltedAt: chainServiceStatus.watchHaltedAt,
+  watchHaltBlock: chainServiceStatus.watchHaltBlock,
+  watchHaltText: chainServiceStatus.watchHaltText,
+};
+
+/** Whole seconds since `at`, by TRUNCATION in integer arithmetic — never rounded up (`serviceHealth`'s rule, once). */
+function wholeSecondsSince(at: Date | null): number | null {
+  if (at === null) return null;
+  const ageMs = Date.now() - at.getTime();
+  return ageMs <= 0 ? 0 : (ageMs - (ageMs % 1000)) / 1000;
+}
+
+/** A count from Postgres — `count(*)` arrives as text — as a whole number. */
+const whole = (value: string | null | undefined): number => Number.parseInt(value ?? "0", 10);
 
 export class ChainSeam {
   /* NO CONSTRUCTOR PARAMETER — the wire protocol retired (#105).
@@ -1626,10 +1655,8 @@ export class ChainSeam {
     // Whole seconds by TRUNCATION, in integer arithmetic. An age of 1.9s is "1
     // second old", not 2 — rounding a duration up reports a queue as older than
     // it is; and the repo-wide money boundary bans `Math.round` for reasons that
-    // apply to any number crossing a boundary.
-    const ageMs = queue.oldestQueuedAt ? Date.now() - queue.oldestQueuedAt.getTime() : null;
-    const oldestQueuedAgeSeconds =
-      ageMs === null ? null : ageMs <= 0 ? 0 : (ageMs - (ageMs % 1000)) / 1000;
+    // apply to any number crossing a boundary. One text, the console's too.
+    const oldestQueuedAgeSeconds = wholeSecondsSince(queue.oldestQueuedAt);
 
     return {
       queued: queue.queued,
@@ -1637,6 +1664,95 @@ export class ChainSeam {
       oldestQueuedAgeSeconds,
       observed: await this.observation(),
     };
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════
+   * THE CONSOLE'S FOUR READS (SPEC-0005 R1a; addendum 1, D, K).
+   *
+   * THE SEAM'S FIRST READS WITHOUT A TENANT, and why these four may: they are
+   * the PLATFORM's facts — the service as it reports itself, the queue across
+   * every operator, each operator's open jobs and assets on chain — read for
+   * a person who holds a live platform seat, under `withUser` ALONE, through
+   * 0065's console policies. A person with no seat reads none of them: an
+   * empty answer, never a widened one. The console refuses before it asks
+   * (`resolveConsole`, platform's); these do not decide who may look.
+   * ══════════════════════════════════════════════════════════════════════ */
+
+  /**
+   * EVERY CONTINUOUS WORKER'S OWN REPORT, ordered by instance (addendum 1, D):
+   * what `observation()` reads, each row — never a one-shot's, whose pulse is
+   * old by design and whose card would raise a stale finding on a worker that
+   * finished. The status table is the app's to read whole (0031); no seat is
+   * asked. Empty where no worker has ever reported: no card, not a zero.
+   */
+  async serviceObservations(): Promise<GatewayInstance[]> {
+    return db
+      .select({ instance: chainServiceStatus.instance, ...OBSERVED })
+      .from(chainServiceStatus)
+      .where(notLike(chainServiceStatus.instance, ONE_SHOT_LIKE))
+      .orderBy(asc(chainServiceStatus.instance));
+  }
+
+  /**
+   * THE QUEUE ACROSS EVERY OPERATOR — the console's five numbers: queued,
+   * running, failed with a retry scheduled (failing: the gateway will try
+   * again), failed with none (a job that yielded to a person's hand — ended,
+   * the desk's to finish, chain chore 4's shape), and the oldest queued age.
+   */
+  async queueAcrossOperators(viewerUserId: string): Promise<QueueAcross> {
+    return withUser(viewerUserId, async (tx) => {
+      const [counts] = await tx
+        .select({
+          queued: sql<string>`count(*) filter (where ${chainJobs.state} = 'queued')`,
+          running: sql<string>`count(*) filter (where ${chainJobs.state} = 'running')`,
+          failedRetrying: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`,
+          failedForHand: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is null)`,
+        })
+        .from(chainJobs);
+      const [oldest] = await tx
+        .select({ createdAt: chainJobs.createdAt })
+        .from(chainJobs)
+        .where(eq(chainJobs.state, "queued"))
+        .orderBy(asc(chainJobs.createdAt))
+        .limit(1);
+      return {
+        queued: whole(counts?.queued),
+        running: whole(counts?.running),
+        failedRetrying: whole(counts?.failedRetrying),
+        failedForHand: whole(counts?.failedForHand),
+        oldestQueuedAgeSeconds: wholeSecondsSince(oldest?.createdAt ?? null),
+      };
+    });
+  }
+
+  /** EACH OPERATOR'S OPEN JOBS, by tenant: queued, running, and failed with a retry scheduled — never done, never a hand's. */
+  async queueByTenant(viewerUserId: string): Promise<Map<string, number>> {
+    const rows = await withUser(viewerUserId, (tx) =>
+      tx
+        .select({
+          tenantId: chainJobs.tenantId,
+          open: sql<string>`count(*) filter (where ${chainJobs.state} in ('queued', 'running') or (${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null))`,
+        })
+        .from(chainJobs)
+        .groupBy(chainJobs.tenantId),
+    );
+    return new Map(rows.map((row) => [row.tenantId, whole(row.open)] as const).filter(([, open]) => open > 0));
+  }
+
+  /**
+   * EACH OPERATOR'S ASSETS ON CHAIN, by tenant — by the settle interlock's own
+   * predicate, `isOnChain` (desk chore 10): a complete half WITH its id. Asked
+   * here so `platform` never reads `chain_assets` (rule 5).
+   */
+  async onChainByTenant(viewerUserId: string): Promise<Map<string, number>> {
+    const halves = await withUser(viewerUserId, (tx) =>
+      tx
+        .select({ tenantId: chainAssets.tenantId, burstState: chainAssets.burstState, onChainAssetId: chainAssets.onChainAssetId })
+        .from(chainAssets),
+    );
+    const counted = new Map<string, number>();
+    for (const half of halves) if (isOnChain(half)) counted.set(half.tenantId, (counted.get(half.tenantId) ?? 0) + 1);
+    return counted;
   }
 
   /**
@@ -1665,21 +1781,7 @@ export class ChainSeam {
    */
   private async observation(): Promise<ServiceObservation | null> {
     const [row] = await db
-      .select({
-        runtimeSpecVersion: chainServiceStatus.runtimeSpecVersion,
-        dartRev: chainServiceStatus.dartRev,
-        lastSyncedBlock: chainServiceStatus.lastSyncedBlock,
-        rootMatches: chainServiceStatus.rootMatches,
-        accountRootAgeSeconds: chainServiceStatus.accountRootAgeSeconds,
-        assetRootAgeSeconds: chainServiceStatus.assetRootAgeSeconds,
-        heartbeatAt: chainServiceStatus.heartbeatAt,
-        vendoredSpecVersion: chainServiceStatus.vendoredSpecVersion,
-        versionPairAt: chainServiceStatus.versionPairAt,
-        versionPairBy: chainServiceStatus.versionPairBy,
-        watchHaltedAt: chainServiceStatus.watchHaltedAt,
-        watchHaltBlock: chainServiceStatus.watchHaltBlock,
-        watchHaltText: chainServiceStatus.watchHaltText,
-      })
+      .select(OBSERVED)
       .from(chainServiceStatus)
       // THE CONTINUOUS WORKER, NOT WHICHEVER ROW COMES BACK FIRST.
       //

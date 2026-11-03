@@ -1,14 +1,14 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0064 (65 files), branch spec-0005/w4 at commit 0 (SPEC-0005 W4), snapshot 0064_snapshot.json sha256 9d82c0e388d99313f115891f6605d07b7883fce686a92082d31066901e60624b
-// Snapshot id f9f60a35-90c0-4b29-a413-165ab838508e (prev b804a392-5d0a-4b56-9f77-1288e75cba30); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0065 (66 files), branch run/console-r1a at commit 5 (SPEC-0005 R1a, the review pass), snapshot 0065_snapshot.json sha256 1fc5e78e603d9acc0270b2d370cecc7854a29624293f3aeec8dc35008541aad9
+// Snapshot id 995f3496-50a3-496b-9954-faa02c8824f7 (prev f9f60a35-90c0-4b29-a413-165ab838508e); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0064 (65 files), branch spec-0005/w4 at commit 0 (SPEC-0005 W4), snapshot 0064_snapshot.json sha256 9d82c0e388d99313f115891f6605d07b7883fce686a92082d31066901e60624b.
-  38 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
+  Fiamora schema as built — migrations 0000–0065 (66 files), branch run/console-r1a at commit 5 (SPEC-0005 R1a, the review pass), snapshot 0065_snapshot.json sha256 1fc5e78e603d9acc0270b2d370cecc7854a29624293f3aeec8dc35008541aad9.
+  39 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
   Append-only by grant (SELECT, INSERT only): events, verdicts, ledger_entries, chain_evidence, chain_holdings_events, chain_events.
@@ -66,7 +66,7 @@ Table assets {
     - assets_total_supply_positive: "assets"."total_supply" > 0
     - assets_denomination_currency_shape: "assets"."denomination_currency" ~ '^[A-Z]{3}$'
   RLS: E+F (0007).
-  Policies: assets_tenant_isolation; assets_participant_read (0019).
+  Policies: assets_tenant_isolation; assets_participant_read (0019); assets_platform_seat_read (0065): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat.
   Grants — fiamora_app: S I U D (0007); fiamora_chain: —.
   '''
 }
@@ -154,7 +154,7 @@ Table events {
   Note: '''
   Created: migration 0000.
   RLS: E+F (0001).
-  Policies: events_tenant_isolation.
+  Policies: events_tenant_isolation; events_platform_seat_read (0065): FOR SELECT TO fiamora_app USING (type = 'TenantCreated' AND (SELECT platform_seat_held())) — the console reads who made an operator, and nothing else.
   Grants — fiamora_app: S I (0001) — append-only by grant; fiamora_chain: —.
   '''
 }
@@ -373,7 +373,7 @@ Table marketplaces {
   Note: '''
   Created: migration 0000.
   RLS: E+F (0001).
-  Policies: marketplaces_tenant_isolation; marketplaces_public_read (0005).
+  Policies: marketplaces_tenant_isolation; marketplaces_public_read (0005); marketplaces_platform_seat_read (0065): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat.
   Grants — fiamora_app: S I U D (0001); fiamora_chain: —.
   '''
 }
@@ -394,7 +394,7 @@ Table memberships {
   CHECK constraints:
     - memberships_role_check: "memberships"."role" in ('owner', 'admin', 'member')
   RLS: E+F (0001).
-  Policies: memberships_tenant_isolation (0001 → 0004 → 0006); memberships_self_read (0006).
+  Policies: memberships_tenant_isolation (0001 → 0004 → 0006); memberships_self_read (0006); memberships_platform_seat_read (0065): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat.
   Grants — fiamora_app: S I U D (0001); fiamora_chain: —.
   '''
 }
@@ -496,6 +496,31 @@ Table participations {
   RLS: E+F (0016).
   Policies: participations_tenant_isolation; participations_self_read (0016).
   Grants — fiamora_app: S I U D (0016); fiamora_chain: —.
+  '''
+}
+
+Table platform_seats {
+  id uuid [pk, default: `gen_random_uuid()`]
+  user_id uuid [not null]
+  granted_by uuid
+  granted_at "timestamp with time zone" [not null, default: `now()`]
+  note text [not null]
+  revoked_at "timestamp with time zone"
+  revoked_by uuid
+  revoke_note text
+
+  Indexes {
+    user_id [unique, name: 'platform_seats_live_key', note: 'WHERE "platform_seats"."revoked_at" is null']
+  }
+
+  Note: '''
+  Created: migration 0065.
+  CHECK constraints:
+    - platform_seats_note_present: btrim("platform_seats"."note") <> ''
+    - platform_seats_revocation_whole: ("platform_seats"."revoked_at" is null) = ("platform_seats"."revoked_by" is null) and ("platform_seats"."revoked_at" is null) = ("platform_seats"."revoke_note" is null)
+  RLS: E+F (0065).
+  Policies: platform_seats_self_read (0065): FOR SELECT TO fiamora_app USING (user_id = app.user_id) — a person's own seats, before a tenant is bound; platform_seats_console_read (0065): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())); platform_seats_console_grant (0065): FOR INSERT TO fiamora_app WITH CHECK ((SELECT platform_seat_held()) AND granted_by = app.user_id AND granted_at = now() AND revoked_at IS NULL) — granted by the session's person, now, born live; platform_seats_console_revoke (0065): FOR UPDATE TO fiamora_app USING ((SELECT platform_seat_held()) AND revoked_at IS NULL) WITH CHECK ((SELECT platform_seat_held()) AND revoked_by = app.user_id AND revoked_at = now()) — a live seat alone, revoked by the session's person, now; a revocation never rewritten.
+  Grants — fiamora_app: S I (0065), and U of the revocation's three columns alone — revoked_at, revoked_by, revoke_note: never the person, the granter or the note; no DELETE. The console predicate is platform_seat_held(), SECURITY DEFINER, search_path '', EXECUTE to fiamora_app alone (0065); fiamora_chain: — (the gateway reads no person's power).
   '''
 }
 
@@ -609,7 +634,7 @@ Table seats {
   CHECK constraints:
     - seats_role_check: "seats"."role" in ('issuer', 'mediator', 'auditor')
   RLS: E+F (0056).
-  Policies: seats_tenant_isolation: FOR ALL TO fiamora_app; seats_self_read (0056): FOR SELECT TO fiamora_app USING (user_id = app.user_id) — a person's own seats, before a tenant is bound.
+  Policies: seats_tenant_isolation: FOR ALL TO fiamora_app; seats_self_read (0056): FOR SELECT TO fiamora_app USING (user_id = app.user_id) — a person's own seats, before a tenant is bound; seats_platform_seat_read (0065): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat.
   Grants — fiamora_app: S I U (0056) — no DELETE: revocation is an UPDATE, the row stays; fiamora_chain: — (C21: the sidecar holds zero access).
   '''
 }
@@ -623,7 +648,7 @@ Table tenants {
   Note: '''
   Created: migration 0000.
   RLS: E+F (0001).
-  Policies: tenants_self_isolation.
+  Policies: tenants_self_isolation; tenants_platform_seat_read (0065): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat.
   Grants — fiamora_app: S I U D (0001); fiamora_chain: —.
   '''
 }
@@ -758,7 +783,7 @@ Table chain_assets {
     - chain_assets_supply_within_ceiling: "chain_assets"."supply" > 0 and "chain_assets"."supply" <= 100000000
     - chain_assets_burst_state_check: "chain_assets"."burst_state" in ('pending', 'registering', 'creating', 'minting', 'complete', 'failed')
   RLS: E+F (0026).
-  Policies: chain_assets_tenant_isolation; chain_assets_service_discovery (0037): FOR SELECT TO fiamora_chain USING (true).
+  Policies: chain_assets_tenant_isolation; chain_assets_service_discovery (0037): FOR SELECT TO fiamora_chain USING (true); chain_assets_platform_seat_read (0065): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat.
   Grants — fiamora_app: S (0026); fiamora_chain: S I U (0026).
   '''
 }
@@ -935,7 +960,7 @@ Table chain_jobs {
     - chain_jobs_absent_reads_nonnegative: "chain_jobs"."absent_reads" >= 0
     - chain_jobs_absent_reads_within_deferrals: "chain_jobs"."absent_reads" <= "chain_jobs"."deferrals"
   RLS: E+F (0026).
-  Policies: chain_jobs_tenant_isolation; chain_jobs_service_drain (0029): FOR SELECT TO fiamora_chain USING (true) — a queue must be visible to its drain.
+  Policies: chain_jobs_tenant_isolation; chain_jobs_service_drain (0029): FOR SELECT TO fiamora_chain USING (true) — a queue must be visible to its drain; chain_jobs_platform_seat_read (0065): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat.
   Grants — fiamora_app: S (0026) I (0027) — the outbox: INSERT only; fiamora_chain: S I U (0026).
   '''
 }
@@ -1140,6 +1165,9 @@ Ref participations_tenant_id_tenants_id_fk: participations.tenant_id > tenants.i
 Ref participations_user_id_users_id_fk: participations.user_id > users.id
 Ref participations_tenant_marketplace_fk: participations.(tenant_id, marketplace_id) > marketplaces.(tenant_id, id)
 Ref participations_tenant_invitation_fk: participations.(tenant_id, invitation_id) > invitations.(tenant_id, id)
+Ref platform_seats_user_id_users_id_fk: platform_seats.user_id > users.id
+Ref platform_seats_granted_by_users_id_fk: platform_seats.granted_by > users.id
+Ref platform_seats_revoked_by_users_id_fk: platform_seats.revoked_by > users.id
 Ref referrals_tenant_id_tenants_id_fk: referrals.tenant_id > tenants.id
 Ref referrals_tenant_order_fk: referrals.(tenant_id, order_id) > orders.(tenant_id, id)
 Ref referrals_tenant_offering_fk: referrals.(tenant_id, offering_id) > offerings.(tenant_id, id)

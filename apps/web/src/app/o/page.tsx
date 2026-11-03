@@ -29,6 +29,12 @@ import { CHOOSER_WORDS, SEAT_WORDS, redeemMessageOf, standingLine } from "./_com
  * admits its holder to a venue and goes into no markup and no prop. The hop
  * is read only here, so a person with standing never pays for the cookie read.
  *
+ * A THIRD LIST FOR PLATFORM STAFF (SPEC-0005 R1a, stop 5): *The console*,
+ * one row, a plain anchor to `/console`, for a session holding a live
+ * platform seat — and only then. The empty state is decided over all three: a
+ * person with a seat and nothing else lands on `/console`, and opening `/o`
+ * by URL reads the console's list, never the `nothing` sentence.
+ *
  * PLAIN ANCHORS rather than `next/link`: a chooser is a full navigation to
  * another surface, and a page with no client JavaScript renders as a function
  * in its test with nothing to stand in for.
@@ -64,7 +70,9 @@ export default async function ChooserPage({
     </p>
   ) : null;
 
-  if (standing.operators.length === 0 && standing.venues.length === 0) {
+  // NOTHING IN ANY OF THE THREE LISTS (R1a): a person with a platform seat and nothing else never reads the
+  // `nothing` sentence — they land on /console, and here, by URL, they read the console's list instead.
+  if (standing.operators.length === 0 && standing.venues.length === 0 && !standing.platform) {
     const venue = (await readInviteHop())?.slug ?? null;
     return (
       <main className="mx-auto flex min-h-screen max-w-xl flex-col gap-4 p-8">
@@ -118,6 +126,20 @@ export default async function ChooserPage({
       ) : (
         <p className="text-sm text-neutral-600">{CHOOSER_WORDS.none}</p>
       )}
+
+      {/* THE THIRD LIST (R1a, stop 5): for a session holding a live platform seat, and only then — one row, a plain anchor. */}
+      {standing.platform ? (
+        <>
+          <h2 className="mt-4 text-lg font-semibold tracking-tight">{CHOOSER_WORDS.console}</h2>
+          <ul className="flex flex-col gap-2 text-sm">
+            <li className="rounded border border-neutral-300 p-3">
+              <a href="/console" className="underline underline-offset-4">
+                {CHOOSER_WORDS.consoleRow}
+              </a>
+            </li>
+          </ul>
+        </>
+      ) : null}
     </main>
   );
 }

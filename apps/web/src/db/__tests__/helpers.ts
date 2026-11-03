@@ -21,6 +21,8 @@ export { plantDefaultPolicies, plantDefaultPolicy };
  *   4,150,000,000 – 4,150,000,999                            `offerings.test.ts`
  *   4,150,001,000 – 4,150,001,999                            `orders.test.ts`
  *   4,150,002,000 – 4,150,002,999                            `tree-pages.test.tsx`'s own asset
+ *   4,150,003,000 – 4,150,003,999                            `console.test.ts` (R1a: the console's on-chain count)
+ *   4,150,004,000 – 4,150,004,999                            `reads.test.ts`'s console describe (R1a: the seam's four reads)
  *   4,200,000,000 – 4,209,999,999                            the smoke (`smoke.mjs`)
  *   from 1, below the largest it finds                       the fixture's chain layer (`fixture-desk.mjs`)
  *   8,100 – 8,411, and 4,270,000 + a lane                    the gateway crate's own tests
@@ -34,6 +36,8 @@ export const ON_CHAIN_SPANS = {
   offerings: { from: 4_150_000_000, to: 4_150_000_999 },
   orders: { from: 4_150_001_000, to: 4_150_001_999 },
   treePages: { from: 4_150_002_000, to: 4_150_002_999 },
+  console: { from: 4_150_003_000, to: 4_150_003_999 },
+  consoleReads: { from: 4_150_004_000, to: 4_150_004_999 },
 } as const;
 
 /** The lowest and highest id a test planter may take: above every real chain's and the fixture's, inside the `u32`. */

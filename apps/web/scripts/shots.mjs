@@ -295,6 +295,16 @@ if (W4_RUN && !CHAIN_RUN) throw new Error("SHOTS_SET=w4 is the chain run's: set 
  */
 const DC10_RUN = process.env.SHOTS_SET === "desk-chore-10";
 if (DC10_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=desk-chore-10 is the plain fixture's: unset SHOTS_CHAIN — Walkthrough must have no chain row");
+/**
+ * R1a — A SET OF ITS OWN (the order's stop 9; addendum 1, O): `SHOTS_SET=r1a` on the PLAIN fixture takes four — the
+ * console's home as Sam F., the gateway's card drawn from a FRESH status row the set plants for it (the gateway as
+ * production should see it, the card quiet) and removed after; the Operators page; the New operator form; and the
+ * combined case, ruling 3.2's proof — Martin's desk with the profile block open and *Console* in it, Martin seated on
+ * the run's own database for that one picture and unseated after it, and again in the run's finally — into
+ * `docs/gates/r1a/`.
+ */
+const R1A_RUN = process.env.SHOTS_SET === "r1a";
+if (R1A_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=r1a is the plain fixture's: unset SHOTS_CHAIN — the console's pictures want no chain layer");
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
   : path.resolve(
@@ -314,7 +324,9 @@ const OUT = process.env.SHOTS_OUT
               ? ["w4"]
               : DC10_RUN
                 ? ["desk-chore-10"]
-                : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
+                : R1A_RUN
+                  ? ["r1a"]
+                  : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
     );
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
@@ -3935,6 +3947,113 @@ const DC10_PEOPLE = [
   },
 ];
 
+/**
+ * R1a's FRESH GATEWAY (addendum 1, O): one continuous worker's row, its pulse twelve seconds old, the pair agreeing,
+ * the roots matching — what a healthy `serve` writes. Planted only where NO status row exists at all (a row there is a
+ * gateway using this database, and its pulse is not the pictures' to fake), and removed by its instance after.
+ */
+const R1A_GATEWAY = { instance: "gateway", spec: 8001020, dart: "bbfb31e3", block: 26_512_408 };
+async function plantR1aGateway() {
+  await withDatabase(async (client) => {
+    const { rows } = await client.query(`select count(*)::int as n from chain_service_status`);
+    assert(rows[0].n === 0, `${rows[0].n} status row(s) here already — a gateway uses this database, and r1a-01 plants no pulse beside a real one`);
+    await client.query(
+      `insert into chain_service_status
+         (instance, runtime_spec_version, vendored_spec_version, dart_rev, version_pair_at, version_pair_by,
+          last_synced_block, root_matches, account_root_age_seconds, asset_root_age_seconds, heartbeat_at, updated_at)
+       values ($1, $2, $2, $3, now() - interval '1 hour', 'serve', $4, true, 190, 214, now() - interval '12 seconds', now())`,
+      [R1A_GATEWAY.instance, R1A_GATEWAY.spec, R1A_GATEWAY.dart, R1A_GATEWAY.block],
+    );
+  });
+  log("planted a fresh gateway's row for r1a-01 — its pulse 12 s old, the pair agreeing, the roots matching");
+}
+async function removeR1aGateway() {
+  return withDatabase(async (client) => (await client.query(`delete from chain_service_status where instance = $1 and dart_rev = $2`, [R1A_GATEWAY.instance, R1A_GATEWAY.dart])).rowCount ?? 0);
+}
+
+/** MARTIN'S STAGED PLATFORM SEAT for r1a-04 — ruling 3.2's combined case — by its note, which nothing else writes. */
+const R1A_SEAT_NOTE = "staged by the shots for r1a-04, and removed after it";
+async function seatR1aMartin() {
+  await withDatabase(async (client) => {
+    const { rows } = await client.query(
+      `select u.id, (select count(*)::int from platform_seats p where p.user_id = u.id and p.revoked_at is null) as live
+         from users u where u.email = 'martin@halford.demo'`,
+    );
+    assert(rows.length === 1, "Martin is not in this database — is the fixture planted?");
+    assert(rows[0].live === 0, "Martin holds a live platform seat here already — r1a-04 stages its own and takes back only that");
+    await client.query(`insert into platform_seats (user_id, note) values ($1, $2)`, [rows[0].id, R1A_SEAT_NOTE]);
+  });
+  log("seated Martin on this database for r1a-04 — the combined case");
+}
+async function unseatR1aMartin() {
+  return withDatabase(async (client) => (await client.query(`delete from platform_seats where note = $1`, [R1A_SEAT_NOTE])).rowCount ?? 0);
+}
+
+const R1A_PEOPLE = [
+  {
+    who: "sam",
+    email: "sam@fiamora.demo",
+    // PLATFORM STAFF, A SEAT AND NOTHING ELSE: sign-in lands on the console.
+    landing: { path: "/console", never: [] },
+    shots: [
+      {
+        name: "r1a-01-sam-console-home",
+        before: plantR1aGateway,
+        path: () => "/console",
+        status: 200,
+        // The profile block's summary — The platform above Sam — and not its inside (*platform seat*), closed in the picture.
+        contains: ["The platform", "Sam F.", "The gateway", "gateway", "alive — last seen", "The queue", "nothing queued", "Operators", "Platform seats"],
+        anchorsInclude: [["/console/operators", "Operators"]],
+        never: ["no worker has reported yet", "STALE", "MISMATCH"],
+        after: async () => {
+          const removed = await removeR1aGateway();
+          assert(removed === 1, `r1a-01's gateway row was not the one row removed after its picture: ${removed}`);
+          log("✓ r1a-01's gateway row removed after its picture");
+        },
+      },
+      {
+        name: "r1a-02-sam-console-operators",
+        path: () => "/console/operators",
+        status: 200,
+        contains: ["Halford Demo Ltd", "ABC Fintech Ltd", "Martin H.", "Ade O.", "before the console", "New operator"],
+        anchorsInclude: [["/console/operators/new", "New operator"]],
+        // NO ROW OPENS A DESK (P-4): the console reads an operator, it never enters one.
+        never: ['href="/o/halford-demo/desk"', 'href="/o/abc-fintech/desk"'],
+      },
+      {
+        name: "r1a-03-sam-console-new-operator",
+        path: () => "/console/operators/new",
+        status: 200,
+        contains: ["New operator", "Name", "Slug", "Owner's address", "Note", "Make the operator", "Cancel"],
+        anchorsInclude: [["/console/operators", "Cancel"]],
+        never: [],
+      },
+    ],
+  },
+  {
+    who: "martin",
+    email: "martin@halford.demo",
+    landing: { path: "/o/halford-demo/desk", never: ABC_ONLY },
+    shots: [
+      {
+        name: "r1a-04-martin-desk-profile-console-row",
+        before: seatR1aMartin,
+        path: () => "/o/halford-demo/desk",
+        status: 200,
+        openProfile: true,
+        contains: ["Halford Demo Ltd", "Console", "Sign out"],
+        anchorsInclude: [["/console", "Console"]],
+        never: ABC_ONLY,
+        after: async () => {
+          const removed = await unseatR1aMartin();
+          assert(removed === 1, `r1a-04's staged seat was not the one row removed after its picture: ${removed}`);
+          log("✓ Martin's staged platform seat removed after r1a-04");
+        },
+      },
+    ],
+  },
+];
+
 const log = (message) => console.log(`  ${message}`);
 
 let output = "";
@@ -4140,6 +4259,9 @@ try {
   // THE PICTURES' DRAFT ON WALKTHROUGH (desk chore 10, dc10-01), left by a run interrupted before its `after`: removed first.
   if (DC10_RUN && (await removeDc10Draft()) > 0) log(`removed ${DC10_DRAFT}, left by an interrupted run`);
   if (DC10_RUN && (await unstageDc10Seat()) > 0) log(`removed dc10-03's staged seat on ${A}, left by an interrupted run`);
+  // R1a: Martin's staged seat and r1a-01's gateway row, left by a run interrupted before their `after`: removed first.
+  if (R1A_RUN && (await unseatR1aMartin()) > 0) log("removed r1a-04's staged platform seat, left by an interrupted run");
+  if (R1A_RUN && (await removeR1aGateway()) > 0) log("removed r1a-01's gateway row, left by an interrupted run");
   if (CHAIN_RUN) {
     // THE EXCEPTION ON B, left by a run interrupted before its picture's `after` (desk chore 7, dc7-07): put right first, and said.
     const put = await unplantException();
@@ -4175,7 +4297,7 @@ try {
   /** The pictures showing a record list at its default key column (desk chore 8a, A3). */
   let recorded = 0;
 
-  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : W4_RUN ? W4_PEOPLE : DC10_RUN ? DC10_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
+  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : W4_RUN ? W4_PEOPLE : DC10_RUN ? DC10_PEOPLE : R1A_RUN ? R1A_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
 
     // THE LANDING — checked, not photographed: C1b's pictures stand; this is
@@ -4288,6 +4410,10 @@ try {
     // DESK CHORE 10's SET IS ITS OWN: three pictures on the plain fixture, none of them the one 404 the demo run takes.
     assert(taken === 3, `desk chore 10's set took ${taken} pictures, expected three`);
     console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — desk chore 10's set; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`);
+  } else if (R1A_RUN) {
+    // R1a's SET IS ITS OWN: four pictures on the plain fixture — the console's three as Sam, and the combined case.
+    assert(taken === 4, `R1a's set took ${taken} pictures, expected four`);
+    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — R1a's set; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`);
   } else {
     // ONE REFUSAL. Every one taken above — ABC's asset under Halford's address,
     // an id that is nobody's, Halford's asset under ABC's address, an asset the
@@ -4355,6 +4481,31 @@ try {
       })
       .catch((cause) => {
         console.error(`✗ ${A}'s policy may be left as a picture recorded it: ${cause instanceof Error ? cause.message : cause}`);
+        process.exitCode = 1;
+      });
+  }
+  // R1a: Martin's staged platform seat and r1a-01's gateway row, whatever happened — removed, and said.
+  if (R1A_RUN) {
+    await unseatR1aMartin()
+      .then((left) => {
+        if (left > 0) {
+          console.error(`✗ r1a-04's staged platform seat outlived its picture — taken back by the run's finally`);
+          process.exitCode = 1;
+        }
+      })
+      .catch((cause) => {
+        console.error(`✗ Martin's staged platform seat may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+        process.exitCode = 1;
+      });
+    await removeR1aGateway()
+      .then((left) => {
+        if (left > 0) {
+          console.error(`✗ r1a-01's gateway row outlived its picture — taken back by the run's finally`);
+          process.exitCode = 1;
+        }
+      })
+      .catch((cause) => {
+        console.error(`✗ r1a-01's gateway row may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
         process.exitCode = 1;
       });
   }

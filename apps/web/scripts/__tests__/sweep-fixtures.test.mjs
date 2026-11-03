@@ -88,11 +88,11 @@ describe("sweepFixtures", () => {
     // catch a failed DELETE and never an UNCAPTURED tenant.
     //
     // Uncaptured means: no membership joins it to any matching user, so the
-    // `select tenant_id from memberships` capture cannot see it. Provisioning
-    // creates the tenant and its membership in ONE transaction
-    // (`provisionTenantForUser` → `withTenant(tenantId, tx => …)`), so this
-    // state should be unreachable in practice — which is exactly why it is
-    // asserted rather than assumed.
+    // `select tenant_id from memberships` capture cannot see it. The console
+    // makes the tenant and its owner membership in ONE transaction
+    // (`createOperator` → `withTenant(tenantId, tx => …)`, R1a), so this state
+    // should be unreachable in practice — which is exactly why it is asserted
+    // rather than assumed.
     await owner.query(
       `insert into tenants (name, slug) values ($1, $1)`,
       [`${PREFIX}-orphan`],
@@ -100,6 +100,28 @@ describe("sweepFixtures", () => {
 
     await expect(sweep()).resolves.toBe(false);
     expect(process.exitCode).toBe(1);
+  });
+
+  it("R1a — sweeps a run's platform seats with its people, and FAILS on one whose person the delete cannot match but the check can", async () => {
+    // Swept: a seat on a run's own address, granted by another of the run's — both halves of the FK by user.
+    const { rows: staff } = await owner.query(`insert into users (email) values ($1), ($2) returning id`, [
+      `${PREFIX}-staff@example.com`,
+      `${PREFIX}-granter@example.com`,
+    ]);
+    await owner.query(`insert into platform_seats (user_id, granted_by, note) values ($1, $2, 'the sweep test')`, [staff[0].id, staff[1].id]);
+    await expect(sweep()).resolves.toBe(true);
+    expect((await owner.query(`select count(*)::int as n from platform_seats where user_id = $1`, [staff[0].id])).rows[0].n).toBe(0);
+
+    // PLANTED OUTSIDE THE DELETE (#56): `.invalid` — the seat's person is the check's and not the delete's, so the
+    // seat survives, and the count names it.
+    const { rows: stranded } = await owner.query(`insert into users (email) values ($1) returning id`, [`${PREFIX}-staff@example.invalid`]);
+    await owner.query(`insert into platform_seats (user_id, note) values ($1, 'the sweep test, stranded')`, [stranded[0].id]);
+    try {
+      await expect(sweep()).resolves.toBe(false);
+      expect(process.exitCode).toBe(1);
+    } finally {
+      await owner.query(`delete from platform_seats where user_id = $1`, [stranded[0].id]);
+    }
   });
 
   it("leaves rows belonging to nobody it was asked about", async () => {

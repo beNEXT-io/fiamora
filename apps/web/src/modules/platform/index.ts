@@ -8,6 +8,20 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { hashToken, judgeExpiry, mintToken } from "./one-time-token";
+import { SLUG_PATTERN, isUniqueViolation } from "./shared";
+
+export {
+  ConsoleRefusal,
+  NO_PLATFORM_SEAT,
+  OPERATOR_REFUSALS,
+  OperatorRefusal,
+  createOperator,
+  listOperators,
+  readConsoleGateway,
+  readConsoleHome,
+  resolveConsole,
+} from "./console";
+export type { ConsoleGateway, ConsoleHome, ConsolePerson, ConsoleSeat, OperatorMade, OperatorRefusalCode, OperatorRow } from "./console";
 /** THE ONE EXPIRY RULE (desk chore 4): an invitation's page judges *expired* by the rule the redeem refuses by. */
 export { judgeExpiry };
 import { db, withInvitationToken, withPublicSlug, withTenant, withUser } from "@/db";
@@ -25,6 +39,7 @@ import {
   holds,
   offerings,
   orders,
+  platformSeats,
   referrals,
   seatInvitations,
   seats,
@@ -226,95 +241,15 @@ export class IdentityAlreadyLinkedError extends Error {
 /* Tenants                                                             */
 /* ------------------------------------------------------------------ */
 
-const provisionSchema = z.object({
-  userId: z.string().uuid(),
-  email: z.string().email(),
-});
-
-export interface ProvisionTenantResult {
-  tenantId: string;
-  created: boolean;
-}
-
-/**
- * Provisions a tenant and owner membership on first sign-in, idempotently (A2).
- *
- * The bootstrap problem (SPEC-0001, designed in advance): the `tenants` policy
- * is FOR ALL with a WITH CHECK, so the INSERT that establishes a tenant is
- * itself policy-checked — and at that moment there is no tenant context. The
- * resolution is to generate the id in the application, set it as
- * transaction-local context, and insert inside that transaction. `withTenant`
- * already does exactly this, so no new primitive is needed.
- *
- * It never reaches for the admin connection. Doing so would disable RLS for the
- * whole code path, not just the insert, and A16's boot check would not notice
- * because it only inspects the runtime role.
+/*
+ * AN OPERATOR IS MADE FROM THE CONSOLE AND NOWHERE ELSE (SPEC-0005 R1a; the
+ * charter's P-3): `createOperator` in `./console.ts`, by a person who holds a
+ * live platform seat, in ONE transaction with its `TenantCreated` (R-1,
+ * closed). Sign-in's provisioning — `provisionTenantForUser`, an operator for
+ * anyone with no standing, named after the mailbox, and `recordTenantCreated`,
+ * its event in a transaction of its own — is retired with the branch that
+ * called it (R-27, closed): sign-in provisions nothing.
  */
-export async function provisionTenantForUser(request: unknown): Promise<ProvisionTenantResult> {
-  const input = parse(provisionSchema, request);
-
-  // The self-read under the person's own context (migration 0004): without
-  // app.user_id this returns zero rows even when a membership exists, and
-  // provisioning would create a second tenant on every sign-in.
-  const existing = await withUser(input.userId, (tx) =>
-    tx
-      .select({ tenantId: memberships.tenantId })
-      .from(memberships)
-      .where(eq(memberships.userId, input.userId))
-      .limit(1),
-  );
-
-  const membership = existing[0];
-  if (membership) return { tenantId: membership.tenantId, created: false };
-
-  const tenantId = randomUUID();
-  const localPart = input.email.split("@")[0] ?? "tenant";
-  const name = localPart.slice(0, 60);
-  // Random suffix rather than a retry loop: `tenants.slug` is globally unique,
-  // and two people called founder@ at different companies would otherwise race.
-  const slug = `${slugify(localPart)}-${randomUUID().slice(0, 6)}`;
-
-  await withTenant(tenantId, async (tx) => {
-    await tx.insert(tenants).values({ id: tenantId, name, slug });
-    await tx.insert(memberships).values({ tenantId, userId: input.userId, role: "owner" });
-  });
-
-  return { tenantId, created: true };
-}
-
-/**
- * Records `TenantCreated`, idempotently: a deterministic reference, so a second
- * call for the same tenant writes nothing.
- *
- * `recordEvent` commits in its own transaction (modules/README rule 3), so a
- * crash between provisioning and the event is possible. The tempting repair is
- * "provisioning is idempotent, so a retry fixes it" — but a retry finds the
- * membership already present, returns early, and never re-attempts the event.
- * The tenant would then exist forever with no creation record, which is exactly
- * the audit gap ADR-0005 exists to close.
- *
- * NOTHING REPAIRS THAT GAP TODAY (the charter's R-1). Sign-in's fork calls this
- * only for a person with no standing at all — the one it has just provisioned
- * — so a person whose event was lost holds the owner membership on their next
- * sign-in, lands on that desk, and never reaches this call. The real fix is
- * the event written inside the provisioning transaction; its vehicle is R1,
- * the console that owns tenant creation (desk chore 1 withdrew this docblock's
- * old "repaired by the next one").
- */
-export async function recordTenantCreated(input: {
-  tenantId: string;
-  userId: string;
-  name: string;
-}): Promise<void> {
-  await recordEvent({
-    tenantId: input.tenantId,
-    stream: `tenant:${input.tenantId}`,
-    type: "TenantCreated",
-    payload: { name: input.name },
-    actorUserId: input.userId,
-    reference: `tenant.created:${input.tenantId}`,
-  });
-}
 
 /* ------------------------------------------------------------------ */
 /* The desk — a person's seats, and the tenant a request is bound to   */
@@ -706,6 +641,12 @@ export interface Standing {
   operators: OperatorStanding[];
   /** Oldest venue first. */
   venues: VenueStanding[];
+  /**
+   * Whether the person holds a live platform seat (R1a) — read through 0065's self-read, before any tenant is
+   * bound. Not standing AT an operator: platform staff are not an operator's people (the charter's §2). It adds a
+   * landing (`/console`, for a seat and nothing else), a row in the profile block and a list on the chooser.
+   */
+  platform: boolean;
 }
 
 /**
@@ -748,6 +689,12 @@ export async function listStanding(userId: string): Promise<Standing> {
       .select({ tenantId: participations.tenantId, marketplaceId: participations.marketplaceId })
       .from(participations)
       .where(eq(participations.userId, person)),
+    // R1a: a LIVE platform seat, by 0065's self-read — a revoked one is history, as a revoked desk seat is.
+    platform: await tx
+      .select({ id: platformSeats.id })
+      .from(platformSeats)
+      .where(and(eq(platformSeats.userId, person), isNull(platformSeats.revokedAt)))
+      .limit(1),
   }));
 
   const operatorIds = [...new Set([...own.seats, ...own.memberships].map((row) => row.tenantId))].sort();
@@ -809,17 +756,19 @@ export async function listStanding(userId: string): Promise<Standing> {
     venues: venues
       .sort(oldestFirst((row) => row.marketplaceId))
       .map((row) => ({ marketplaceId: row.marketplaceId, name: row.name, slug: row.slug })),
+    platform: own.platform.length > 0,
   };
 }
 
-/** Where sign-in lands a person: a desk, the chooser, or a venue (desk chore 1: there is no fourth). */
-export type Landing = "/o" | `/o/${string}/desk` | `/m/${string}`;
+/** Where sign-in lands a person: a desk, the chooser, a venue (desk chore 1), or the console (R1a) — there is no fifth. */
+export type Landing = "/o" | `/o/${string}/desk` | `/m/${string}` | "/console";
 
 /**
  * Where a standing already read lands its person — or NULL FOR NONE AT ALL
- * (desk chore 1, addendum 1 item 13). Pure: the caller read the standing, so
- * sign-in's fork can read it once and decide from it — provision on null,
- * land on anything else — and the two answers cannot come from two reads.
+ * (desk chore 1, addendum 1 item 13). Pure: the caller read the standing and
+ * decides from it, so the two answers cannot come from two reads. Null means
+ * the chooser and its one sentence — never a tenant: sign-in provisions
+ * nothing (R1a, R-27).
  */
 export function landingOf(standing: Standing): Landing | null {
   const { operators, venues } = standing;
@@ -829,6 +778,9 @@ export function landingOf(standing: Standing): Landing | null {
   const [venue] = venues;
   if (venue && venues.length === 1) return `/m/${encodeURIComponent(venue.slug)}`;
   if (venues.length > 1) return "/o";
+  // R1a: a live platform seat and no operator and no venue — the console. With either, the standing lands where it
+  // says, and the console is a row of the profile block (ruling 3.2's combined case).
+  if (standing.platform) return "/console";
   return null;
 }
 
@@ -836,11 +788,14 @@ export function landingOf(standing: Standing): Landing | null {
  * Where sign-in lands a person (SPEC-0005 C1b, the brief's rule): any seat or
  * membership at exactly one operator → that desk; at several → the chooser;
  * none, but a participation on exactly one venue → that venue; on several →
- * the chooser; nothing at all → the chooser too, whose empty state says so
+ * the chooser; none of those but a live platform seat → the console (R1a);
+ * nothing at all → the chooser too, whose empty state says so
  * (desk chore 1 — the legacy issuer page it once answered is retired). One
  * function, used by sign-in's completion, by `/sign-in`'s "already signed in"
- * redirect and by `/`, so none of them can disagree; the fork reads the
- * standing once through `landingOf` and provisions on its null.
+ * redirect and by `/`, so none of them can disagree. No landing makes
+ * anything: on null it is the chooser, for the stranger, the revoked
+ * professional and the invitee whose invitation is all their history alike
+ * (R1a, R-27 — an operator is made from the console and nowhere else).
  *
  * The invite flow is not here: an invitee's landing is the venue the hop
  * cookie names, decided before this is asked (`sign-in/page.tsx`, THE FORK).
@@ -4218,13 +4173,6 @@ export async function readAttestationFile(
 /* ------------------------------------------------------------------ */
 
 /**
- * Subdomain-safe: lowercase alphanumerics and interior hyphens, 1–63 chars.
- * This slug is a public URL segment today (`/m/<slug>`) and a candidate
- * subdomain later, so it is validated against the stricter of the two.
- */
-const SLUG_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
-
-/**
  * Branding rules, defined once and applied on BOTH write and read.
  *
  * Re-validating on read is not belt-and-braces: `branding` is free-form jsonb,
@@ -4317,12 +4265,13 @@ function readBranding(value: unknown): { logoUrl: string | null; primaryColor: s
  * throwing means a retry reaches the unconditional `recordEvent` below and
  * repairs it.
  *
- * Note the limit, which is NOT the same as `recordTenantCreated`: that one is
- * re-attempted on every sign-in, so it heals on its own. This one heals only if
- * the same slug is submitted again, which is why the failure banner tells the
- * user to retry with the same address rather than a different one. A
- * reconciliation pass belongs here eventually; it is not worth a job table in
- * phase 0a (CLAUDE.md extraction triggers).
+ * Note the limit: this heals only if the same slug is submitted again, which is
+ * why the failure banner tells the user to retry with the same address rather
+ * than a different one. An operator's own `TenantCreated` never needs this —
+ * since R1a it is written inside the one transaction that makes the operator
+ * (`createOperator`, `recordEventIn`), and this act could take the same writer
+ * the day it is worth it. A reconciliation pass belongs here eventually; it is
+ * not worth a job table in phase 0a (CLAUDE.md extraction triggers).
  *
  * A duplicate is still refused at the UI: `created: false` is what the caller
  * turns into "you already have one of those". The distinction that matters here
@@ -5286,14 +5235,6 @@ export async function listOfferings(tenantId: string): Promise<OfferingSummary[]
   );
 }
 
-function isUniqueViolation(error: unknown, constraint: string): boolean {
-  for (let cause: unknown = error; cause instanceof Error; cause = cause.cause) {
-    const candidate = cause as { code?: unknown; constraint?: unknown };
-    if (candidate.code === "23505" && candidate.constraint === constraint) return true;
-  }
-  return false;
-}
-
 function slugify(value: string, fallback = "tenant"): string {
   const cleaned = value
     .toLowerCase()
@@ -6060,7 +6001,7 @@ export interface RedeemInvitationResult {
  * choose its own tenant.
  *
  * NO TENANT IS EVER CREATED HERE (invariant 1). An investor's relationship is a
- * participation; the issuer path is the only one that provisions.
+ * participation; an operator is made from the console and nowhere else (R1a).
  */
 export async function redeemInvitation(request: unknown): Promise<RedeemInvitationResult> {
   const input = parse(redeemInvitationSchema, request);
@@ -9690,22 +9631,6 @@ export async function redeemSeatInvitation(request: { token: string; userId: str
     reference: `seat.accepted:${invitation.id}`,
   });
   return { slug: accepted.slug, assetId: invitation.assetId, seatId: accepted.seatId, created: accepted.created };
-}
-
-/**
- * WHETHER A PERSON HAS EVER HELD A SEAT — live or revoked (W3 §2; the
- * Builder's reading of the brief, item 10). Sign-in's none-at-all branch asks
- * it before it provisions: a revoked professional is not a stranger, and is
- * handed no operator. Read under `withUser`, as `listStanding` reads: 0056's
- * `seats_self_read` admits the person's OWN rows, and does not filter on
- * `revoked_at` — the filter lives in the queries that want live seats. A
- * person whose only history is an invitation for their address cannot be
- * told from a stranger by a read the app may make: R-27, for R1.
- */
-export async function holdsAnySeat(userId: string): Promise<boolean> {
-  const person = parse(z.string().uuid(), userId);
-  const [held] = await withUser(person, (tx) => tx.select({ id: seats.id }).from(seats).where(eq(seats.userId, person)).limit(1));
-  return held !== undefined;
 }
 
 /* ------------------------------------------------------------------ */

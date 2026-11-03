@@ -110,6 +110,10 @@ const OWNED: Record<ModuleName, string[]> = {
     // recorded with its author and its reason — is a product fact, so
     // `platform`'s, beside the seats it governs; claimed with its first reader.
     "assetPolicies",
+    // SPEC-0005 R1a (0065). A platform seat — a person's power over the
+    // console — is a product fact, so `platform`'s, as `seats` is; claimed with
+    // the table, the README beside it.
+    "platformSeats",
   ],
   /**
    * SPEC-0003 step 5. `ledger_entries` joins `events` in the append-only
