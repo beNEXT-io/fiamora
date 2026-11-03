@@ -29,7 +29,7 @@ import { withTenant, withUser } from "@/db";
 import { assets, marketplaces, memberships, platformSeats, seats, tenants, users } from "@/db/schema";
 import { ChainSeam } from "@/modules/chain";
 import type { ChainHalfRead, GatewayInstance, JobRead, JobsFilter, QueueAcross } from "@/modules/chain";
-import { recordEventIn, tenantCreations } from "@/modules/ledger";
+import { type TenantCreation, recordEventIn, tenantCreations } from "@/modules/ledger";
 import { SLUG_PATTERN, isUniqueViolation } from "./shared";
 
 /** The console's one refusal: one sentence, the same status, whoever asks (the desk's `NO_SEAT_HERE` shape). */
@@ -203,24 +203,31 @@ export async function resolveConsole(userId: string): Promise<ConsoleSeat> {
   return seat;
 }
 
-/** THE HOME'S TWO COUNTS: every operator, and the live platform seats — counted in the request that draws them. */
+/**
+ * THE HOME'S PLATFORM CARD (R1b, stop 3; addendum 1, I): every figure the
+ * Operators register reads, summed in the request that draws it — nothing
+ * stored twice. The operators with something on chain; the assets and of them
+ * on chain; the marketplaces; the PEOPLE DISTINCT across operators — a person
+ * at two operators is one, never a sum of the rows; the live platform seats;
+ * the newest operator by its own clock.
+ */
 export async function readConsoleHome(viewerUserId: string): Promise<ConsoleHome> {
   const { userId } = await resolveConsole(viewerUserId);
-  return withUser(userId, async (tx) => {
-    const [operators] = await tx.select({ n: sql<number>`count(*)::int` }).from(tenants);
-    const [live] = await tx.select({ n: sql<number>`count(*)::int` }).from(platformSeats).where(isNull(platformSeats.revokedAt));
-    // R1b, COMMIT 0: the platform card's sums are commit 1's.
-    return {
-      operators: operators?.n ?? 0,
-      operatorsOnChain: 0,
-      assets: 0,
-      onChain: 0,
-      marketplaces: 0,
-      people: 0,
-      platformSeats: live?.n ?? 0,
-      lastCreated: null,
-    };
-  });
+  const [{ rows, people }, live] = await Promise.all([
+    operatorsRead(userId),
+    withUser(userId, (tx) => tx.select({ n: sql<number>`count(*)::int` }).from(platformSeats).where(isNull(platformSeats.revokedAt))),
+  ]);
+  const sum = (pick: (row: OperatorRow) => number) => rows.reduce((total, row) => total + pick(row), 0);
+  return {
+    operators: rows.length,
+    operatorsOnChain: rows.filter((row) => row.onChain > 0).length,
+    assets: sum((row) => row.assets),
+    onChain: sum((row) => row.onChain),
+    marketplaces: sum((row) => row.marketplaces),
+    people,
+    platformSeats: live[0]?.n ?? 0,
+    lastCreated: rows.at(-1) ?? null,
+  };
 }
 
 /** AN OPERATOR'S OWN PAGE, by its slug (R1b, stop 5) — or null where no operator has it. Read-only; it never enters the operator. */
@@ -247,14 +254,26 @@ export async function readConsoleGateway(viewerUserId: string): Promise<ConsoleG
 
 /**
  * EVERY OPERATOR, OLDEST FIRST (the Desk's convention, never by name or id):
- * name, slug, its owners, who made it and when — its `TenantCreated`, or
- * *before the console* where none exists — its assets and how many are on
- * chain, its marketplaces, its people (distinct, by a membership or a LIVE
- * seat), its open jobs. One read of each table under the person's own context;
- * every number counted in the request.
+ * name, slug, its owners, who created it and when — its `TenantCreated`, told
+ * by its payload, or *before the console* where none exists — its assets and
+ * how many are on chain, its marketplaces, its people (distinct, by a
+ * membership or a LIVE seat), its open jobs. One read of each table under the
+ * person's own context; every number counted in the request. The register
+ * sorts its own view (R1b, stop 4).
  */
 export async function listOperators(viewerUserId: string): Promise<OperatorRow[]> {
   const { userId } = await resolveConsole(viewerUserId);
+  return (await operatorsRead(userId)).rows;
+}
+
+/**
+ * THE ONE READ BEHIND THE REGISTER AND THE PLATFORM CARD (R1b; rule 9): the
+ * rows, and the people distinct across every operator — the union of the
+ * membership and live-seat user ids the rows already read. Asked only after
+ * `resolveConsole`; a person with no seat would read nothing here, never a
+ * widened answer.
+ */
+async function operatorsRead(userId: string): Promise<{ rows: OperatorRow[]; people: number }> {
   const seam = new ChainSeam();
   const [rows, creations, onChain, open] = await Promise.all([
     withUser(userId, async (tx) => ({
@@ -287,25 +306,24 @@ export async function listOperators(viewerUserId: string): Promise<OperatorRow[]
   }
   const count = (list: readonly { tenantId: string }[], tenantId: string) => list.filter((row) => row.tenantId === tenantId).length;
 
-  return [...rows.tenants]
+  const operatorRows = [...rows.tenants]
     .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1))
-    .map((tenant) => {
+    .map((tenant): OperatorRow => {
       const creation = made.get(tenant.id) ?? null;
-      const owners = rows.memberships
-        .filter((row) => row.tenantId === tenant.id && row.role === "owner")
-        .flatMap((row) => {
-          const found = people.get(row.userId);
-          return found ? [found] : [];
-        });
+      const ownerIds = rows.memberships.filter((row) => row.tenantId === tenant.id && row.role === "owner").map((row) => row.userId);
+      const owners = ownerIds.flatMap((id) => {
+        const found = people.get(id);
+        return found ? [found] : [];
+      });
+      const by = creation?.actorUserId ? (people.get(creation.actorUserId) ?? null) : null;
       return {
         tenantId: tenant.id,
         name: tenant.name,
         slug: tenant.slug,
         createdAt: tenant.createdAt,
         owners,
-        // R1b, COMMIT 0: the payload's four forms are commit 2's.
-        created: { kind: "none" as const },
-        madeBy: creation?.actorUserId ? (people.get(creation.actorUserId) ?? null) : null,
+        created: createdOf(creation, by, ownerIds),
+        madeBy: by,
         madeAt: creation?.at ?? null,
         assets: count(rows.assets, tenant.id),
         onChain: onChain.get(tenant.id) ?? 0,
@@ -314,6 +332,19 @@ export async function listOperators(viewerUserId: string): Promise<OperatorRow[]
         openJobs: open.get(tenant.id) ?? 0,
       };
     });
+  return { rows: operatorRows, people: new Set([...rows.memberships, ...rows.seats].map((row) => row.userId)).size };
+}
+
+/**
+ * WHO CREATED AN OPERATOR (R1b, stop 4; addendum 1, K): no event, none; the
+ * console's door, its actor; sign-in's, its actor and whether they still own
+ * the operator — the event says which door, the memberships say who owns it
+ * now.
+ */
+function createdOf(creation: TenantCreation | null, by: ConsolePerson | null, ownerIds: readonly string[]): OperatorCreation {
+  if (creation === null) return { kind: "none" };
+  if (creation.origin === "console") return { kind: "console", by };
+  return { kind: "sign-in", by, byOwner: creation.actorUserId !== null && ownerIds.includes(creation.actorUserId) };
 }
 
 /** The address as the module checks one: zod's. */

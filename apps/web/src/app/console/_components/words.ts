@@ -12,7 +12,18 @@
  */
 import type { GatewayInstance, QueueAcross } from "@/modules/chain";
 import type { ConsoleHome, OperatorCreation, OperatorRefusalCode, OperatorRow } from "@/modules/platform";
-import { ON_CHAIN_WORDS, type StackedCell, type ToneRow, clock, num, serviceFindings, versionPairRow, workerRows } from "@/app/o/_components/words";
+import {
+  ON_CHAIN_WORDS,
+  type StackedCell,
+  type ToneRow,
+  clock,
+  clockSeconds,
+  exactDuration,
+  num,
+  secondsSince,
+  versionPairRow,
+  workerRows,
+} from "@/app/o/_components/words";
 
 /**
  * THE CONSOLE'S ADDRESSES, ONE HOME (SPEC-0005 R1b; rule 9): the menu, the
@@ -194,10 +205,18 @@ export function personWords(person: { name: string | null; email: string }): str
   return person.name ?? person.email;
 }
 
-/** THE CREATED BY-LINE (R1b, stop 4; addendum 1, K): four forms, by the event's payload. */
+/**
+ * THE CREATED BY-LINE (R1b, stop 4; addendum 1, K): four forms, by the event's
+ * payload — the console's door `by ⟨actor⟩`; sign-in's `by its owner, at
+ * sign-in` while the actor still owns it, `by ⟨actor⟩, at sign-in` once they
+ * no longer do; no event `before the console`. An actor in no `users` row is
+ * said so, never guessed.
+ */
 export function createdBy(created: OperatorCreation): string {
-  void created;
-  return STUB("createdBy is commit 2's");
+  if (created.kind === "none") return CREATED_WORDS.beforeConsole;
+  const actor = created.by === null ? CREATED_WORDS.unknown : personWords(created.by);
+  if (created.kind === "console") return `by ${actor}`;
+  return created.byOwner ? CREATED_WORDS.byItsOwner : `by ${actor}, ${CREATED_WORDS.atSignIn}`;
 }
 
 /** The by-line as the CSV writes it (addendum 1, M): the address, never the display name. */
@@ -212,10 +231,10 @@ export function createdCell(row: Pick<OperatorRow, "created" | "createdAt">): St
   return STUB("createdCell is commit 2's");
 }
 
-/** The platform card's last row: `⟨name⟩ · ⟨the by-line⟩ · ⟨the clock with seconds⟩`. */
+/** The platform card's last row: `⟨name⟩ · ⟨the by-line⟩ · ⟨the clock with seconds⟩`; none yet where there is none. */
 export function lastCreatedWords(row: Pick<OperatorRow, "name" | "created" | "createdAt"> | null): string {
-  void row;
-  return STUB("lastCreatedWords is commit 1's");
+  if (row === null) return PLATFORM_WORDS.noneYet;
+  return `${row.name} · ${createdBy(row.created)} · ${clockSeconds(row.createdAt)}`;
 }
 
 /** The R1a Made cell — the register's Created cell replaces it at commit 2. */
@@ -232,15 +251,17 @@ export function assetsCell(row: Pick<OperatorRow, "assets" | "onChain">): string
 /** One gateway card, finished on the server: the instance and its rows. */
 export interface GatewayCard {
   instance: string;
-  /** R1b, COMMIT 0: the R1a findings list, drawn above the rows until commit 1 takes it away (addendum 1, B). */
-  findings: string[];
   rows: ToneRow[];
 }
 
-/** THE GATEWAY'S CARD FOR ONE INSTANCE: the evidence page's own rows — read, not copied. */
+/**
+ * THE GATEWAY'S CARD FOR ONE INSTANCE (R1b, stop 1; addendum 1, B): the
+ * evidence page's own rows — read, not copied — and nothing above them: each
+ * finding is amber in its own row, said once. The Desk's findings
+ * (`serviceFindings`) stay the Desk's aside and its one line.
+ */
 export function gatewayCard(instance: GatewayInstance, now: Date): GatewayCard {
-  // R1b, COMMIT 0: the R1a card — its findings above its rows.
-  return { instance: instance.instance, findings: serviceFindings(instance, now), rows: [versionPairRow(instance), ...workerRows(instance, now)] };
+  return { instance: instance.instance, rows: [versionPairRow(instance), ...workerRows(instance, now)] };
 }
 
 /**
@@ -257,15 +278,60 @@ export interface CardRow {
   link: { text: string; href: string } | null;
 }
 
-/** THE QUEUE CARD'S SIX ROWS (R1b, stop 2; addendum 1, G, H). */
-export function queueCard(queue: QueueAcross, now: Date): CardRow[] {
-  void queue;
-  void now;
-  return STUB("queueCard is commit 1's");
+/** A card row with nothing amber and no link. */
+const row = (label: string, number: string, says: string): CardRow => ({ label, number, amber: false, says, link: null });
+
+/** The soonest retry, from now: `next in 4 min 50 s`, or `next due now` once its clock has passed (addendum 1, H). */
+function nextRetryWords(next: Date, now: Date): string {
+  return next.getTime() <= now.getTime() ? "next due now" : `next in ${exactDuration(secondsSince(now, next))}`;
 }
 
-/** THE PLATFORM CARD'S SIX ROWS (R1b, stop 3; addendum 1, I). */
+/**
+ * THE QUEUE CARD'S SIX ROWS (R1b, stop 2; ruling 3; addendum 1, F, G, H), as
+ * the founder drew them: queued, running, failed — amber with its next retry
+ * where any is failing — awaiting a mediator (the cases still with a person),
+ * the oldest queued's age and clock, and the failures of the last 24 hours
+ * with the way to exactly their list.
+ */
+export function queueCard(queue: QueueAcross, now: Date): CardRow[] {
+  const failing = queue.failed > 0;
+  return [
+    row(QUEUE_WORDS.queued, num(queue.queued), QUEUE_WORDS.queuedSays),
+    row(QUEUE_WORDS.running, num(queue.running), QUEUE_WORDS.runningSays),
+    {
+      label: QUEUE_WORDS.failed,
+      number: num(queue.failed),
+      amber: failing,
+      says: failing && queue.nextRetryAt ? `${QUEUE_WORDS.failedSays} — ${nextRetryWords(queue.nextRetryAt, now)}` : QUEUE_WORDS.failedSays,
+      link: null,
+    },
+    row(QUEUE_WORDS.awaiting, num(queue.awaitingMediator), QUEUE_WORDS.awaitingSays),
+    row(
+      QUEUE_WORDS.oldest,
+      "—",
+      queue.oldestQueuedAt === null
+        ? QUEUE_WORDS.nothingQueued
+        : `${exactDuration(secondsSince(queue.oldestQueuedAt, now))} ago, at ${clockSeconds(queue.oldestQueuedAt)}`,
+    ),
+    {
+      ...row(QUEUE_WORDS.failures, num(queue.failuresLast24h), QUEUE_WORDS.failuresSays),
+      // THE LIST IS THE NUMBER'S (addendum 1, G): the jobs page's fourth filter, the one predicate.
+      link: queue.failuresLast24h > 0 ? { text: QUEUE_WORDS.seeTheJobs, href: `${CONSOLE_PATHS.jobs}?failures=24h` } : null,
+    },
+  ];
+}
+
+/**
+ * THE PLATFORM CARD'S SIX ROWS (R1b, stop 3; addendum 1, I), as the founder
+ * drew them — no *Seats* link: the seats' pages are R1c's (ruling 2).
+ */
 export function platformCard(home: ConsoleHome): CardRow[] {
-  void home;
-  return STUB("platformCard is commit 1's");
+  return [
+    row(PLATFORM_WORDS.operators, num(home.operators), `${num(home.operatorsOnChain)} with something on chain`),
+    row(PLATFORM_WORDS.assets, num(home.assets), `${num(home.onChain)} on chain`),
+    row(PLATFORM_WORDS.marketplaces, num(home.marketplaces), ""),
+    row(PLATFORM_WORDS.people, num(home.people), PLATFORM_WORDS.peopleSays),
+    row(PLATFORM_WORDS.platformSeats, num(home.platformSeats), PLATFORM_WORDS.live),
+    row(PLATFORM_WORDS.lastCreated, "—", lastCreatedWords(home.lastCreated)),
+  ];
 }

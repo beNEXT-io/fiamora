@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, inArray, isNull, ne, notLike, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db, withTenant, withUser } from "@/db";
 import {
   chainAssets,
@@ -319,6 +320,49 @@ const whole = (value: string | null | undefined): number => Number.parseInt(valu
  * `JOB_KINDS` names seven and has not followed `affirm` and `counter_update`.
  */
 export const CHAIN_JOB_KINDS: readonly string[] = chainJobs.kind.enumValues;
+
+/**
+ * A JOB THAT STEPPED ASIDE FOR A PERSON'S HAND (chain chore 4; R1b, stop 2):
+ * `failed` with no retry scheduled — written by `jobs::yielded` alone, and only
+ * a `mediate` ever yields (`chain.rs`' one `JobOutcome::Yielded`); every other
+ * failure schedules its retry.
+ */
+const YIELDED = sql`(${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is null)`;
+
+/**
+ * ITS CASE DECIDED, FROM `chain_jobs` ALONE (R1b; addendum 1, F): another
+ * `mediate` on the same settlement — `domain_ref`'s first half,
+ * `<settlement>:<verdict>` — that is anything but such a yield. A person's
+ * decision raises its own under its verdict while the settlement is pending
+ * (`completeDecision`), and that job never yields; so a yield with one beside
+ * it is a case decided, and a yield alone is still with the person. The
+ * console reads no hand, settlement or decision (0065's eight policies); its
+ * honest edge: a decision on a settlement no longer pending raises nothing,
+ * and its yield reads as awaiting. Compared as text — never cast — so a
+ * reference that is not a uuid reads, rather than raising.
+ */
+// A FACT OF THE OUTBOX, NOT A VERDICT'S CONTENT (C28; `seam-scans`): whether a sibling `mediate` stands on the same
+// settlement — as `layHand` asks whether the engine's does. The table named, then aliased: in a raw `sql` template
+// drizzle writes an aliased table as its alias alone.
+const SIBLING = alias(chainJobs, "sibling");
+const DECIDED = sql`exists (select 1 from ${chainJobs} as ${sql.identifier("sibling")}
+  where ${SIBLING.tenantId} = ${chainJobs.tenantId}
+    and ${SIBLING.kind} = 'mediate'
+    and ${SIBLING.id} <> ${chainJobs.id}
+    and split_part(${SIBLING.domainRef}, ':', 1) = split_part(${chainJobs.domainRef}, ':', 1)
+    and not (${SIBLING.state} = 'failed' and ${SIBLING.nextAttemptAt} is null))`;
+
+/**
+ * FAILURES, LAST 24 H (R1b; addendum 1, G): attempted within the last 24
+ * hours and tried more than once — a failure retried, whatever came of it —
+ * or failing now; a yield is never a failure. Two edges, said in the PR's
+ * Measured: a job a dead `serve` left running and `reclaim_running` returned
+ * counts (its attempt counted at its claim), and a failed job `requeue_due`
+ * has made `queued` again is missed until it is claimed. The card's number
+ * and the jobs page's `?failures=24h` are this one predicate.
+ */
+const FAILURE_24H = sql`(${chainJobs.lastAttemptAt} >= now() - interval '24 hours'
+  and (${chainJobs.attempts} > 1 or (${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)))`;
 
 export class ChainSeam {
   /* NO CONSTRUCTOR PARAMETER — the wire protocol retired (#105).
@@ -1711,17 +1755,23 @@ export class ChainSeam {
    * the desk's to finish, chain chore 4's shape), and the oldest queued age.
    */
   async queueAcrossOperators(viewerUserId: string): Promise<QueueAcross> {
-    // R1b, COMMIT 0: R1a's counts under the new names — every yield counted, decided or not; the 24 hours and the
-    // soonest retry unread. Commit 1 answers both.
     return withUser(viewerUserId, async (tx) => {
       const [counts] = await tx
         .select({
           queued: sql<string>`count(*) filter (where ${chainJobs.state} = 'queued')`,
           running: sql<string>`count(*) filter (where ${chainJobs.state} = 'running')`,
           failed: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`,
-          yielded: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is null)`,
+          failures: sql<string>`count(*) filter (where ${FAILURE_24H})`,
+          nextRetryAt: sql<Date | null>`min(${chainJobs.nextAttemptAt}) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`.mapWith(
+            chainJobs.nextAttemptAt,
+          ),
         })
         .from(chainJobs);
+      // COUNTED BY SETTLEMENT: a case is one, however many engine jobs stepped aside for it.
+      const [awaiting] = await tx
+        .select({ n: sql<string>`count(distinct split_part(${chainJobs.domainRef}, ':', 1))` })
+        .from(chainJobs)
+        .where(sql`${YIELDED} and not ${DECIDED}`);
       const [oldest] = await tx
         .select({ createdAt: chainJobs.createdAt })
         .from(chainJobs)
@@ -1732,10 +1782,10 @@ export class ChainSeam {
         queued: whole(counts?.queued),
         running: whole(counts?.running),
         failed: whole(counts?.failed),
-        awaitingMediator: whole(counts?.yielded),
-        failuresLast24h: 0,
+        awaitingMediator: whole(awaiting?.n),
+        failuresLast24h: whole(counts?.failures),
         oldestQueuedAt: oldest?.createdAt ?? null,
-        nextRetryAt: null,
+        nextRetryAt: counts?.nextRetryAt ?? null,
       };
     });
   }

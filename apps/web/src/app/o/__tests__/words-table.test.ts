@@ -2189,7 +2189,8 @@ describe("desk chore 8a — the Settlements tab and the refuse page (§3.3, §3.
       step: "receiver_revert_affirmation",
       block: "1,018",
       blockHash: "block hash 0xabababab…ababab",
-      firstObserved: "2026-09-29T11:06:00Z",
+      // R1b (stop 1; addendum 1, E): the clock with seconds — the case page's burst is the evidence page's maker (rule 9).
+      firstObserved: "29 Sep 2026, 11:06:00 UTC",
       corrected: null,
       extrinsic: "not recorded",
       href: "https://polymesh-testnet.subscan.io/block/1018",

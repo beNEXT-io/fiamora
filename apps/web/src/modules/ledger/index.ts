@@ -13,7 +13,7 @@
  *  - Events are INSERT-only. Corrections are reversing entries, not updates.
  */
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { withTenant, withUser } from "@/db";
 import { events, ledgerAccounts, ledgerEntries } from "@/db/schema";
@@ -231,12 +231,20 @@ async function append(tx: EventTx, input: z.infer<typeof recordEventSchema>): Pr
   return { eventId: found.id, deduplicated: true };
 }
 
-/** One operator's `TenantCreated`, as the console reads it (R1a): who made it, and when. */
+/** One operator's `TenantCreated`, as the console reads it (R1a; R1b): who created it, when, and through which door. */
 export interface TenantCreation {
   tenantId: string;
-  /** The person who made the operator — null where the event names nobody. */
+  /** The person who created the operator — null where the event names nobody. */
   actorUserId: string | null;
   at: Date;
+  /**
+   * WHICH DOOR, TOLD BY THE PAYLOAD (SPEC-0005 R1b, stop 4; addendum 1, K):
+   * the console's event carries the slug, the owner's address and the note
+   * (`createOperator`); sign-in's provisioning — retired at R1a — wrote the
+   * name alone. Who owns the operator now says nothing about which door made
+   * it; the event does.
+   */
+  origin: "console" | "sign-in";
 }
 
 /**
@@ -253,13 +261,21 @@ export async function tenantCreations(viewerUserId: string): Promise<TenantCreat
   const viewer = z.string().uuid().parse(viewerUserId);
   const rows = await withUser(viewer, (tx) =>
     tx
-      .select({ tenantId: events.tenantId, actorUserId: events.actorUserId, at: events.createdAt })
+      .select({
+        tenantId: events.tenantId,
+        actorUserId: events.actorUserId,
+        at: events.createdAt,
+        // The console's payload names the slug; sign-in's never did (R1b; addendum 1, K).
+        fromConsole: sql<boolean>`${events.payload} ? 'slug'`,
+      })
       .from(events)
       .where(eq(events.type, "TenantCreated"))
       .orderBy(asc(events.createdAt), asc(events.id)),
   );
   const first = new Map<string, TenantCreation>();
-  for (const row of rows) if (!first.has(row.tenantId)) first.set(row.tenantId, row);
+  for (const { fromConsole, ...row } of rows) {
+    if (!first.has(row.tenantId)) first.set(row.tenantId, { ...row, origin: fromConsole ? "console" : "sign-in" });
+  }
   return [...first.values()];
 }
 

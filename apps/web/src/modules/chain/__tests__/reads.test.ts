@@ -1763,9 +1763,7 @@ describe("R1b: the queue card's predicates, the jobs read, an operator's chain h
   const standings = async (tenantId: string) =>
     (await seam.jobsAcrossOperators(VIEWER.seated, { tenantId }, { limit: 100, offset: 0 })).rows.map((row) => [row.domainRef, row.standing]);
 
-  it("awaiting a mediator counts the held case and not the decided one — the decision's own job tells them apart, whatever its state (addendum 1, F)", async () => {
-    const before = (await seam.queueAcrossOperators(VIEWER.seated)).awaitingMediator;
-    // The jobs page names each: the held yield awaiting, the decided yield decided, the decision's job queued.
+  it("the jobs page names each: the held case's yield awaiting, the decided case's yield decided, the decision's own job by its state (addendum 1, F, N)", async () => {
     expect(await standings(T.x)).toEqual([
       [ref(S.decided, V.person), "queued"],
       [ref(S.held, V.engine), "awaiting"],
@@ -1774,7 +1772,11 @@ describe("R1b: the queue card's predicates, the jobs read, an operator's chain h
     const awaiting = await seam.jobsAcrossOperators(VIEWER.seated, { standing: "awaiting", tenantId: T.x }, { limit: 100, offset: 0 });
     expect(awaiting.rows.map((row) => row.domainRef)).toEqual([ref(S.held, V.engine)]);
     expect(awaiting.total).toBe(1);
+  });
 
+  it("awaiting a mediator — the queue card's count — counts the held case and not the decided one; the decision's own job tells them apart, whatever its state (addendum 1, F)", async () => {
+    const before = (await seam.queueAcrossOperators(VIEWER.seated)).awaitingMediator;
+    expect(before, "the held case at least").toBeGreaterThanOrEqual(1);
     // The decision's job lands: still decided — `done` is no yield.
     await owner.query(`update chain_jobs set state = 'done', attempts = 1, last_attempt_at = now() where domain_ref = $1`, [ref(S.decided, V.person)]);
     expect((await seam.queueAcrossOperators(VIEWER.seated)).awaitingMediator).toBe(before);

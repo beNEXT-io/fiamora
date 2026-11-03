@@ -767,7 +767,10 @@ export function day(d: Date): string {
  * THE BODY'S CLOCK (desk chore 5, §3.1; the charter's §2a rule 6): `13 Oct
  * 2026, 17:57 UTC` — the day, then the hour and minute in two digits each, and
  * the word UTC inside its own string so no caller appends it. Every clock a
- * person reads in a page's body; evidence and documents keep `stamp`.
+ * person reads in a page's body. The evidence page's rows and the console's
+ * cards take `clockSeconds`; CSVs, the attestation document, the logs and
+ * `serve`'s terminal keep the ISO stamp (§2a rule 6 as amended at 0.2.32,
+ * R1b; addendum 1, E).
  */
 export function clock(d: Date): string {
   return `${day(d)}, ${hhmm(d)} UTC`;
@@ -779,8 +782,8 @@ export function clock(d: Date): string {
  * second, for the console's cards and the evidence page's rows.
  */
 export function clockSeconds(d: Date): string {
-  void d;
-  throw new Error("R1b, COMMIT 0: clockSeconds is commit 1's");
+  if (Number.isNaN(d.getTime())) throw new RangeError("clockSeconds: not a date");
+  return `${day(d)}, ${d.toISOString().slice(11, 19)} UTC`;
 }
 
 /**
@@ -1918,7 +1921,11 @@ export const ON_CHAIN_WORDS = {
 /**
  * THE EVIDENCE PAGE'S WORDS (the brief §3.2, §3.9; addendum 1, §B): its
  * sentence, its three cards, the two tables' heads, and the panel's sentences
- * re-homed under their keys — the panel's words, byte for byte (A5).
+ * re-homed under their keys — the panel's words, byte for byte (A5), save
+ * the gateway's rows: the version pair, the heartbeat, the watcher, the
+ * registers and their ages speak the founder's sentences of 3 November (R1b,
+ * stop 1), which supersede SPEC-0004 §3.2's for them, the console's card and
+ * this page one text (rule 9).
  */
 export const EVIDENCE_WORDS = {
   sentence:
@@ -1941,15 +1948,21 @@ export const EVIDENCE_WORDS = {
     workerHeartbeat: "worker heartbeat",
     // CHAIN CHORE 3 (the order §0.7; addendum 1, E): the watcher's halt, beside the pulse.
     watcher: "watcher",
-    replicaRoot: "replica root",
-    accountRootAge: "account root age",
-    assetRootAge: "asset root age",
+    // R1B (stop 1): the founder's names for the replica's root and its two ages — SPEC-0004 §3.2's superseded.
+    registers: "registers",
+    accountsRegisterAge: "accounts register age",
+    assetsRegisterAge: "assets register age",
     jobs: "jobs",
   },
   /** *watcher* while the pulse is fresh and no halt is set (chain chore 3; addendum 1, E). */
   watcherRunning: "running",
-  /** *watcher* with no fresh pulse — the heartbeat row above it says why, in amber. */
-  watcherNotKnown: "not known — the worker is not beating",
+  /** *watcher* with no fresh pulse — the heartbeat row above it says why, in amber (R1b: the founder's words). */
+  watcherNoPulse: "no fresh pulse — see the heartbeat",
+  /** THE TWO SENTENCES A PERSON CANNOT READ PAST (R1b, stop 1, verbatim): each amber alone in its row. */
+  mismatch: {
+    pair: "MISMATCH: gateway halted. Contact technical support.",
+    registers: "MISMATCH: settlements will fail. Contact technical support.",
+  },
   /** The panel's *not recorded — why* reasons, as the panel says them. */
   notRecorded: "not recorded",
   why: {
@@ -1988,8 +2001,8 @@ const ASSET_ROOT_WINDOW = 24 * 3600;
 /** THE EPOCH IS "NEVER" (PR 10, item 10): the pair writer's row reads as no row — no worker has ever beaten. */
 const neverBeaten = (at: Date | null): boolean => at === null || at.getTime() === 0;
 
-/** Whole seconds since `at`, by truncation — never rounded up, never below zero. */
-const secondsSince = (at: Date, now: Date): number => Math.max(0, Math.floor((now.getTime() - at.getTime()) / 1000));
+/** Whole seconds since `at`, by truncation — never rounded up, never below zero. The console's cards ask it too (R1b; rule 9). */
+export const secondsSince = (at: Date, now: Date): number => Math.max(0, Math.floor((now.getTime() - at.getTime()) / 1000));
 
 /** *not recorded — why*: a fact the record does not hold, said so rather than shown as a blank. */
 const notRecorded = (why: string): string => `${EVIDENCE_WORDS.notRecorded} — ${why}`;
@@ -2011,8 +2024,12 @@ export function durationWords(ms: number): string {
  * Beside `durationWords`, which stays coarse for the places that use it.
  */
 export function exactDuration(seconds: number): string {
-  void seconds;
-  throw new Error("R1b, COMMIT 0: exactDuration is commit 1's");
+  const whole = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(whole / 3600);
+  const minutes = Math.floor((whole % 3600) / 60);
+  const rest = whole % 60;
+  const parts = [hours > 0 ? `${hours} h` : "", minutes > 0 ? `${minutes} min` : "", rest > 0 ? `${rest} s` : ""].filter((part) => part !== "");
+  return parts.length === 0 ? "0 s" : parts.join(" ");
 }
 
 /** Where the aside's facts are as of: the block synced, or that none is yet. */
@@ -2111,20 +2128,22 @@ export function gatewayLine(findings: readonly string[]): string | null {
 }
 
 /**
- * *watcher*, the evidence page's row (chain chore 3, the order §0.7; addendum
- * 1, E): halted — `halted at block N since ⟨ISO⟩ — ⟨the halt's text⟩`, amber;
- * running — only while the pulse is fresh and no halt is set, muted; otherwise
- * not known, muted, because the heartbeat row above it already says why.
+ * *watcher*, the evidence page's row and the console's (chain chore 3, the
+ * order §0.7; addendum 1, E; R1b, stop 1): halted — `halted at block N since
+ * ⟨the clock with seconds⟩ — ⟨the halt's text⟩`, amber, the text the
+ * gateway's own as it wrote it; running — only while the pulse is fresh and
+ * no halt is set, muted; otherwise *no fresh pulse — see the heartbeat*,
+ * muted, because the heartbeat row above it already says why.
  */
 export function watcherLine(observed: ServiceObservation | null, now: Date): ToneLine {
   if (observed !== null && observed.watchHaltedAt !== null && observed.watchHaltBlock !== null) {
     return {
-      text: `halted at block ${num(observed.watchHaltBlock)} since ${isoSecond(observed.watchHaltedAt)} — ${observed.watchHaltText ?? ""}`,
+      text: `halted at block ${num(observed.watchHaltBlock)} since ${clockSeconds(observed.watchHaltedAt)} — ${observed.watchHaltText ?? ""}`,
       tone: "amber",
     };
   }
   const beating = observed !== null && !neverBeaten(observed.heartbeatAt) && secondsSince(observed.heartbeatAt, now) <= STALE_AFTER_SECONDS;
-  return { text: beating ? EVIDENCE_WORDS.watcherRunning : EVIDENCE_WORDS.watcherNotKnown, tone: "muted" };
+  return { text: beating ? EVIDENCE_WORDS.watcherRunning : EVIDENCE_WORDS.watcherNoPulse, tone: "muted" };
 }
 
 /** *chain asset*: `#40 · AHP2HVRLZR`, as the Desk's card line names it; `not tokenised` for no row, or a row without its id. */
@@ -2222,18 +2241,25 @@ export function isoSecond(d: Date): string {
 const mismatched = (o: ServiceObservation): boolean => o.vendoredSpecVersion != null && o.runtimeSpecVersion != null && o.vendoredSpecVersion !== o.runtimeSpecVersion;
 
 /**
- * THE PAIR, IN WORDS (PR 9b, the architect's §3), the panel's:
+ * THE PAIR, IN THE FOUNDER'S WORDS (SPEC-0005 R1b, stop 1, verbatim; SPEC-0004
+ * §3.2's panel words superseded by his ruling of 3 November):
  *
- *     spec 8001010 · vendored 8001010 · dart bbfb31e3 — by watch-once at 2026-09-11T20:20:00Z
+ *     chain: 8001030 · gateway: 8001030 · dart protocol 76f766f7 · at 1 Nov 2026, 16:13:00 UTC
  *
- * and, when the node's spec and the vendored spec differ, the same line
- * prefixed `MISMATCH:` — a word an operator cannot read past. A row written
- * before the vendored half existed says so rather than guessing.
+ * and, when the chain's spec and the gateway's differ, the halves and then
+ * the one sentence an operator cannot read past, amber alone — `chain: 8001040
+ * · gateway: 8001030 — MISMATCH: gateway halted. Contact technical support.`
+ * — with the protocol and its clock on a SECOND line beneath it, only then.
+ * *Spec* and *vendored* stay in the code and the gateway's terminal; the
+ * pair's author (`version_pair_by`) leaves the display — the pulse says
+ * whether `serve` is alive. A half not recorded says so, and is no MISMATCH;
+ * a pair without its clock has no `· at …`.
  */
-export function versionPairLine(o: ServiceObservation): string {
-  const head = `spec ${o.runtimeSpecVersion} · vendored ${o.vendoredSpecVersion ?? "(not recorded)"} · dart ${(o.dartRev ?? "").slice(0, 8)}`;
-  const tail = o.versionPairBy && o.versionPairAt ? ` — by ${o.versionPairBy} at ${isoSecond(o.versionPairAt)}` : "";
-  return `${mismatched(o) ? "MISMATCH: " : ""}${head}${tail}`;
+export function versionPairLines(o: ServiceObservation): ToneLine[][] {
+  const halves = `chain: ${o.runtimeSpecVersion} · gateway: ${o.vendoredSpecVersion ?? EVIDENCE_WORDS.notRecorded}`;
+  const protocol = `dart protocol ${(o.dartRev ?? "").slice(0, 8)}${o.versionPairAt ? ` · at ${clockSeconds(o.versionPairAt)}` : ""}`;
+  if (mismatched(o)) return [[said(`${halves} — `), said(EVIDENCE_WORDS.mismatch.pair, "amber")], [said(protocol)]];
+  return [[said(`${halves} · ${protocol}`)]];
 }
 
 /** What a seat does. One key commonly does both. */
@@ -2243,34 +2269,37 @@ export function roleOf(seat: Pick<SeatView, "isMediator" | "isAuditor">): string
 }
 
 /**
- * *worker heartbeat*, the panel's three sentences. THREE STATES, DISTINCTLY
- * (C48a): fresh, stale and never are different facts, and the middle one is
- * the one an operator is usually here to find. A stale pulse says only what
- * the page knows — no pulse has come (R-9) — and needs a person: amber.
+ * *worker heartbeat*, three sentences. THREE STATES, DISTINCTLY (C48a): fresh,
+ * stale and never are different facts, and the middle one is the one an
+ * operator is usually here to find. A stale pulse says only what the page
+ * knows — no pulse has come, and for how long (R-9; R1b, the founder's
+ * words) — and needs a person: amber. Ages in exact units.
  */
 export function heartbeatLine(at: Date | null, now: Date): ToneLine {
   if (at === null || neverBeaten(at)) return { text: notRecorded(EVIDENCE_WORDS.why.worker), tone: "muted" };
-  const age = secondsSince(at, now);
-  return age > STALE_AFTER_SECONDS
-    ? { text: `STALE — last seen ${age}s ago. No pulse from the worker — is \`chain-gateway serve\` running?`, tone: "amber" }
-    : { text: `alive — last seen ${age}s ago`, tone: "plain" };
+  const age = exactDuration(secondsSince(at, now));
+  return secondsSince(at, now) > STALE_AFTER_SECONDS
+    ? { text: `no pulse for ${age} — is chain-gateway serve running?`, tone: "amber" }
+    : { text: `alive — last seen ${age} ago`, tone: "plain" };
 }
 
 /**
- * A curve-tree root's age against its perishability window (C31) — AS OF
- * NOW: the stored age advanced by the heartbeat's own age, expiry judged on
+ * A REGISTER'S AGE against its perishability window (C31; R1b, stop 1) — AS
+ * OF NOW: the stored age advanced by the heartbeat's own, expiry judged on
  * that, and both numbers shown, so a reader can check the arithmetic and a
  * stale heartbeat makes the adjustment visibly large rather than silently
- * wrong (§6a). EXPIRED needs a person: amber.
+ * wrong (§6a). In exact units, the window as `48 h` / `24 h`, never rounded;
+ * the arithmetic's two halves muted beside the age; past its window, the age
+ * and the word EXPIRED amber.
  */
-export function rootAgeLine(seconds: number | null, windowSeconds: number, heartbeatAt: Date, now: Date): ToneLine {
-  if (seconds === null) return { text: notRecorded(EVIDENCE_WORDS.why.rootAge), tone: "muted" };
+export function registerAgeLine(seconds: number | null, windowSeconds: number, heartbeatAt: Date, now: Date): ToneLine[] {
+  if (seconds === null) return [said(notRecorded(EVIDENCE_WORDS.why.rootAge), "muted")];
   const since = secondsSince(heartbeatAt, now);
   const ageNow = seconds + since;
-  const provenance = `${seconds}s at the last heartbeat, ${since}s ago`;
+  const provenance = said(`(${exactDuration(seconds)} at the last heartbeat, ${exactDuration(since)} ago)`, "muted");
   return ageNow > windowSeconds
-    ? { text: `${ageNow}s — EXPIRED, past its ${windowSeconds}s window (${provenance})`, tone: "amber" }
-    : { text: `${ageNow}s of ${windowSeconds}s (${provenance})`, tone: "plain" };
+    ? [said(`${exactDuration(ageNow)} — EXPIRED, past its ${exactDuration(windowSeconds)} window `, "amber"), provenance]
+    : [said(`${exactDuration(ageNow)} of ${exactDuration(windowSeconds)} `), provenance];
 }
 
 /**
@@ -2282,12 +2311,22 @@ export function freeSeatsLine(occupied: number, maxSeats: number | null): string
   return maxSeats === null ? "unknown — the chain's limit has not been read" : `${maxSeats - occupied} of ${maxSeats} free (bring-your-own auditor or regulator)`;
 }
 
-/** *replica root*: the panel's verdict on the root, then the last synced block; DOES NOT MATCH needs a person — amber (§C). */
-export function replicaLine(observed: ServiceObservation): ToneLine {
-  if (observed.rootMatches === null) return { text: notRecorded(EVIDENCE_WORDS.why.replica), tone: "muted" };
-  const verdict = observed.rootMatches ? "matches the chain's published root" : "DOES NOT MATCH — the service refuses to prove (C44)";
-  const block = observed.lastSyncedBlock === null ? "not reported" : num(observed.lastSyncedBlock);
-  return { text: `${verdict} · last synced block ${block}`, tone: observed.rootMatches ? "plain" : "amber" };
+/**
+ * *registers* (R1b, stop 1, the founder's words; the row once called *replica
+ * root*): the chain's verdict on the gateway's copy and the block the copy is
+ * at — `chain: matches · gateway's copy at block 26,553,134` — or `chain: does
+ * not match · … — MISMATCH: settlements will fail. Contact technical support.`,
+ * the sentence amber alone (C44: the service refuses to prove). With no fresh
+ * pulse the copy is as of the last report, said muted after it (his case 4).
+ */
+export function registersLine(observed: ServiceObservation, now: Date): ToneLine[] {
+  if (observed.rootMatches === null) return [said(notRecorded(EVIDENCE_WORDS.why.replica), "muted")];
+  const copy = `gateway's copy at ${observed.lastSyncedBlock === null ? "no block reported" : `block ${num(observed.lastSyncedBlock)}`}`;
+  const stale = !neverBeaten(observed.heartbeatAt) && secondsSince(observed.heartbeatAt, now) > STALE_AFTER_SECONDS;
+  const asOf = said(`(as of the last report, ${exactDuration(secondsSince(observed.heartbeatAt, now))} ago)`, "muted");
+  if (observed.rootMatches) return stale ? [said(`chain: matches · ${copy} `), asOf] : [said(`chain: matches · ${copy}`)];
+  const sentence = [said(`chain: does not match · ${copy} — `), said(EVIDENCE_WORDS.mismatch.registers, "amber")];
+  return stale ? [...sentence, said(" "), asOf] : sentence;
 }
 
 /** The Chain column: the chain's word without its *chain:* label (the column says it), *· cleared* on 3, nothing before a status. */
@@ -2411,10 +2450,9 @@ export interface EvidenceView {
  * recorded — why*. Lifted out of `evidenceView` so the two pages say one text.
  */
 export function versionPairRow(observed: ServiceObservation | null): ToneRow {
-  // R1b, COMMIT 0: today's words in the new shape — the founder's are commit 1's.
   return observed?.runtimeSpecVersion != null && observed.dartRev
-    ? toneRow(EVIDENCE_WORDS.keyRows.versionPair, { text: versionPairLine(observed), tone: mismatched(observed) ? "amber" : "plain" })
-    : toneRow(EVIDENCE_WORDS.keyRows.versionPair, { text: notRecorded(EVIDENCE_WORDS.why.versionPair), tone: "muted" });
+    ? { key: EVIDENCE_WORDS.keyRows.versionPair, lines: versionPairLines(observed) }
+    : toneRow(EVIDENCE_WORDS.keyRows.versionPair, said(notRecorded(EVIDENCE_WORDS.why.versionPair), "muted"));
 }
 
 /**
@@ -2424,20 +2462,19 @@ export function versionPairRow(observed: ServiceObservation | null): ToneRow {
  * and the last synced block — with the two roots' ages against their windows.
  */
 export function workerRows(observed: ServiceObservation | null, now: Date): ToneRow[] {
-  // R1b, COMMIT 0: today's words in the new shape — the founder's are commit 1's.
   const named = EVIDENCE_WORDS.keyRows;
   const rows: ToneRow[] = [
     toneRow(named.workerHeartbeat, heartbeatLine(observed?.heartbeatAt ?? null, now)),
     toneRow(named.watcher, watcherLine(observed, now)),
   ];
   if (observed === null || observed.rootMatches === null) {
-    rows.push(toneRow(named.replicaRoot, { text: notRecorded(EVIDENCE_WORDS.why.replica), tone: "muted" }));
+    rows.push(toneRow(named.registers, said(notRecorded(EVIDENCE_WORDS.why.replica), "muted")));
     return rows;
   }
   rows.push(
-    toneRow(named.replicaRoot, replicaLine(observed)),
-    toneRow(named.accountRootAge, rootAgeLine(observed.accountRootAgeSeconds, ACCOUNT_ROOT_WINDOW, observed.heartbeatAt, now)),
-    toneRow(named.assetRootAge, rootAgeLine(observed.assetRootAgeSeconds, ASSET_ROOT_WINDOW, observed.heartbeatAt, now)),
+    { key: named.registers, lines: [registersLine(observed, now)] },
+    { key: named.accountsRegisterAge, lines: [registerAgeLine(observed.accountRootAgeSeconds, ACCOUNT_ROOT_WINDOW, observed.heartbeatAt, now)] },
+    { key: named.assetsRegisterAge, lines: [registerAgeLine(observed.assetRootAgeSeconds, ASSET_ROOT_WINDOW, observed.heartbeatAt, now)] },
   );
   return rows;
 }
@@ -3067,9 +3104,10 @@ export function refuseRecordRows(row: IngestedForRefusal, legs: readonly NamedLe
  * THE BURST'S ROWS, ONE MAKER (the order §0.4; rule 9): the evidence page's and
  * the case page's — a step's evidence row and a settlement's are one type.
  * The step; the block through `num` with the stored hash beneath it (our
- * claim); the act's first observation, the ISO stamp, with a correction
- * beneath, counted; the extrinsic; the witness by block number. Each step's
- * events, which no column can hold, follow as lines.
+ * claim); the act's first observation, in the clock with seconds (R1b; §2a
+ * rule 6 as amended), with a correction beneath, counted; the extrinsic; the
+ * witness by block number. Each step's events, which no column can hold,
+ * follow as lines.
  */
 export function evidenceBurstOf(evidence: readonly EvidenceRow[]): EvidenceView["burst"] {
   return {
@@ -3078,8 +3116,9 @@ export function evidenceBurstOf(evidence: readonly EvidenceRow[]): EvidenceView[
       step: row.step,
       block: num(row.blockNumber),
       blockHash: `block hash ${truncate(row.blockHash)}`,
-      firstObserved: isoSecond(row.firstObservedAt),
-      corrected: row.superseded > 0 ? `corrected ${isoSecond(row.observedAt)} · ${supersededWords(row.superseded)}` : null,
+      // R1b (stop 1; addendum 1, E): the evidence page's rows take the clock with seconds — §2a rule 6 as amended.
+      firstObserved: clockSeconds(row.firstObservedAt),
+      corrected: row.superseded > 0 ? `corrected ${clockSeconds(row.observedAt)} · ${supersededWords(row.superseded)}` : null,
       extrinsic: row.extrinsicHash ? truncate(row.extrinsicHash) : EVIDENCE_WORDS.extrinsicNotRecorded,
       href: subscanBlock(row.blockNumber),
     })),

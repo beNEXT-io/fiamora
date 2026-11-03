@@ -228,7 +228,7 @@ describe("R1a — the console's pages, for a person who holds a live platform se
       expect(anchors(html)).toContainEqual(["/console/operators", CONSOLE_WORDS.operators]);
       // The gateway's card reads its row: the registers' block, the pair in the founder's words, and nothing amber.
       expect(seen).toContain("chain: matches · gateway's copy at block 4,242");
-      expect(seen).toContain("chain: 8001020 · gateway: 8001020 · dart protocol r1apages · at");
+      expect(seen.some((line) => line.startsWith("chain: 8001020 · gateway: 8001020 · dart protocol r1apages · at ")), "the pair in step, one line").toBe(true);
       expect(html).not.toContain("text-amber-800");
       // R1a's two tiles are gone: one platform card in their place.
       expect(seen).not.toContain("Platform seats");
