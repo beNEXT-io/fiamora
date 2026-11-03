@@ -28,7 +28,7 @@ import { z } from "zod";
 import { withTenant, withUser } from "@/db";
 import { assets, marketplaces, memberships, platformSeats, seats, tenants, users } from "@/db/schema";
 import { ChainSeam } from "@/modules/chain";
-import type { GatewayInstance, QueueAcross } from "@/modules/chain";
+import type { ChainHalfRead, GatewayInstance, JobRead, JobsFilter, QueueAcross } from "@/modules/chain";
 import { recordEventIn, tenantCreations } from "@/modules/ledger";
 import { SLUG_PATTERN, isUniqueViolation } from "./shared";
 
@@ -74,6 +74,19 @@ export interface ConsolePerson {
   email: string;
 }
 
+/**
+ * WHO CREATED AN OPERATOR, BY ITS `TenantCreated` (SPEC-0005 R1b, stop 4;
+ * addendum 1, K) — told by the event's PAYLOAD, not by who owns it now: the
+ * console's carries the slug, the owner's address and the note
+ * (`createOperator`); sign-in's provisioning carried the name alone. A
+ * sign-in's author is still an owner, or no longer one. No event: before the
+ * console. `by` is null where the actor is in no `users` row.
+ */
+export type OperatorCreation =
+  | { kind: "console"; by: ConsolePerson | null }
+  | { kind: "sign-in"; by: ConsolePerson | null; byOwner: boolean }
+  | { kind: "none" };
+
 /** One operator, as the console's Operators page reads it. */
 export interface OperatorRow {
   tenantId: string;
@@ -82,6 +95,8 @@ export interface OperatorRow {
   createdAt: Date;
   /** The owner memberships' people, oldest first. */
   owners: ConsolePerson[];
+  /** Who created it (R1b, stop 4). */
+  created: OperatorCreation;
   /** Who made it, from its `TenantCreated` — null where none exists: *before the console*. */
   madeBy: ConsolePerson | null;
   madeAt: Date | null;
@@ -95,10 +110,59 @@ export interface OperatorRow {
   openJobs: number;
 }
 
-/** What the console's home counts, in the request that draws it. */
+/**
+ * What the console's home counts, in the request that draws it — the platform
+ * card's six rows (R1b, stop 3; addendum 1, I): every figure the Operators
+ * page reads, summed; the people distinct across operators, never a sum.
+ */
 export interface ConsoleHome {
   operators: number;
+  /** Operators with at least one asset on chain. */
+  operatorsOnChain: number;
+  assets: number;
+  /** Of them, on chain — the settle interlock's predicate. */
+  onChain: number;
+  marketplaces: number;
+  /** Distinct people holding a membership or a live seat at any operator. */
+  people: number;
   platformSeats: number;
+  /** The newest operator by its own clock, or null where there is none. */
+  lastCreated: OperatorRow | null;
+}
+
+/** An operator's own page (R1b, stop 5): its row, its assets with their chain halves, marketplaces, people and jobs. */
+export interface OperatorPage {
+  row: OperatorRow;
+  /** Each asset by name, its supply and denomination, its chain half — no entity's name until R1c's console read on `legal_entities`. */
+  assets: { id: string; name: string; totalSupply: bigint; currency: string; chain: ChainHalfRead | null }[];
+  marketplaces: { id: string; name: string; slug: string }[];
+  /** Each person once — their membership's role where they hold one, and every live seat by asset and role. */
+  people: { userId: string; person: ConsolePerson; membership: "owner" | "admin" | "member" | null; seats: { assetName: string; role: "issuer" | "mediator" | "auditor" }[] }[];
+  /** Its jobs, newest first — the jobs page's rows, read by the seam. */
+  jobs: JobRead[];
+}
+
+/** A hundred rows a page — the jobs page's cut, in SQL (R1b, stop 6; addendum 1, N). */
+export const CONSOLE_PAGE_SIZE = 100;
+
+/** What the jobs page asks for (R1b, stop 6; addendum 1, G, N): a standing, a kind, an operator by slug, the 24 hours' failures, a page. */
+export interface JobsQuery {
+  standing?: JobsFilter["standing"];
+  kind?: string;
+  operatorSlug?: string;
+  failures24h?: boolean;
+  page: number;
+}
+
+/** One job with its operator named — null where the operator's row is gone. */
+export type ConsoleJobRow = JobRead & { operator: { name: string; slug: string } | null };
+
+/** The jobs page's read: its page of rows, how many matched, the page it is, and every operator for the filter. */
+export interface ConsoleJobs {
+  rows: ConsoleJobRow[];
+  total: number;
+  page: number;
+  operators: { name: string; slug: string }[];
 }
 
 /** The gateway as the home draws it: each continuous worker's report, and the queue across every operator. */
@@ -145,8 +209,32 @@ export async function readConsoleHome(viewerUserId: string): Promise<ConsoleHome
   return withUser(userId, async (tx) => {
     const [operators] = await tx.select({ n: sql<number>`count(*)::int` }).from(tenants);
     const [live] = await tx.select({ n: sql<number>`count(*)::int` }).from(platformSeats).where(isNull(platformSeats.revokedAt));
-    return { operators: operators?.n ?? 0, platformSeats: live?.n ?? 0 };
+    // R1b, COMMIT 0: the platform card's sums are commit 1's.
+    return {
+      operators: operators?.n ?? 0,
+      operatorsOnChain: 0,
+      assets: 0,
+      onChain: 0,
+      marketplaces: 0,
+      people: 0,
+      platformSeats: live?.n ?? 0,
+      lastCreated: null,
+    };
   });
+}
+
+/** AN OPERATOR'S OWN PAGE, by its slug (R1b, stop 5) — or null where no operator has it. Read-only; it never enters the operator. */
+export async function readOperator(viewerUserId: string, slug: string): Promise<OperatorPage | null> {
+  void viewerUserId;
+  void slug;
+  throw new Error("R1b, COMMIT 0: readOperator is commit 2's");
+}
+
+/** THE JOBS PAGE'S READ (R1b, stop 6): every operator's jobs, newest first, filtered, a hundred a page — the seam's rows, the operators named here. */
+export async function listJobs(viewerUserId: string, query: JobsQuery): Promise<ConsoleJobs> {
+  void viewerUserId;
+  void query;
+  throw new Error("R1b, COMMIT 0: listJobs is commit 2's");
 }
 
 /** THE HOME'S GATEWAY: each continuous worker, ordered by instance, and the queue's five numbers across every operator. */
@@ -215,6 +303,8 @@ export async function listOperators(viewerUserId: string): Promise<OperatorRow[]
         slug: tenant.slug,
         createdAt: tenant.createdAt,
         owners,
+        // R1b, COMMIT 0: the payload's four forms are commit 2's.
+        created: { kind: "none" as const },
         madeBy: creation?.actorUserId ? (people.get(creation.actorUserId) ?? null) : null,
         madeAt: creation?.at ?? null,
         assets: count(rows.assets, tenant.id),

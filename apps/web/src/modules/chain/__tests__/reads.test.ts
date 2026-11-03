@@ -1619,32 +1619,28 @@ describe("R1a: the console's four reads — under withUser, admitted by the seat
     expect(await seam.serviceObservations(), "no worker has reported: no card, not a zero").toEqual([]);
   });
 
-  it("queueAcrossOperators: the five numbers for a seated person, every operator's queue — and nothing for a person with no seat", async () => {
+  it("queueAcrossOperators: the queue's numbers for a seated person, every operator's queue — and nothing for a person with no seat (R1b: the card's names)", async () => {
     const queue = await seam.queueAcrossOperators(VIEWER.seated);
     const { rows } = await owner.query(
       `select count(*) filter (where state = 'queued')::int as queued,
               count(*) filter (where state = 'running')::int as running,
-              count(*) filter (where state = 'failed' and next_attempt_at is not null)::int as retrying,
-              count(*) filter (where state = 'failed' and next_attempt_at is null)::int as hand
+              count(*) filter (where state = 'failed' and next_attempt_at is not null)::int as retrying
          from chain_jobs`,
     );
-    expect(queue).toMatchObject({
-      queued: rows[0].queued,
-      running: rows[0].running,
-      failedRetrying: rows[0].retrying,
-      failedForHand: rows[0].hand,
-    });
-    // This describe's own rows are among them: B's queued is two hours old, the oldest.
+    expect(queue).toMatchObject({ queued: rows[0].queued, running: rows[0].running, failed: rows[0].retrying });
+    // This describe's own rows are among them: B's queued is two hours old, the oldest; A's hand is a yield nobody decided.
     expect(queue.queued).toBeGreaterThanOrEqual(2);
-    expect(queue.failedForHand).toBeGreaterThanOrEqual(1);
-    expect(queue.oldestQueuedAgeSeconds).toBeGreaterThanOrEqual(7200);
+    expect(queue.awaitingMediator).toBeGreaterThanOrEqual(1);
+    expect(queue.oldestQueuedAt?.getTime()).toBeLessThanOrEqual(Date.now() - 7_200_000);
 
     expect(await seam.queueAcrossOperators(VIEWER.unseated)).toEqual({
       queued: 0,
       running: 0,
-      failedRetrying: 0,
-      failedForHand: 0,
-      oldestQueuedAgeSeconds: null,
+      failed: 0,
+      awaitingMediator: 0,
+      failuresLast24h: 0,
+      oldestQueuedAt: null,
+      nextRetryAt: null,
     });
   });
 
@@ -1664,5 +1660,179 @@ describe("R1a: the console's four reads — under withUser, admitted by the seat
     const onChain = await seam.onChainByTenant(VIEWER.seated);
     expect([onChain.get(T.a), onChain.get(T.b) ?? 0]).toEqual([1, 0]);
     expect((await seam.onChainByTenant(VIEWER.unseated)).size).toBe(0);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * SPEC-0005 R1b — THE QUEUE CARD'S TWO PREDICATES, THE JOBS PAGE'S READ, AN
+ * OPERATOR'S CHAIN HALVES (the order's stops 2, 5, 6; addendum 1, F, G, N):
+ * each under `withUser` alone, through 0065's `chain_jobs` and `chain_assets`
+ * console policies — from `chain_jobs` alone where the console reads no hand,
+ * settlement or decision.
+ *
+ * AWAITING A MEDIATOR, PROVED BY ITS DECIDED CASE (addendum 1, F): a held
+ * case's engine job stepped aside and nobody has decided; a decided case's
+ * engine job stepped aside and the person's decision raised its own `mediate`
+ * under its verdict. The decided case's yield is planted FIRST, so a read that
+ * counted every yield — R1a's — counts it. The decision's job moving to `done`
+ * keeps it decided; the held case's decision arriving takes it out; the
+ * decision's job taken away puts the decided case back.
+ *
+ * FAILURES, LAST 24 H — THE NUMBER AND THE LIST ARE ONE PREDICATE (addendum
+ * 1, G): the card's count equals the jobs page's `?failures=24h` total, asked
+ * of the same read; a yield is never a failure, a retried job that finished
+ * is one, a job last attempted 25 hours ago is not.
+ *
+ * This describe's own namespace (rule 27): ids `c0b104e0-…`, references
+ * `c0b104e0-…:…`, on-chain ids from `ON_CHAIN_SPANS.consoleReads` above its
+ * R1a describe's three (from + 21).
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("R1b: the queue card's predicates, the jobs read, an operator's chain halves — under withUser, admitted by the seat", () => {
+  const rid = (group: string, n: string) => `c0b104e0-${group}-4000-8000-0000000000${n}`;
+  const T = { x: rid("0001", "01"), y: rid("0001", "02") };
+  const VIEWER = { seated: rid("0002", "01"), unseated: rid("0002", "02") };
+  const ENTITY = { x: rid("0003", "01") };
+  const ASSET = { x1: rid("0004", "01"), x2: rid("0004", "02") };
+  /** Settlements and verdicts, as the gateway keys a `mediate` job: `<settlement>:<verdict>`. */
+  const S = { held: rid("0005", "01"), decided: rid("0005", "02"), yDecided: rid("0005", "03") };
+  const V = { engine: rid("0006", "01"), person: rid("0006", "02"), heldPerson: rid("0006", "03") };
+  const ref = (settlement: string, verdict: string) => `${settlement}:${verdict}`;
+  let owner: Pool;
+  let seam: ChainSeam;
+
+  async function sweepR1b(): Promise<void> {
+    const tenants = Object.values(T);
+    for (const table of ["chain_jobs", "chain_assets", "asset_policies", "assets", "legal_entities"]) {
+      await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenants]);
+    }
+    await owner.query(`delete from tenants where id = any($1::uuid[])`, [tenants]);
+    await owner.query(`delete from platform_seats where user_id = any($1::uuid[])`, [Object.values(VIEWER)]);
+    await owner.query(`delete from users where id = any($1::uuid[])`, [Object.values(VIEWER)]);
+  }
+
+  /** A job, its clock and its attempts as the gateway would have left them. */
+  async function job(tenantId: string, kind: string, domainRef: string, state: string, extra: { next?: string | null; attempts?: number; last?: string | null; created?: string; error?: string | null } = {}) {
+    await owner.query(
+      `insert into chain_jobs (tenant_id, kind, domain_ref, state, next_attempt_at, attempts, last_attempt_at, last_error, created_at)
+       values ($1, $2, $3, $4, ${extra.next ?? "null"}, $5, ${extra.last ?? "null"}, $6, ${extra.created ?? "now()"})`,
+      [tenantId, kind, domainRef, state, extra.attempts ?? 0, extra.error ?? null],
+    );
+  }
+
+  beforeAll(async () => {
+    owner = ownerPool();
+    seam = new ChainSeam();
+    await sweepR1b();
+    await owner.query(`insert into tenants (id, name, slug) values ($1, 'R1b Reads X', 'r1b-reads-x'), ($2, 'R1b Reads Y', 'r1b-reads-y')`, [T.x, T.y]);
+    await owner.query(`insert into users (id, email) values ($1, 'seated@r1b-reads.invalid'), ($2, 'unseated@r1b-reads.invalid')`, [VIEWER.seated, VIEWER.unseated]);
+    await owner.query(`insert into platform_seats (user_id, note) values ($1, 'the R1b reads test')`, [VIEWER.seated]);
+    await owner.query(
+      `insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref) values ($1, $2, 'R1b Reads X Ltd', 'company', 'GB', 'C0B104E1')`,
+      [ENTITY.x, T.x],
+    );
+    await owner.query(
+      `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply) values ($1, $2, $3, 'R1b Reads X1', 'equity_share', 100), ($4, $2, $3, 'R1b Reads X2', 'equity_share', 100)`,
+      [ASSET.x1, T.x, ENTITY.x, ASSET.x2],
+    );
+    await plantDefaultPolicies(owner, [T.x]);
+    // THE DECOY FIRST: the decided case's engine job stepped aside — every yield's reader would count it.
+    await job(T.x, "mediate", ref(S.decided, V.engine), "failed", { attempts: 1, last: "now() - interval '2 hours'", created: "now() - interval '3 hours'", error: "mediate job yields — a person's hand" });
+    await job(T.x, "mediate", ref(S.held, V.engine), "failed", { attempts: 1, last: "now() - interval '1 hour'", created: "now() - interval '2 hours'", error: "mediate job yields — a person's hand" });
+    // The decided case's own job, raised by the person's decision under its verdict.
+    await job(T.x, "mediate", ref(S.decided, V.person), "queued", { created: "now() - interval '1 hour'" });
+    // Y — the 24 hours' failures, each kind of row the predicate must tell apart.
+    await job(T.y, "tokenize", "c0b104e0:y-retried-done", "done", { attempts: 3, last: "now() - interval '1 hour'" });
+    await job(T.y, "tokenize", "c0b104e0:y-failing", "failed", { attempts: 1, next: "now() + interval '290 seconds'", last: "now() - interval '10 minutes'", error: "NodeUnreachable" });
+    await job(T.y, "tokenize", "c0b104e0:y-once-done", "done", { attempts: 1, last: "now() - interval '1 hour'" });
+    await job(T.y, "tokenize", "c0b104e0:y-old-retried", "done", { attempts: 2, last: "now() - interval '25 hours'", created: "now() - interval '26 hours'" });
+    await job(T.y, "mediate", ref(S.yDecided, V.engine), "failed", { attempts: 1, last: "now() - interval '1 hour'", error: "mediate job yields — a person's hand" });
+    await job(T.y, "mediate", ref(S.yDecided, V.person), "done", { attempts: 1, last: "now() - interval '30 minutes'" });
+  });
+
+  afterAll(async () => {
+    await sweepR1b();
+    const { rows } = await owner.query(
+      `select (select count(*) from tenants where id::text like 'c0b104e0-%')::int as tenants,
+              (select count(*) from users where id::text like 'c0b104e0-%')::int as users,
+              (select count(*) from chain_jobs where domain_ref like 'c0b104e0%')::int as jobs`,
+    );
+    expect(rows, "this describe leaves nothing behind").toEqual([{ tenants: 0, users: 0, jobs: 0 }]);
+    await owner.end();
+  });
+
+  const standings = async (tenantId: string) =>
+    (await seam.jobsAcrossOperators(VIEWER.seated, { tenantId }, { limit: 100, offset: 0 })).rows.map((row) => [row.domainRef, row.standing]);
+
+  it("awaiting a mediator counts the held case and not the decided one — the decision's own job tells them apart, whatever its state (addendum 1, F)", async () => {
+    const before = (await seam.queueAcrossOperators(VIEWER.seated)).awaitingMediator;
+    // The jobs page names each: the held yield awaiting, the decided yield decided, the decision's job queued.
+    expect(await standings(T.x)).toEqual([
+      [ref(S.decided, V.person), "queued"],
+      [ref(S.held, V.engine), "awaiting"],
+      [ref(S.decided, V.engine), "decided"],
+    ]);
+    const awaiting = await seam.jobsAcrossOperators(VIEWER.seated, { standing: "awaiting", tenantId: T.x }, { limit: 100, offset: 0 });
+    expect(awaiting.rows.map((row) => row.domainRef)).toEqual([ref(S.held, V.engine)]);
+    expect(awaiting.total).toBe(1);
+
+    // The decision's job lands: still decided — `done` is no yield.
+    await owner.query(`update chain_jobs set state = 'done', attempts = 1, last_attempt_at = now() where domain_ref = $1`, [ref(S.decided, V.person)]);
+    expect((await seam.queueAcrossOperators(VIEWER.seated)).awaitingMediator).toBe(before);
+    // The held case is decided: its decision's job raised — one fewer awaiting.
+    await job(T.x, "mediate", ref(S.held, V.heldPerson), "queued");
+    expect((await seam.queueAcrossOperators(VIEWER.seated)).awaitingMediator).toBe(before - 1);
+    // THE DECIDED CASE WITHOUT ITS DECISION'S JOB reads as awaiting — the job is the whole of the evidence.
+    await owner.query(`delete from chain_jobs where domain_ref = any($1::text[])`, [[ref(S.decided, V.person), ref(S.held, V.heldPerson)]]);
+    expect((await seam.queueAcrossOperators(VIEWER.seated)).awaitingMediator).toBe(before + 1);
+    // Back as planted, for the tests after.
+    await job(T.x, "mediate", ref(S.decided, V.person), "queued", { created: "now() - interval '1 hour'" });
+    expect((await seam.queueAcrossOperators(VIEWER.seated)).awaitingMediator).toBe(before);
+  });
+
+  it("failures, last 24 h: the card's number is the jobs page's ?failures=24h total — one predicate; a retried job that finished counts, a failing one counts, a yield, a single clean attempt and a day-old retry do not (addendum 1, G)", async () => {
+    const queue = await seam.queueAcrossOperators(VIEWER.seated);
+    const listed = await seam.jobsAcrossOperators(VIEWER.seated, { failures24h: true }, { limit: 1, offset: 0 });
+    expect(queue.failuresLast24h, "the number and the list agree").toBe(listed.total);
+    const mine = await seam.jobsAcrossOperators(VIEWER.seated, { failures24h: true, tenantId: T.y }, { limit: 100, offset: 0 });
+    expect(mine.rows.map((row) => row.domainRef).sort()).toEqual(["c0b104e0:y-failing", "c0b104e0:y-retried-done"]);
+    expect(queue.failuresLast24h).toBeGreaterThanOrEqual(2);
+  });
+
+  it("the next retry: the soonest among the failing jobs — Y's, under five minutes away", async () => {
+    const { nextRetryAt } = await seam.queueAcrossOperators(VIEWER.seated);
+    expect(nextRetryAt).not.toBeNull();
+    expect(nextRetryAt!.getTime()).toBeLessThanOrEqual(Date.now() + 290_000);
+  });
+
+  it("jobsAcrossOperators: newest first; by kind; by standing; a page and the total — and nothing for a person with no seat", async () => {
+    const y = await seam.jobsAcrossOperators(VIEWER.seated, { tenantId: T.y }, { limit: 100, offset: 0 });
+    // Newest first by created_at: the day-old retry last.
+    expect(y.rows.at(-1)?.domainRef).toBe("c0b104e0:y-old-retried");
+    expect(y.total).toBe(6);
+    const failing = y.rows.find((row) => row.domainRef === "c0b104e0:y-failing");
+    expect(failing).toMatchObject({ kind: "tokenize", standing: "failed", attempts: 1, lastError: "NodeUnreachable", tenantId: T.y });
+    expect(failing?.nextAttemptAt).toBeInstanceOf(Date);
+    const tokenize = await seam.jobsAcrossOperators(VIEWER.seated, { tenantId: T.y, kind: "mediate" }, { limit: 100, offset: 0 });
+    expect(tokenize.rows.map((row) => row.domainRef).sort()).toEqual([ref(S.yDecided, V.engine), ref(S.yDecided, V.person)].sort());
+    const done = await seam.jobsAcrossOperators(VIEWER.seated, { tenantId: T.y, standing: "done" }, { limit: 100, offset: 0 });
+    expect(done.total).toBe(4);
+    const failedOnly = await seam.jobsAcrossOperators(VIEWER.seated, { tenantId: T.y, standing: "failed" }, { limit: 100, offset: 0 });
+    expect(failedOnly.rows.map((row) => row.domainRef), "a yield is not a failing job").toEqual(["c0b104e0:y-failing"]);
+    // A PAGE: two at a time, the total the filter's.
+    const page = await seam.jobsAcrossOperators(VIEWER.seated, { tenantId: T.y }, { limit: 2, offset: 2 });
+    expect(page.rows).toHaveLength(2);
+    expect(page.total).toBe(6);
+    expect(page.rows.map((row) => row.domainRef)).toEqual(y.rows.slice(2, 4).map((row) => row.domainRef));
+
+    expect(await seam.jobsAcrossOperators(VIEWER.unseated, {}, { limit: 100, offset: 0 })).toEqual({ rows: [], total: 0 });
+  });
+
+  it.runIf(UNDER_GATE)("chainHalvesOf: one operator's halves by domain asset id — the id, the code, the burst's state; nothing for a person with no seat", async () => {
+    await plantChainHalf(owner, { tenantId: T.x, assetId: ASSET.x1, onChainAssetId: ON_CHAIN_SPANS.consoleReads.from + 21 });
+    const halves = await seam.chainHalvesOf(VIEWER.seated, T.x);
+    expect([...halves.keys()]).toEqual([ASSET.x1]);
+    expect(halves.get(ASSET.x1)).toEqual({ onChainAssetId: ON_CHAIN_SPANS.consoleReads.from + 21, code: `ZZ${ON_CHAIN_SPANS.consoleReads.from + 21}`, burstState: "complete" });
+    expect((await seam.chainHalvesOf(VIEWER.seated, T.y)).size).toBe(0);
+    expect((await seam.chainHalvesOf(VIEWER.unseated, T.x)).size).toBe(0);
   });
 });

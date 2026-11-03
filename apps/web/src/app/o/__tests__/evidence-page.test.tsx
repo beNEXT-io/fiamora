@@ -477,23 +477,24 @@ describe("desk chore 7 — the evidence page: the gate, the head, the burst, the
     expect(html).not.toContain("<form");
   });
 
-  it("the burst — the steps in the chain's order, the block through num with the stored hash beneath, the first observation as ISO with a correction beneath it, the extrinsic, the link by number; the events beneath; the decoy's evidence nowhere (rule 16)", async () => {
+  it("the burst — the steps in the chain's order, the block through num with the stored hash beneath, the first observation in the clock with seconds with a correction beneath it, the extrinsic, the link by number; the events beneath; the decoy's evidence nowhere (rule 16)", async () => {
     const burst = card(await open("martin", SLUG.halford, ASSET.b), EVIDENCE_WORDS.burst);
     expect(burst, "the burst's card").not.toBeNull();
     const table = tableOf(burst as string);
     expect(table?.heads).toEqual([...EVIDENCE_WORDS.burstColumns]);
+    // R1b (stop 1; addendum 1, E): the evidence page's rows take the clock with seconds — §2a rule 6 as amended.
     expect(table?.rows.map((row) => row.cells)).toEqual([
-      ["register_accounts", `26,112,598 block hash ${short(BURST[0].hash)}`, "2026-10-02T20:17:56Z", short(BURST[0].extrinsic), EVIDENCE_WORDS.subscan],
-      ["create_asset", `26,112,601 block hash ${short(BURST[1].hash)}`, "2026-10-02T20:18:13Z", short(BURST[1].extrinsic), EVIDENCE_WORDS.subscan],
+      ["register_accounts", `26,112,598 block hash ${short(BURST[0].hash)}`, "2 Oct 2026, 20:17:56 UTC", short(BURST[0].extrinsic), EVIDENCE_WORDS.subscan],
+      ["create_asset", `26,112,601 block hash ${short(BURST[1].hash)}`, "2 Oct 2026, 20:18:13 UTC", short(BURST[1].extrinsic), EVIDENCE_WORDS.subscan],
       // THE CORRECTION: the latest row's hash, the first observation leading, the correction beneath it.
       [
         "register_account_assets",
         `26,112,604 block hash ${short(BURST[3].hash)}`,
-        "2026-10-02T20:18:32Z corrected 2026-10-02T20:19:40Z · 1 earlier row superseded",
+        "2 Oct 2026, 20:18:32 UTC corrected 2 Oct 2026, 20:19:40 UTC · 1 earlier row superseded",
         short(BURST[3].extrinsic),
         EVIDENCE_WORDS.subscan,
       ],
-      ["mint_asset", `26,112,612 block hash ${short(BURST[4].hash)}`, "2026-10-02T20:19:20Z", EVIDENCE_WORDS.extrinsicNotRecorded, EVIDENCE_WORDS.subscan],
+      ["mint_asset", `26,112,612 block hash ${short(BURST[4].hash)}`, "2 Oct 2026, 20:19:20 UTC", EVIDENCE_WORDS.extrinsicNotRecorded, EVIDENCE_WORDS.subscan],
     ]);
     // THE INDEPENDENT WITNESS, BY NUMBER — never by the stored hash.
     expect(table?.rows.map((row) => hrefsOf(row.html))).toEqual(
@@ -534,22 +535,25 @@ describe("desk chore 7 — the evidence page: the gate, the head, the burst, the
       "worker heartbeat",
       // CHAIN CHORE 3 (the order §0.7): the watcher, beside the pulse.
       "watcher",
-      "replica root",
-      "account root age",
-      "asset root age",
+      // R1b (stop 1): the founder's names for the replica's root and its two ages.
+      "registers",
+      "accounts register age",
+      "assets register age",
       "jobs",
     ]);
     const value = (key: string) => record.find(([k]) => k === key)?.[1];
+    /** An exact duration as the page writes one: hours, minutes and seconds, each where it is not zero. */
+    const exact = String.raw`(?:\d+ h )?(?:\d+ min )?\d+ s|(?:\d+ h )?\d+ min|\d+ h`;
     expect(value("watcher"), "a fresh pulse and no halt").toBe("running");
-    expect(value("version pair")).toBe("spec 8001020 · vendored 8001020 · dart 76f766f7 — by serve at 2026-10-13T16:23:58Z");
+    expect(value("version pair")).toBe("chain: 8001020 · gateway: 8001020 · dart protocol 76f766f7 · at 13 Oct 2026, 16:23:58 UTC");
     expect(value("issuer account")).toBe(short(KEY.account));
     expect(value("issuer encryption")).toBe(short(KEY.encryption));
     expect(value("seat 0")).toBe(`mediator + auditor · ${short(KEY.seat)}`);
     expect(value("free seats")).toBe("1 of 2 free (bring-your-own auditor or regulator)");
-    expect(value("worker heartbeat")).toMatch(/^alive — last seen \d+s ago$/);
-    expect(value("replica root")).toBe("matches the chain's published root · last synced block 26,419,755");
-    expect(value("account root age")).toMatch(/^\d+s of 172800s \(112s at the last heartbeat, \d+s ago\)$/);
-    expect(value("asset root age")).toMatch(/^\d+s of 86400s \(532s at the last heartbeat, \d+s ago\)$/);
+    expect(value("worker heartbeat")).toMatch(new RegExp(`^alive — last seen (?:${exact}) ago$`));
+    expect(value("registers")).toBe("chain: matches · gateway's copy at block 26,419,755");
+    expect(value("accounts register age")).toMatch(new RegExp(`^(?:${exact}) of 48 h \\(1 min 52 s at the last heartbeat, (?:${exact}) ago\\)$`));
+    expect(value("assets register age")).toMatch(new RegExp(`^(?:${exact}) of 24 h \\(8 min 52 s at the last heartbeat, (?:${exact}) ago\\)$`));
     expect(value("jobs")).toBe("0 queued · 0 failing · nothing queued");
     for (const decoy of [KEY.decoyAccount, KEY.decoyEncryption, KEY.decoySeat]) expect(keys).not.toContain(short(decoy));
   });

@@ -774,6 +774,16 @@ export function clock(d: Date): string {
 }
 
 /**
+ * THE CLOCK WITH SECONDS (SPEC-0005 R1b, stop 1; the charter's §2a rule 6 as
+ * amended at 0.2.32): `1 Nov 2026, 16:13:00 UTC` — `clock`'s form with the
+ * second, for the console's cards and the evidence page's rows.
+ */
+export function clockSeconds(d: Date): string {
+  void d;
+  throw new Error("R1b, COMMIT 0: clockSeconds is commit 1's");
+}
+
+/**
  * A NUMBER, ITS THOUSANDS GROUPED (desk chore 5, §3.2): `0` · `999` · `1,000`
  * · `1,234,567` — a bigint or a whole number, grouped by a regex rather than a
  * locale so it reads the same on every machine. A fraction refuses: no number
@@ -1877,6 +1887,22 @@ export interface ToneLine {
   tone: LineTone;
 }
 
+/**
+ * A RECORD'S ROW WHOSE TONE CHANGES WITHIN IT (SPEC-0005 R1b, stop 1; addendum
+ * 1, C): one or two lines, each a list of spans — a `ToneLine` each — so the
+ * `MISMATCH: …` sentence alone is amber in a row that is otherwise plain, and
+ * an age's parenthetical muted beside it. The console's gateway card and the
+ * evidence page's keys draw one shape (`TonedRow`, rule 9); a row of one tone
+ * is one line of one span (`toneRow`).
+ */
+export interface ToneRow {
+  key: string;
+  lines: readonly (readonly ToneLine[])[];
+}
+
+/** A row of one tone: one line, one span. */
+export const toneRow = (key: string, line: ToneLine): ToneRow => ({ key, lines: [[line]] });
+
 /** THE ON CHAIN CARD'S WORDS (the brief §3.1, §3.9; addendum 1, A4, A6): its title, its link, its four keys, its fixed sentences. */
 export const ON_CHAIN_WORDS = {
   title: "On chain",
@@ -1976,6 +2002,17 @@ export function durationWords(ms: number): string {
   const hours = Math.floor(minutes / 60);
   if (hours < 48) return `${hours} h`;
   return `${Math.floor(hours / 24)} d`;
+}
+
+/**
+ * A DURATION IN EXACT UNITS (SPEC-0005 R1b, stop 1): hours, minutes and
+ * seconds, each shown only where it is not zero — `44 s`, `7 min 26 s`,
+ * `1 h 3 min 10 s`, `48 h` — never days, never rounded; `0 s` for none.
+ * Beside `durationWords`, which stays coarse for the places that use it.
+ */
+export function exactDuration(seconds: number): string {
+  void seconds;
+  throw new Error("R1b, COMMIT 0: exactDuration is commit 1's");
 }
 
 /** Where the aside's facts are as of: the block synced, or that none is yet. */
@@ -2364,7 +2401,7 @@ export interface EvidenceBurstRow {
 /** The evidence page, finished on the server: the burst, the keys and the service, the settlements. */
 export interface EvidenceView {
   burst: { rows: readonly EvidenceBurstRow[]; events: readonly string[] };
-  keys: readonly ({ key: string } & ToneLine)[];
+  keys: readonly ToneRow[];
   settlements: readonly { key: string; status: SettlementState; chain: string; order: string; reference: string }[];
 }
 
@@ -2373,10 +2410,11 @@ export interface EvidenceView {
  * console's gateway card's: the pair in words, amber on a MISMATCH, or *not
  * recorded — why*. Lifted out of `evidenceView` so the two pages say one text.
  */
-export function versionPairRow(observed: ServiceObservation | null): { key: string } & ToneLine {
+export function versionPairRow(observed: ServiceObservation | null): ToneRow {
+  // R1b, COMMIT 0: today's words in the new shape — the founder's are commit 1's.
   return observed?.runtimeSpecVersion != null && observed.dartRev
-    ? { key: EVIDENCE_WORDS.keyRows.versionPair, text: versionPairLine(observed), tone: mismatched(observed) ? "amber" : "plain" }
-    : { key: EVIDENCE_WORDS.keyRows.versionPair, text: notRecorded(EVIDENCE_WORDS.why.versionPair), tone: "muted" };
+    ? toneRow(EVIDENCE_WORDS.keyRows.versionPair, { text: versionPairLine(observed), tone: mismatched(observed) ? "amber" : "plain" })
+    : toneRow(EVIDENCE_WORDS.keyRows.versionPair, { text: notRecorded(EVIDENCE_WORDS.why.versionPair), tone: "muted" });
 }
 
 /**
@@ -2385,20 +2423,21 @@ export function versionPairRow(observed: ServiceObservation | null): { key: stri
  * amber, with its block and sentence), and the replica root — its agreement
  * and the last synced block — with the two roots' ages against their windows.
  */
-export function workerRows(observed: ServiceObservation | null, now: Date): ({ key: string } & ToneLine)[] {
+export function workerRows(observed: ServiceObservation | null, now: Date): ToneRow[] {
+  // R1b, COMMIT 0: today's words in the new shape — the founder's are commit 1's.
   const named = EVIDENCE_WORDS.keyRows;
-  const rows: ({ key: string } & ToneLine)[] = [
-    { key: named.workerHeartbeat, ...heartbeatLine(observed?.heartbeatAt ?? null, now) },
-    { key: named.watcher, ...watcherLine(observed, now) },
+  const rows: ToneRow[] = [
+    toneRow(named.workerHeartbeat, heartbeatLine(observed?.heartbeatAt ?? null, now)),
+    toneRow(named.watcher, watcherLine(observed, now)),
   ];
   if (observed === null || observed.rootMatches === null) {
-    rows.push({ key: named.replicaRoot, text: notRecorded(EVIDENCE_WORDS.why.replica), tone: "muted" });
+    rows.push(toneRow(named.replicaRoot, { text: notRecorded(EVIDENCE_WORDS.why.replica), tone: "muted" }));
     return rows;
   }
   rows.push(
-    { key: named.replicaRoot, ...replicaLine(observed) },
-    { key: named.accountRootAge, ...rootAgeLine(observed.accountRootAgeSeconds, ACCOUNT_ROOT_WINDOW, observed.heartbeatAt, now) },
-    { key: named.assetRootAge, ...rootAgeLine(observed.assetRootAgeSeconds, ASSET_ROOT_WINDOW, observed.heartbeatAt, now) },
+    toneRow(named.replicaRoot, replicaLine(observed)),
+    toneRow(named.accountRootAge, rootAgeLine(observed.accountRootAgeSeconds, ACCOUNT_ROOT_WINDOW, observed.heartbeatAt, now)),
+    toneRow(named.assetRootAge, rootAgeLine(observed.assetRootAgeSeconds, ASSET_ROOT_WINDOW, observed.heartbeatAt, now)),
   );
   return rows;
 }
@@ -2418,24 +2457,24 @@ export function evidenceView(panel: ChainPanelView, now: Date): EvidenceView {
   const named = EVIDENCE_WORDS.keyRows;
   const why = EVIDENCE_WORDS.why;
 
-  const keys: ({ key: string } & ToneLine)[] = [];
+  const keys: ToneRow[] = [];
   keys.push(versionPairRow(observed));
   if (issuerKeys) {
     keys.push(
-      { key: named.issuerAccount, text: truncate(issuerKeys.accountKey), tone: "plain" },
-      { key: named.issuerEncryption, text: truncate(issuerKeys.encryptionKey), tone: "plain" },
+      toneRow(named.issuerAccount, said(truncate(issuerKeys.accountKey))),
+      toneRow(named.issuerEncryption, said(truncate(issuerKeys.encryptionKey))),
     );
   } else {
-    keys.push({ key: named.issuerAccount, text: notRecorded(why.issuerAccount), tone: "muted" });
+    keys.push(toneRow(named.issuerAccount, said(notRecorded(why.issuerAccount), "muted")));
   }
   if (seats.length === 0) {
-    keys.push({ key: named.seats, text: notRecorded(why.seats), tone: "muted" });
+    keys.push(toneRow(named.seats, said(notRecorded(why.seats), "muted")));
   } else {
-    for (const seat of seats) keys.push({ key: `seat ${seat.seatIndex}`, text: `${roleOf(seat)} · ${truncate(seat.encryptionKey)}`, tone: "plain" });
-    keys.push({ key: named.freeSeats, text: freeSeatsLine(seats.length, maxSeats), tone: "plain" });
+    for (const seat of seats) keys.push(toneRow(`seat ${seat.seatIndex}`, said(`${roleOf(seat)} · ${truncate(seat.encryptionKey)}`)));
+    keys.push(toneRow(named.freeSeats, said(freeSeatsLine(seats.length, maxSeats))));
   }
   keys.push(...workerRows(observed, now));
-  keys.push({ key: named.jobs, text: jobsLine(health), tone: "plain" });
+  keys.push(toneRow(named.jobs, said(jobsLine(health))));
 
   return {
     // THE ONE ROW-MAKER, the case page's too (desk chore 8a, the order §0.4; rule 9).

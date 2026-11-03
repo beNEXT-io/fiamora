@@ -3,21 +3,27 @@ import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { readConsoleGateway, readConsoleHome } from "@/modules/platform";
 import { Card, RecordList } from "@/app/o/_components/shared";
-import { Toned } from "@/app/o/_components/toned";
-import { num } from "@/app/o/_components/words";
+import { TonedRow } from "@/app/o/_components/toned";
 import { consoleAt } from "./_components/console-reads";
-import { CONSOLE_WORDS, gatewayCard, queueRows } from "./_components/words";
+import { CardRows } from "./_components/card-rows";
+import { CONSOLE_PATHS, CONSOLE_WORDS, gatewayCard, platformCard, queueCard } from "./_components/words";
 
 /**
- * THE CONSOLE'S HOME (SPEC-0005 R1a, stop 5; the charter's P-1): the gateway
- * per instance — the Desk's findings, then the evidence page's rows: the
- * version pair, the pulse and its age, the watcher (the halt, amber, with its
- * block and sentence), the replica root and the last synced block — the queue
- * across every operator in five numbers, the operators' count with the way to
- * them, and the live platform seats' count (the seats' page is R1b's). Every
- * number counted in the request that draws it.
+ * THE CONSOLE'S HOME (SPEC-0005 R1a, stop 5; R1b, stops 1–3; the charter's
+ * P-1): three cards, in the founder's sentences.
  *
- * Rendered on demand, never prerendered: it is the platform's state now.
+ *   - THE GATEWAY, one block per continuous worker: the version pair, the
+ *     pulse, the watcher, the registers and their two ages — the evidence
+ *     page's own rows, each finding amber in its own row (addendum 1, B).
+ *   - THE QUEUE across every operator: queued, running, failed with the next
+ *     retry, awaiting a mediator, the oldest queued, the failures of the last
+ *     24 hours with the way to them.
+ *   - THE PLATFORM: operators, assets, marketplaces, people, the live
+ *     platform seats and the last operator created, with the way to the
+ *     Operators register.
+ *
+ * Every number counted in the request that draws it; rendered on demand,
+ * never prerendered: it is the platform's state now.
  */
 export const dynamic = "force-dynamic";
 
@@ -44,16 +50,7 @@ export default async function ConsoleHomePage() {
             return (
               <section key={card.instance} aria-label={card.instance} className="flex flex-col gap-2">
                 <h3 className="font-semibold">{card.instance}</h3>
-                {card.findings.length > 0 ? (
-                  <ul className="flex flex-col gap-1">
-                    {card.findings.map((finding) => (
-                      <li key={finding} className="text-amber-800">
-                        {finding}
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-                <RecordList rows={card.rows.map((row) => [row.key, <Toned key={row.key} line={row} />] as const)} />
+                <RecordList keyWidth="w-40" rows={card.rows.map((row) => [row.key, <TonedRow key={row.key} row={row} />] as const)} />
               </section>
             );
           })
@@ -61,22 +58,18 @@ export default async function ConsoleHomePage() {
       </Card>
 
       <Card title={CONSOLE_WORDS.queue}>
-        <RecordList rows={queueRows(gateway.queue)} keyWidth="w-40" />
+        <CardRows rows={queueCard(gateway.queue, now)} />
       </Card>
 
       <Card
-        title={CONSOLE_WORDS.operatorsCard}
+        title={CONSOLE_WORDS.platformCard}
         aside={
-          <a href="/console/operators" className="underline underline-offset-4">
+          <a href={CONSOLE_PATHS.operators} className="underline underline-offset-4">
             {CONSOLE_WORDS.operators}
           </a>
         }
       >
-        <p className="text-2xl font-semibold">{num(home.operators)}</p>
-      </Card>
-
-      <Card title={CONSOLE_WORDS.platformSeats}>
-        <p className="text-2xl font-semibold">{num(home.platformSeats)}</p>
+        <CardRows rows={platformCard(home)} />
       </Card>
     </main>
   );

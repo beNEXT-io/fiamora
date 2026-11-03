@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Card, RecordList } from "./shared";
 import { Table, stackedCell, type TableColumn } from "./table";
-import { Toned } from "./toned";
+import { TonedRow } from "./toned";
 import { EVIDENCE_WORDS, type EvidenceView } from "./words";
 
 /**
@@ -104,7 +104,7 @@ export function EvidenceBurst({
 export function EvidenceKeys({ rows }: { rows: EvidenceView["keys"] }): ReactNode {
   return (
     <Card title={EVIDENCE_WORDS.keys}>
-      <RecordList rows={rows.map((row) => [row.key, <Toned key={row.key} line={row} />] as const)} />
+      <RecordList rows={rows.map((row) => [row.key, <TonedRow key={row.key} row={row} />] as const)} />
     </Card>
   );
 }

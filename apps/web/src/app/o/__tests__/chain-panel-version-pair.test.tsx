@@ -82,23 +82,28 @@ describe("the evidence page renders the version pair with its vendored half", ()
     throw new Error(`no ${key} row`);
   }
 
-  it("shows the pair, the vendored spec, the writer and the pair's own clock", () => {
+  it("shows the pair — the chain's half, the gateway's, the dart protocol and the pair's own clock — in the founder's words; its author no longer shown (R1b, stop 1)", () => {
     const html = render({});
-    expect(row(html, "version pair").value).toBe("spec 8001010 · vendored 8001010 · dart bbfb31e3 — by watch-once at 2026-09-11T20:20:00Z");
+    expect(row(html, "version pair").value).toBe("chain: 8001010 · gateway: 8001010 · dart protocol bbfb31e3 · at 11 Sep 2026, 20:20:00 UTC");
     expect(html).not.toContain("MISMATCH");
+    expect(html).not.toContain("watch-once");
   });
 
-  it("reads a mismatch in words — the boundary a hand drive could not see — in amber", () => {
+  it("reads a mismatch in words — the boundary a hand drive could not see — the sentence amber, the protocol and its clock on a line beneath", () => {
     const pair = row(render({ vendoredSpecVersion: 8001000, versionPairBy: "emit-signer-json" }), "version pair");
-    // THE PAIR THAT DIVERGES MOST (rule 20): the two specs differ, and the line
+    // THE PAIR THAT DIVERGES MOST (rule 20): the two specs differ, and the row
     // says so in a word an operator cannot read past.
-    expect(pair.value).toBe("MISMATCH: spec 8001010 · vendored 8001000 · dart bbfb31e3 — by emit-signer-json at 2026-09-11T20:20:00Z");
-    expect(pair.markup).toContain("text-amber-800");
+    expect(pair.value).toBe(
+      "chain: 8001010 · gateway: 8001000 — MISMATCH: gateway halted. Contact technical support. dart protocol bbfb31e3 · at 11 Sep 2026, 20:20:00 UTC",
+    );
+    // The sentence alone in amber — the halves before it plain.
+    expect(pair.markup).toMatch(/<span class="text-amber-800">MISMATCH: gateway halted\. Contact technical support\.<\/span>/);
+    expect(pair.markup).not.toMatch(/<span class="text-amber-800">chain:/);
   });
 
-  it("still renders a pair written before the vendored half existed", () => {
+  it("still renders a pair written before the vendored half existed — `gateway: not recorded`, no MISMATCH, no clock", () => {
     const html = render({ vendoredSpecVersion: null, versionPairAt: null, versionPairBy: null });
-    expect(row(html, "version pair").value).toBe("spec 8001010 · vendored (not recorded) · dart bbfb31e3");
+    expect(row(html, "version pair").value).toBe("chain: 8001010 · gateway: not recorded · dart protocol bbfb31e3");
     expect(html).not.toContain("MISMATCH");
   });
 

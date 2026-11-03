@@ -32,6 +32,7 @@ import type {
   AssetSettlementLegView,
   AssetSettlementView,
   ChainAssetView,
+  ChainHalfRead,
   ChainPanelView,
   ChainPartyRef,
   EvidenceRow,
@@ -40,6 +41,8 @@ import type {
   HoldingsView,
   IngestedSettlementView,
   InterpreterCursor,
+  JobsFilter,
+  JobsRead,
   JudgedExternalView,
   JudgedLegView,
   LaidHand,
@@ -308,6 +311,14 @@ function wholeSecondsSince(at: Date | null): number | null {
 
 /** A count from Postgres — `count(*)` arrives as text — as a whole number. */
 const whole = (value: string | null | undefined): number => Number.parseInt(value ?? "0", 10);
+
+/**
+ * THE OUTBOX'S NINE KINDS, AS THE TABLE DECLARES THEM (SPEC-0005 R1b, stop 6):
+ * the jobs page's kind filter. Read from `chain_jobs.kind`'s own enum — the
+ * schema's list, which the table's CHECK carries — never retyped: `errors.ts`'
+ * `JOB_KINDS` names seven and has not followed `affirm` and `counter_update`.
+ */
+export const CHAIN_JOB_KINDS: readonly string[] = chainJobs.kind.enumValues;
 
 export class ChainSeam {
   /* NO CONSTRUCTOR PARAMETER — the wire protocol retired (#105).
@@ -1700,13 +1711,15 @@ export class ChainSeam {
    * the desk's to finish, chain chore 4's shape), and the oldest queued age.
    */
   async queueAcrossOperators(viewerUserId: string): Promise<QueueAcross> {
+    // R1b, COMMIT 0: R1a's counts under the new names — every yield counted, decided or not; the 24 hours and the
+    // soonest retry unread. Commit 1 answers both.
     return withUser(viewerUserId, async (tx) => {
       const [counts] = await tx
         .select({
           queued: sql<string>`count(*) filter (where ${chainJobs.state} = 'queued')`,
           running: sql<string>`count(*) filter (where ${chainJobs.state} = 'running')`,
-          failedRetrying: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`,
-          failedForHand: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is null)`,
+          failed: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`,
+          yielded: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is null)`,
         })
         .from(chainJobs);
       const [oldest] = await tx
@@ -1718,11 +1731,34 @@ export class ChainSeam {
       return {
         queued: whole(counts?.queued),
         running: whole(counts?.running),
-        failedRetrying: whole(counts?.failedRetrying),
-        failedForHand: whole(counts?.failedForHand),
-        oldestQueuedAgeSeconds: wholeSecondsSince(oldest?.createdAt ?? null),
+        failed: whole(counts?.failed),
+        awaitingMediator: whole(counts?.yielded),
+        failuresLast24h: 0,
+        oldestQueuedAt: oldest?.createdAt ?? null,
+        nextRetryAt: null,
       };
     });
+  }
+
+  /**
+   * EVERY OPERATOR'S JOBS, NEWEST FIRST (SPEC-0005 R1b, stop 6; addendum 1, G,
+   * N): a page of them, filtered by standing, kind, operator or the 24 hours'
+   * failures, with how many the filter matched — under `withUser` alone,
+   * through 0065's `chain_jobs` console policy. The rows carry their tenant
+   * ids; `platform` names the operators.
+   */
+  async jobsAcrossOperators(viewerUserId: string, filter: JobsFilter, page: { limit: number; offset: number }): Promise<JobsRead> {
+    void viewerUserId;
+    void filter;
+    void page;
+    throw new Error("R1b, COMMIT 0: jobsAcrossOperators is commit 2's");
+  }
+
+  /** ONE OPERATOR'S CHAIN HALVES, by domain asset id (SPEC-0005 R1b, stop 5) — read here so `platform` never reads `chain_assets` (rule 5). */
+  async chainHalvesOf(viewerUserId: string, tenantId: string): Promise<Map<string, ChainHalfRead>> {
+    void viewerUserId;
+    void tenantId;
+    throw new Error("R1b, COMMIT 0: chainHalvesOf is commit 2's");
   }
 
   /** EACH OPERATOR'S OPEN JOBS, by tenant: queued, running, and failed with a retry scheduled — never done, never a hand's. */
