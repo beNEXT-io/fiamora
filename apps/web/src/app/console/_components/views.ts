@@ -7,7 +7,7 @@
  */
 import { CHAIN_JOB_KINDS, type JobRead } from "@/modules/chain";
 import type { ConsoleJobs, OperatorPage, OperatorRow } from "@/modules/platform";
-import { type HiddenField, type StackedCell, type ToneLine, chainAssetCell, clockSeconds, count, num } from "@/app/o/_components/words";
+import { type HiddenField, type StackedCell, type ToneLine, clockSeconds, count, num } from "@/app/o/_components/words";
 import { pageNumberOf, pageOf, queryValue as one } from "@/app/o/_components/register";
 import {
   OPERATOR_SHOWS,
@@ -31,6 +31,8 @@ import {
   createdCell,
   operatorCreatedBanner,
   personWords,
+  shortReference,
+  tokenisationWords,
 } from "./words";
 
 /** A figure's cell: the number, greyed where it is zero (the founder's register). */
@@ -192,7 +194,8 @@ export interface JobRowView {
   key: string;
   operator: { text: string; href: string } | null;
   kind: string;
-  reference: string;
+  /** The reference short — its first eight, a mediation's each half's — and whole as the cell's hover title. */
+  reference: { text: string; title: string };
   state: ToneLine;
   attempts: string;
   lastAttempt: string;
@@ -208,7 +211,7 @@ export function jobRowView(job: JobRead, operator: { name: string; slug: string 
     key: job.id,
     operator: operator === null ? null : { text: operator.name, href: consoleOperatorPath(operator.slug) },
     kind: job.kind,
-    reference: job.domainRef,
+    reference: { text: shortReference(job.kind, job.domainRef), title: job.domainRef },
     state: standingWords(job),
     attempts: num(job.attempts),
     lastAttempt: at(job.lastAttemptAt),
@@ -273,17 +276,23 @@ export function jobsView(jobs: ConsoleJobs, state: JobsState): JobsView {
 export interface OperatorPageView {
   title: string;
   keys: (readonly [string, string])[];
-  assets: { rows: { key: string; cells: [string, string, string, string] }[] } | { empty: string };
+  /** Each asset: its name, supply and currency, then its chain half in three — Chain id, Code, Tokenisation. */
+  assets: { rows: { key: string; cells: [string, string, string, string, string, string] }[] } | { empty: string };
   marketplaces: { rows: { key: string; cells: [string, string] }[] } | { empty: string };
   people: { rows: { key: string; cells: [string, string, string[]] }[] } | { empty: string };
   /** Its jobs — and where it has more than the page shows, the cut said and the way to all of them on the jobs page. */
   jobs: { rows: JobRowView[]; more: { line: string; href: string } | null } | { empty: string };
 }
 
-/** An asset's chain half: `#41 · P7EVSZXN4G · burst complete`, or *not tokenised* where it has no id. */
-function chainHalfCell(chain: OperatorPage["assets"][number]["chain"]): string {
-  if (chain === null || chain.onChainAssetId === null) return OPERATOR_PAGE_WORDS.notTokenised;
-  return `${chainAssetCell({ onChainAssetId: chain.onChainAssetId, code: chain.code })} · burst ${chain.burstState}`;
+/**
+ * AN ASSET'S CHAIN HALF IN THREE CELLS (the founder at the walk): its chain
+ * id (`#41`, or `—` before the chain has given one), its code (`—` where there
+ * is no chain row), and its tokenisation in his words — *not started* where
+ * there is no row.
+ */
+function chainHalfCells(chain: OperatorPage["assets"][number]["chain"]): [string, string, string] {
+  if (chain === null) return ["—", "—", tokenisationWords(null)];
+  return [chain.onChainAssetId === null ? "—" : `#${chain.onChainAssetId}`, chain.code, tokenisationWords(chain.burstState)];
 }
 
 export function operatorPageView(page: OperatorPage): OperatorPageView {
@@ -302,7 +311,7 @@ export function operatorPageView(page: OperatorPage): OperatorPageView {
     assets:
       page.assets.length === 0
         ? { empty: OPERATOR_PAGE_WORDS.noAssets }
-        : { rows: page.assets.map((asset) => ({ key: asset.id, cells: [asset.name, num(asset.totalSupply), asset.currency, chainHalfCell(asset.chain)] })) },
+        : { rows: page.assets.map((asset) => ({ key: asset.id, cells: [asset.name, num(asset.totalSupply), asset.currency, ...chainHalfCells(asset.chain)] })) },
     marketplaces:
       page.marketplaces.length === 0
         ? { empty: OPERATOR_PAGE_WORDS.noMarketplaces }

@@ -86,13 +86,16 @@ function drawn(cell: Cell): ReactNode {
  * facts a line each, and beneath them, muted, what qualifies them — the
  * evidence page's block and its hash, the Settlements tab's clock and its
  * kind, the Audit tab's subject and its reference. Three tables draw it, so it
- * is the component's.
+ * is the component's. A cell marked `oneLine` keeps each line unwrapped — the
+ * console register's clock (R1b) — and its muted lines beneath still wrap.
  */
 export function stackedCell(cell: StackedCell): ReactNode {
   return (
     <span className="flex flex-col">
       {cell.lines.map((line, i) => (
-        <span key={`line-${i}`}>{line}</span>
+        <span key={`line-${i}`} className={cell.oneLine ? "whitespace-nowrap" : undefined}>
+          {line}
+        </span>
       ))}
       {cell.beneath.map((line, i) => (
         <span key={`beneath-${i}`} className="text-neutral-600">

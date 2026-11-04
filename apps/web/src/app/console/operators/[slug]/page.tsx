@@ -13,13 +13,14 @@ import { OPERATOR_PAGE_WORDS } from "../../_components/words";
  * AN OPERATOR'S OWN PAGE IN THE CONSOLE (SPEC-0005 R1b, stop 5; ruling 5;
  * addendum 1, I; P-4) — read-only, in the console's shell: the register's row
  * as a key table, then the operator's assets with their supply, denomination
- * and chain half, its marketplaces, its people with their roles and seats,
- * and its jobs. NO LINK INTO `/o/[slug]`: the console reads an operator, it
- * never enters one.
+ * and chain half — its chain id, its code and its tokenisation, a column each
+ * (the founder at the walk) — its marketplaces, its people with their roles
+ * and seats, and its jobs. NO LINK INTO `/o/[slug]`: the console reads an
+ * operator, it never enters one.
  *
- * THE ENTITY GAP, SAID: an asset's legal entity has no console read until
- * R1c's 0066, so the Assets card carries one muted line saying so, never an
- * entity's name.
+ * THE ISSUERS' GAP, SAID: an asset's issuer has no console read until R1c's
+ * 0066, so the Assets card carries one muted line saying so — *issuers not
+ * shown yet* — never an issuer's name.
  *
  * A slug nobody holds — or no live platform seat — is the 404, whose own
  * not-found says which sentence to whom.
@@ -49,7 +50,7 @@ export default async function ConsoleOperatorPage({ params }: { params: Promise<
             rows={view.assets.rows.map((row) => ({ key: row.key, cells: row.cells }))}
           />
         )}
-        <p className="text-sm text-neutral-600">{OPERATOR_PAGE_WORDS.entityGap}</p>
+        <p className="text-sm text-neutral-600">{OPERATOR_PAGE_WORDS.issuersGap}</p>
       </Card>
       <Card title={OPERATOR_PAGE_WORDS.marketplaces}>
         {"empty" in view.marketplaces ? (

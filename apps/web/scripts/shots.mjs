@@ -4267,9 +4267,10 @@ const R1B_PEOPLE = [
         name: "r1b-04-sam-console-operator-halford-demo",
         path: () => "/console/operators/halford-demo",
         status: 200,
-        contains: ["Halford Demo Ltd", "halford-demo", A, B, "not tokenised", "entity names arrive with the custody page", "Martin H.", "No jobs."],
-        // THE CONSOLE READS AN OPERATOR, IT NEVER ENTERS ONE (P-4) — and the entities' names wait for R1c's 0066.
-        never: ['href="/o/', "/o/halford-demo", RIVERSIDE, WALKTHROUGH],
+        // The chain half in three columns, each of the plain fixture's assets not started; the issuers' gap said (the founder at the walk).
+        contains: ["Halford Demo Ltd", "halford-demo", A, B, "Chain id", "Code", "Tokenisation", "not started", "issuers not shown yet", "Martin H.", "No jobs."],
+        // THE CONSOLE READS AN OPERATOR, IT NEVER ENTERS ONE (P-4) — the issuers wait for R1c's 0066 — and `not tokenised` retired.
+        never: ['href="/o/', "/o/halford-demo", RIVERSIDE, WALKTHROUGH, "not tokenised"],
       },
       {
         name: "r1b-05-sam-console-jobs-awaiting",
@@ -4279,9 +4280,11 @@ const R1B_PEOPLE = [
         contains: [
           "Jobs",
           "awaiting a mediator",
-          `${R1B_CASES.held.settlement}:${R1B_CASES.held.engine}`,
+          // The reference short — each half's first eight — and whole in its hover title (the founder at the walk).
+          `${R1B_CASES.held.settlement.slice(0, 8)}…:${R1B_CASES.held.engine.slice(0, 8)}…`,
           `mediate job ${R1B_CASES.held.job} yields — a person's hand on settlement ${R1B_CASES.held.settlement}`,
         ],
+        htmlIncludes: [`title="${R1B_CASES.held.settlement}:${R1B_CASES.held.engine}"`, '<span class="whitespace-nowrap">'],
         anchorsInclude: [["/console/operators/halford-demo", "Halford Demo Ltd"]],
         // THE DECIDED CASE IS ABSENT — its yield and its decision both, anywhere in the page's source.
         never: [R1B_CASES.decided.settlement, R1B_CASES.decided.job, R1B_CASES.decided.decision, "stepped aside — decided"],

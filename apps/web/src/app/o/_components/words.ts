@@ -2609,6 +2609,8 @@ export const REFUSE_WORDS = {
 export interface StackedCell {
   lines: readonly string[];
   beneath: readonly string[];
+  /** Its lines never wrap — a clock is one line (R1b, the founder at the walk); what is beneath still may. */
+  oneLine?: true;
 }
 
 /** One row of the Mediate table (§3.1), finished: seven cells — the case one step away, the verdict in its tone, the state a pill. */

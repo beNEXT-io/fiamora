@@ -66,6 +66,8 @@ import {
   operatorCreatedBanner,
   platformCard,
   queueCard,
+  shortReference,
+  tokenisationWords,
 } from "@/app/console/_components/words";
 import { BANNERS, truncate } from "../_components/shared";
 import {
@@ -3368,13 +3370,40 @@ describe("R1b — who created an operator, four ways, by the event's payload (st
     expect(createdByForFile({ kind: "none" })).toBe("before the console");
   });
 
-  it("createdCell — the register's: the clock on one line, who beneath it; `before the console` alone where there is no event (addendum 1, L: no seconds in a register)", () => {
-    expect(createdCell(operatorRow())).toEqual({ lines: ["3 Nov 2026, 21:02 UTC"], beneath: ["by ops@fiamora.demo"] });
+  it("createdCell — the register's: the clock on one line, never wrapped, who beneath it; `before the console` alone where there is no event (addendum 1, L: no seconds in a register; the founder at the walk)", () => {
+    expect(createdCell(operatorRow())).toEqual({ lines: ["3 Nov 2026, 21:02 UTC"], beneath: ["by ops@fiamora.demo"], oneLine: true });
     expect(createdCell(operatorRow({ created: { kind: "sign-in", by: TOM, byOwner: true } }))).toEqual({
       lines: ["3 Nov 2026, 21:02 UTC"],
       beneath: ["by its owner, at sign-in"],
+      oneLine: true,
     });
     expect(createdCell(operatorRow({ created: { kind: "none" } }))).toEqual({ lines: [], beneath: ["before the console"] });
+  });
+
+  it("shortReference — a job's reference, its first eight and `…`; a mediation's settlement:verdict, each half's first eight (the founder at the walk)", () => {
+    const settlement = "4835d184-0e5b-4c1d-9a51-2f7e0c6b8d10";
+    const verdict = "9b1e77a0-3c2d-4e8f-a6b5-0d1c2e3f4a5b";
+    expect(shortReference("mediate", `${settlement}:${verdict}`)).toBe("4835d184…:9b1e77a0…");
+    expect(shortReference("settle", settlement)).toBe("4835d184…");
+    // Only a mediation is cut in halves: a revert's `⟨settlement⟩:sender` is cut once, like any reference.
+    expect(shortReference("revert", `${settlement}:sender`)).toBe("4835d184…");
+    // Eight or fewer is the reference whole — no ellipsis where nothing was cut; a mediation without its colon, once.
+    expect(shortReference("tokenize", "abcd1234")).toBe("abcd1234");
+    expect(shortReference("mediate", "abcd1234ef")).toBe("abcd1234…");
+  });
+
+  it("tokenisationWords — the chain row's burst_state in the founder's words; not started where there is no row, and at pending", () => {
+    expect(["complete", "registering", "creating", "minting", "failed", "pending"].map(tokenisationWords)).toEqual([
+      "complete",
+      "registering",
+      "creating accounts",
+      "minting",
+      "failed",
+      "not started",
+    ]);
+    expect(tokenisationWords(null)).toBe("not started");
+    // A name the prototype lends is not a state.
+    expect(tokenisationWords("constructor")).toBe("constructor");
   });
 
   it("lastCreatedWords — the platform card's last row: `⟨name⟩ · ⟨by-line⟩ · ⟨the clock with seconds⟩`; none yet where there is none", () => {
@@ -3454,18 +3483,26 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
     });
   });
 
-  it("an operator's page — its keys, its four sections, the entity gap said honestly", () => {
+  it("an operator's page — its keys, its four sections, the chain half in three columns, the issuers' gap said honestly (the founder at the walk)", () => {
     expect(OPERATOR_PAGE_WORDS).toEqual({
       keys: { name: "name", slug: "slug", created: "created", owners: "owner", people: "people", openJobs: "open jobs" },
       assets: "Assets",
       marketplaces: "Marketplaces",
       people: "People",
       jobs: "Jobs",
-      assetColumns: ["Asset", "Supply", "Currency", "On chain"],
+      assetColumns: ["Asset", "Supply", "Currency", "Chain id", "Code", "Tokenisation"],
       marketplaceColumns: ["Marketplace", "Slug"],
       peopleColumns: ["Person", "Membership", "Seats"],
-      entityGap: "entity names arrive with the custody page",
-      notTokenised: "not tokenised",
+      issuersGap: "issuers not shown yet",
+      tokenisation: {
+        pending: "not started",
+        registering: "registering",
+        creating: "creating accounts",
+        minting: "minting",
+        complete: "complete",
+        failed: "failed",
+      },
+      notStarted: "not started",
       noAssets: "No assets.",
       noMarketplaces: "No marketplaces.",
       noPeople: "No people.",

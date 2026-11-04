@@ -128,11 +128,25 @@ export const OPERATOR_PAGE_WORDS = {
   marketplaces: "Marketplaces",
   people: "People",
   jobs: "Jobs",
-  assetColumns: ["Asset", "Supply", "Currency", "On chain"],
+  /** The chain half in three columns (R1b, the founder at the walk): its id, its code, how far its tokenisation has come. */
+  assetColumns: ["Asset", "Supply", "Currency", "Chain id", "Code", "Tokenisation"],
   marketplaceColumns: ["Marketplace", "Slug"],
   peopleColumns: ["Person", "Membership", "Seats"],
-  entityGap: "entity names arrive with the custody page",
-  notTokenised: "not tokenised",
+  /** The Assets table's muted line, under it: no issuer has a console read until R1c's 0066 (the founder at the walk). */
+  issuersGap: "issuers not shown yet",
+  /**
+   * TOKENISATION, from the chain row's `burst_state` (the founder at the walk): his five words for the burst's
+   * steps, and *not started* — where there is no chain row, and where one stands at `pending`, nothing yet begun.
+   */
+  tokenisation: {
+    pending: "not started",
+    registering: "registering",
+    creating: "creating accounts",
+    minting: "minting",
+    complete: "complete",
+    failed: "failed",
+  },
+  notStarted: "not started",
   noAssets: "No assets.",
   noMarketplaces: "No marketplaces.",
   noPeople: "No people.",
@@ -236,12 +250,35 @@ export function createdByForFile(created: OperatorCreation): string {
 
 /**
  * The register's Created cell (addendum 1, L): the clock on one line — the
- * register's clock, without seconds — and who beneath it, muted; *before the
- * console* alone where no event names anyone.
+ * register's clock, without seconds, never wrapped (the founder at the walk)
+ * — and who beneath it, muted, which may; *before the console* alone where no
+ * event names anyone.
  */
 export function createdCell(row: Pick<OperatorRow, "created" | "createdAt">): StackedCell {
   if (row.created.kind === "none") return { lines: [], beneath: [CREATED_WORDS.beforeConsole] };
-  return { lines: [clock(row.createdAt)], beneath: [createdBy(row.created)] };
+  return { lines: [clock(row.createdAt)], beneath: [createdBy(row.created)], oneLine: true };
+}
+
+/** A part of a reference as the jobs tables show it: its first eight characters, and `…` where more was cut. */
+const firstEight = (part: string): string => (part.length > 8 ? `${part.slice(0, 8)}…` : part);
+
+/**
+ * A JOB'S REFERENCE, SHORT (the founder at the walk): its first eight
+ * characters with an ellipsis — and a mediation's `⟨settlement⟩:⟨verdict⟩`
+ * each half's first eight, so both halves stay told apart. The whole
+ * reference is the cell's hover title.
+ */
+export function shortReference(kind: string, reference: string): string {
+  const colon = reference.indexOf(":");
+  if (kind === "mediate" && colon !== -1) return `${firstEight(reference.slice(0, colon))}:${firstEight(reference.slice(colon + 1))}`;
+  return firstEight(reference);
+}
+
+/** An asset's Tokenisation cell: the chain row's `burst_state` in the founder's words — *not started* where there is no row. */
+export function tokenisationWords(burstState: string | null): string {
+  if (burstState === null) return OPERATOR_PAGE_WORDS.notStarted;
+  const words: Record<string, string> = OPERATOR_PAGE_WORDS.tokenisation;
+  return Object.hasOwn(words, burstState) ? (words[burstState] as string) : burstState;
 }
 
 /** The platform card's last row: `⟨name⟩ · ⟨the by-line⟩ · ⟨the clock with seconds⟩`; none yet where there is none. */

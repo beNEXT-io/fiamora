@@ -152,6 +152,11 @@ const words = (html: string) =>
     .filter((line) => line.length > 0);
 const anchors = (html: string) =>
   [...html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m): [string, string] => [(m[1] ?? "").replaceAll("&amp;", "&"), m[2] ?? ""]);
+/** One table row's cells as a person reads them — the row found by its first cell's words, each cell's words joined. */
+const assetRow = (html: string, first: string): string[] => {
+  const row = [...html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g)].map((m) => m[1] ?? "").find((tr) => words(tr)[0] === first);
+  return row === undefined ? [] : [...row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/g)].map((m) => words(m[1] ?? "").join(" "));
+};
 const tenantCount = async () => ((await owner.query(`select count(*)::int as n from tenants`)).rows[0] as { n: number }).n;
 
 beforeAll(async () => {
@@ -254,6 +259,9 @@ describe("R1a — the console's pages, for a person who holds a live platform se
     // The console's event: its clock, and by whom beneath it.
     expect(seen).toContain("2 Oct 2026, 10:30 UTC");
     expect(seen).toContain("by Sam P.");
+    // THE CLOCK ON ONE LINE, never wrapped; the by-line beneath it may (the founder at the walk).
+    expect(html).toContain('<span class="whitespace-nowrap">2 Oct 2026, 10:30 UTC</span>');
+    expect(html).toContain('<span class="text-neutral-600">by Sam P.</span>');
     expect(anchors(html)).toContainEqual(["/console/operators/new", CONSOLE_WORDS.newOperator]);
     expect(anchors(html)).toContainEqual([`/console/operators/${SLUG.one}`, NAME.one]);
     expect(anchors(html)).toContainEqual([`/console/operators/${SLUG.two}`, NAME.two]);
@@ -515,12 +523,21 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     expect(seen).toContain("R1b Pages Ordinaries");
     expect(seen).toContain("5,000");
     expect(seen).toContain("GBP");
-    expect(seen).toContain(UNDER_GATE ? `#${ON_CHAIN_SPANS.consolePages.from + 1} · ZZ${ON_CHAIN_SPANS.consolePages.from + 1} · burst complete` : OPERATOR_PAGE_WORDS.notTokenised);
-    expect(seen).toContain(OPERATOR_PAGE_WORDS.entityGap);
+    // THE CHAIN HALF IN THREE COLUMNS (the founder at the walk): Chain id, Code, Tokenisation — the asset's row, cell by cell.
+    for (const column of OPERATOR_PAGE_WORDS.assetColumns) expect(seen, column).toContain(column);
+    const asset = assetRow(html, "R1b Pages Ordinaries");
+    expect(asset).toEqual(
+      UNDER_GATE
+        ? ["R1b Pages Ordinaries", "5,000", "GBP", `#${ON_CHAIN_SPANS.consolePages.from + 1}`, `ZZ${ON_CHAIN_SPANS.consolePages.from + 1}`, "complete"]
+        : ["R1b Pages Ordinaries", "5,000", "GBP", "—", "—", "not started"],
+    );
+    expect(seen).not.toContain("not tokenised");
+    expect(seen).toContain(OPERATOR_PAGE_WORDS.issuersGap);
     expect(seen).not.toContain("R1b Pages Issuer Ltd");
     expect(seen).toContain("R1b Pages Market");
     expect(seen).toContain("issuer on R1b Pages Ordinaries");
-    expect(seen).toContain("r1a-pages-r1b:failing");
+    // A job's reference short, and whole in its hover title.
+    expect(html).toContain('<span title="r1a-pages-r1b:failing">r1a-page…</span>');
     expect(anchors(html).filter(([href]) => href.startsWith("/o")), "the console reads an operator, it never enters one").toEqual([]);
   });
 
@@ -534,7 +551,12 @@ describe("R1b — the console's pages in the founder's words and registers", () 
   it("the jobs page: every operator's, newest first, the operator named and a link to its page; by state, by kind, by operator, the 24 hours' failures; a yield told apart — awaiting or decided; a wait's reason muted (stop 6; addendum 1, G, N)", async () => {
     as("sam", "/console/jobs");
     const mine = await jobs({ operator: SLUG_R1B.owned });
-    const refs = (html: string) => words(html).filter((word) => word.startsWith(SETTLE.held) || word.startsWith(SETTLE.decided) || word.startsWith("r1a-pages-r1b:"));
+    // EACH ROW'S REFERENCE, WHOLE, FROM ITS CELL'S HOVER TITLE — the cell shows it short (the founder at the walk), and
+    // the planted ids share their first eight characters, so the short form alone could not tell the rows apart.
+    const refs = (html: string) =>
+      [...html.matchAll(/<span title="([^"]+)">[^<]*<\/span>/g)]
+        .map((match) => match[1] ?? "")
+        .filter((title) => title.startsWith(SETTLE.held) || title.startsWith(SETTLE.decided) || title.startsWith("r1a-pages-r1b:"));
     expect(refs(mine)).toEqual([
       "r1a-pages-r1b:waiting",
       "r1a-pages-r1b:failing",
@@ -543,6 +565,15 @@ describe("R1b — the console's pages in the founder's words and registers", () 
       `${SETTLE.decided}:${VERDICT.engine}`,
     ]);
     const seen = words(mine);
+    // SHORT ON THE PAGE: a mediation's each half's first eight, any other reference's first eight — never the whole.
+    expect(seen).toContain(`${SETTLE.held.slice(0, 8)}…:${VERDICT.engine.slice(0, 8)}…`);
+    expect(seen).toContain("r1a-page…");
+    expect(seen).not.toContain(`${SETTLE.held}:${VERDICT.engine}`);
+    expect(seen).not.toContain("r1a-pages-r1b:failing");
+    // EVERY CLOCK ON ONE LINE: the Last attempt, Next attempt and Created cells, never wrapped.
+    // (The day as `\d\d?`: the money boundary's guard refuses any `{1,n}` count in a regex, rightly — rule 1.)
+    expect(mine).toMatch(/<span class="whitespace-nowrap">\d\d? [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}:\d{2} UTC<\/span>/);
+    expect([...mine.matchAll(/<span class="whitespace-nowrap">[^<]*<\/span>/g)].length, "three clocks a row, five rows").toBe(15);
     for (const column of JOBS_WORDS.columns) expect(seen, column).toContain(column);
     expect(seen).toContain(JOBS_WORDS.standings.awaiting);
     expect(seen).toContain(JOBS_WORDS.standings.decided);
