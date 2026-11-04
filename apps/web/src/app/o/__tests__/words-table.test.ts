@@ -3260,7 +3260,7 @@ describe("R1b — the queue card's six rows, as the founder drew them (stop 2; r
       { label: "queued", number: "0", amber: false, says: "waiting for the gateway", link: null },
       { label: "running", number: "0", amber: false, says: "being processed now", link: null },
       { label: "failed", number: "0", amber: false, says: "will be retried automatically", link: null },
-      { label: "awaiting a mediator", number: "0", amber: false, says: "the gateway stepped aside for a person's decision", link: null },
+      { label: "awaiting a mediator", number: "0", amber: false, says: "the gateway is waiting for a person's decision", link: null },
       { label: "oldest queued", number: "—", amber: false, says: "nothing queued", link: null },
       { label: "failures, last 24 h", number: "0", amber: false, says: "jobs that failed at least once, retried or not", link: null },
     ]);
@@ -3283,7 +3283,7 @@ describe("R1b — the queue card's six rows, as the founder drew them (stop 2; r
       { label: "queued", number: "7", amber: false, says: "waiting for the gateway", link: null },
       { label: "running", number: "1", amber: false, says: "being processed now", link: null },
       { label: "failed", number: "2", amber: true, says: "will be retried automatically — next in 4 min 50 s", link: null },
-      { label: "awaiting a mediator", number: "1", amber: false, says: "the gateway stepped aside for a person's decision", link: null },
+      { label: "awaiting a mediator", number: "1", amber: false, says: "the gateway is waiting for a person's decision", link: null },
       { label: "oldest queued", number: "—", amber: false, says: "3 min 12 s ago, at 3 Nov 2026, 14:41:08 UTC", link: null },
       {
         label: "failures, last 24 h",
@@ -3318,7 +3318,7 @@ describe("R1b — the queue card's six rows, as the founder drew them (stop 2; r
       failed: "failed",
       failedSays: "will be retried automatically",
       awaiting: "awaiting a mediator",
-      awaitingSays: "the gateway stepped aside for a person's decision",
+      awaitingSays: "the gateway is waiting for a person's decision",
       oldest: "oldest queued",
       nothingQueued: "nothing queued",
       failures: "failures, last 24 h",

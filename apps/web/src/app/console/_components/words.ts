@@ -77,7 +77,7 @@ export const QUEUE_WORDS = {
   failed: "failed",
   failedSays: "will be retried automatically",
   awaiting: "awaiting a mediator",
-  awaitingSays: "the gateway stepped aside for a person's decision",
+  awaitingSays: "the gateway is waiting for a person's decision",
   oldest: "oldest queued",
   nothingQueued: "nothing queued",
   failures: "failures, last 24 h",
