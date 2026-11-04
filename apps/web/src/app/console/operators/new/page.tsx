@@ -3,7 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { cancelClass, formClass, inputClass, labelClass, submitClass } from "@/app/o/_components/shared";
 import { consoleAt } from "../../_components/console-reads";
-import { CONSOLE_MESSAGES, OPERATOR_FORM, consoleMessageOf } from "../../_components/words";
+import { CONSOLE_MESSAGES, CONSOLE_PATHS, OPERATOR_FORM, consoleMessageOf } from "../../_components/words";
 import { makeOperator } from "./actions";
 
 /**
@@ -61,7 +61,7 @@ export default async function NewOperatorPage({
           <button type="submit" className={submitClass}>
             {OPERATOR_FORM.submit}
           </button>
-          <a href="/console/operators" className={cancelClass}>
+          <a href={CONSOLE_PATHS.operators} className={cancelClass}>
             {OPERATOR_FORM.cancel}
           </a>
         </div>

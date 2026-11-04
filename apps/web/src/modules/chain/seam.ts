@@ -1,4 +1,5 @@
-import { and, asc, desc, eq, inArray, isNull, ne, notLike, sql } from "drizzle-orm";
+import { type SQL, and, asc, desc, eq, inArray, isNull, ne, notLike, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db, withTenant, withUser } from "@/db";
 import {
   chainAssets,
@@ -32,6 +33,7 @@ import type {
   AssetSettlementLegView,
   AssetSettlementView,
   ChainAssetView,
+  ChainHalfRead,
   ChainPanelView,
   ChainPartyRef,
   EvidenceRow,
@@ -40,6 +42,9 @@ import type {
   HoldingsView,
   IngestedSettlementView,
   InterpreterCursor,
+  JobsFilter,
+  JobsRead,
+  JobStanding,
   JudgedExternalView,
   JudgedLegView,
   LaidHand,
@@ -308,6 +313,57 @@ function wholeSecondsSince(at: Date | null): number | null {
 
 /** A count from Postgres — `count(*)` arrives as text — as a whole number. */
 const whole = (value: string | null | undefined): number => Number.parseInt(value ?? "0", 10);
+
+/**
+ * THE OUTBOX'S NINE KINDS, AS THE TABLE DECLARES THEM (SPEC-0005 R1b, stop 6):
+ * the jobs page's kind filter. Read from `chain_jobs.kind`'s own enum — the
+ * schema's list, which the table's CHECK carries — never retyped: `errors.ts`'
+ * `JOB_KINDS` names seven and has not followed `affirm` and `counter_update`.
+ */
+export const CHAIN_JOB_KINDS: readonly string[] = chainJobs.kind.enumValues;
+
+/**
+ * A JOB THAT STEPPED ASIDE FOR A PERSON'S HAND (chain chore 4; R1b, stop 2):
+ * `failed` with no retry scheduled — written by `jobs::yielded` alone, and only
+ * a `mediate` ever yields (`chain.rs`' one `JobOutcome::Yielded`); every other
+ * failure schedules its retry.
+ */
+const YIELDED = sql`(${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is null)`;
+
+/**
+ * ITS CASE DECIDED, FROM `chain_jobs` ALONE (R1b; addendum 1, F): another
+ * `mediate` on the same settlement — `domain_ref`'s first half,
+ * `<settlement>:<verdict>` — that is anything but such a yield. A person's
+ * decision raises its own under its verdict while the settlement is pending
+ * (`completeDecision`), and that job never yields; so a yield with one beside
+ * it is a case decided, and a yield alone is still with the person. The
+ * console reads no hand, settlement or decision (0065's eight policies); its
+ * honest edge: a decision on a settlement no longer pending raises nothing,
+ * and its yield reads as awaiting. Compared as text — never cast — so a
+ * reference that is not a uuid reads, rather than raising.
+ */
+// A FACT OF THE OUTBOX, NOT A VERDICT'S CONTENT (C28; `seam-scans`): whether a sibling `mediate` stands on the same
+// settlement — as `layHand` asks whether the engine's does. The table named, then aliased: in a raw `sql` template
+// drizzle writes an aliased table as its alias alone.
+const SIBLING = alias(chainJobs, "sibling");
+const DECIDED = sql`exists (select 1 from ${chainJobs} as ${sql.identifier("sibling")}
+  where ${SIBLING.tenantId} = ${chainJobs.tenantId}
+    and ${SIBLING.kind} = 'mediate'
+    and ${SIBLING.id} <> ${chainJobs.id}
+    and split_part(${SIBLING.domainRef}, ':', 1) = split_part(${chainJobs.domainRef}, ':', 1)
+    and not (${SIBLING.state} = 'failed' and ${SIBLING.nextAttemptAt} is null))`;
+
+/**
+ * FAILURES, LAST 24 H (R1b; addendum 1, G): attempted within the last 24
+ * hours and tried more than once — a failure retried, whatever came of it —
+ * or failing now; a yield is never a failure. Two edges, said in the PR's
+ * Measured: a job a dead `serve` left running and `reclaim_running` returned
+ * counts (its attempt counted at its claim), and a failed job `requeue_due`
+ * has made `queued` again is missed until it is claimed. The card's number
+ * and the jobs page's `?failures=24h` are this one predicate.
+ */
+const FAILURE_24H = sql`(${chainJobs.lastAttemptAt} >= now() - interval '24 hours'
+  and (${chainJobs.attempts} > 1 or (${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)))`;
 
 export class ChainSeam {
   /* NO CONSTRUCTOR PARAMETER — the wire protocol retired (#105).
@@ -1705,10 +1761,18 @@ export class ChainSeam {
         .select({
           queued: sql<string>`count(*) filter (where ${chainJobs.state} = 'queued')`,
           running: sql<string>`count(*) filter (where ${chainJobs.state} = 'running')`,
-          failedRetrying: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`,
-          failedForHand: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is null)`,
+          failed: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`,
+          failures: sql<string>`count(*) filter (where ${FAILURE_24H})`,
+          nextRetryAt: sql<Date | null>`min(${chainJobs.nextAttemptAt}) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`.mapWith(
+            chainJobs.nextAttemptAt,
+          ),
         })
         .from(chainJobs);
+      // COUNTED BY SETTLEMENT: a case is one, however many engine jobs stepped aside for it.
+      const [awaiting] = await tx
+        .select({ n: sql<string>`count(distinct split_part(${chainJobs.domainRef}, ':', 1))` })
+        .from(chainJobs)
+        .where(sql`${YIELDED} and not ${DECIDED}`);
       const [oldest] = await tx
         .select({ createdAt: chainJobs.createdAt })
         .from(chainJobs)
@@ -1718,11 +1782,79 @@ export class ChainSeam {
       return {
         queued: whole(counts?.queued),
         running: whole(counts?.running),
-        failedRetrying: whole(counts?.failedRetrying),
-        failedForHand: whole(counts?.failedForHand),
-        oldestQueuedAgeSeconds: wholeSecondsSince(oldest?.createdAt ?? null),
+        failed: whole(counts?.failed),
+        awaitingMediator: whole(awaiting?.n),
+        failuresLast24h: whole(counts?.failures),
+        oldestQueuedAt: oldest?.createdAt ?? null,
+        nextRetryAt: counts?.nextRetryAt ?? null,
       };
     });
+  }
+
+  /**
+   * EVERY OPERATOR'S JOBS, NEWEST FIRST (SPEC-0005 R1b, stop 6; addendum 1, G,
+   * N): a page of them, filtered by standing, kind, operator or the 24 hours'
+   * failures, with how many the filter matched — under `withUser` alone,
+   * through 0065's `chain_jobs` console policy. The rows carry their tenant
+   * ids; `platform` names the operators.
+   */
+  async jobsAcrossOperators(viewerUserId: string, filter: JobsFilter, page: { limit: number; offset: number }): Promise<JobsRead> {
+    const conditions: SQL[] = [];
+    if (filter.tenantId !== undefined) conditions.push(eq(chainJobs.tenantId, filter.tenantId));
+    // A KIND THE TABLE DOES NOT DECLARE MATCHES NOTHING — never every job.
+    if (filter.kind !== undefined) conditions.push(CHAIN_JOB_KINDS.includes(filter.kind) ? sql`${chainJobs.kind} = ${filter.kind}` : sql`false`);
+    if (filter.failures24h) conditions.push(FAILURE_24H);
+    switch (filter.standing) {
+      case "queued":
+      case "running":
+      case "done":
+        conditions.push(eq(chainJobs.state, filter.standing));
+        break;
+      case "failed":
+        // FAILING: a retry scheduled. A yield is not a failing job.
+        conditions.push(sql`(${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`);
+        break;
+      case "awaiting":
+        conditions.push(sql`${YIELDED} and not ${DECIDED}`);
+        break;
+      default:
+        break;
+    }
+    const where = conditions.length === 0 ? undefined : and(...conditions);
+    return withUser(viewerUserId, async (tx) => {
+      const rows = await tx
+        .select({
+          id: chainJobs.id,
+          tenantId: chainJobs.tenantId,
+          kind: chainJobs.kind,
+          domainRef: chainJobs.domainRef,
+          // THE YIELD TOLD APART (addendum 1, N): with its case still with a person, or decided.
+          standing: sql<JobStanding>`case when ${YIELDED} then (case when ${DECIDED} then 'decided' else 'awaiting' end) else ${chainJobs.state} end`,
+          attempts: chainJobs.attempts,
+          lastAttemptAt: chainJobs.lastAttemptAt,
+          nextAttemptAt: chainJobs.nextAttemptAt,
+          lastError: chainJobs.lastError,
+          createdAt: chainJobs.createdAt,
+        })
+        .from(chainJobs)
+        .where(where)
+        .orderBy(desc(chainJobs.createdAt), desc(chainJobs.id))
+        .limit(page.limit)
+        .offset(page.offset);
+      const [count] = await tx.select({ n: sql<string>`count(*)` }).from(chainJobs).where(where);
+      return { rows, total: whole(count?.n) };
+    });
+  }
+
+  /** ONE OPERATOR'S CHAIN HALVES, by domain asset id (SPEC-0005 R1b, stop 5) — read here so `platform` never reads `chain_assets` (rule 5). */
+  async chainHalvesOf(viewerUserId: string, tenantId: string): Promise<Map<string, ChainHalfRead>> {
+    const halves = await withUser(viewerUserId, (tx) =>
+      tx
+        .select({ assetId: chainAssets.assetId, onChainAssetId: chainAssets.onChainAssetId, code: chainAssets.code, burstState: chainAssets.burstState })
+        .from(chainAssets)
+        .where(eq(chainAssets.tenantId, tenantId)),
+    );
+    return new Map(halves.map(({ assetId, ...half }) => [assetId, half] as const));
   }
 
   /** EACH OPERATOR'S OPEN JOBS, by tenant: queued, running, and failed with a retry scheduled — never done, never a hand's. */

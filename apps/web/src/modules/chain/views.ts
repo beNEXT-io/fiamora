@@ -150,18 +150,77 @@ export interface GatewayInstance extends ServiceObservation {
 }
 
 /**
- * THE QUEUE ACROSS EVERY OPERATOR (SPEC-0005 R1a): the console's five
- * numbers, counted in the request that draws them.
+ * THE QUEUE ACROSS EVERY OPERATOR (SPEC-0005 R1a; R1b, stop 2): the console's
+ * queue card, counted in the request that draws it.
  */
 export interface QueueAcross {
   readonly queued: number;
   readonly running: number;
   /** Failed with a retry scheduled — failing, and the gateway will try again. */
-  readonly failedRetrying: number;
-  /** Failed with none: a job that yielded to a person's hand (chain chore 4) — ended, the desk's to finish on the case. */
-  readonly failedForHand: number;
-  /** Age of the oldest `queued` job in whole seconds, or null when nothing is queued. */
-  readonly oldestQueuedAgeSeconds: number | null;
+  readonly failed: number;
+  /**
+   * AWAITING A MEDIATOR (R1b; addendum 1, F): the distinct settlements whose
+   * engine job stepped aside for a person's hand — `failed` with no retry, which
+   * only `mediate` ever is (`jobs::yielded`) — and whose person has not decided:
+   * no other `mediate` on that settlement is anything but such a yield (a
+   * decision raises its own, under its verdict, while the settlement is
+   * pending). From `chain_jobs` alone: the console reads no hand, settlement
+   * or decision (0065's eight policies).
+   */
+  readonly awaitingMediator: number;
+  /**
+   * FAILURES, LAST 24 H (R1b; addendum 1, G): jobs attempted within the last
+   * 24 hours that were tried more than once or are failing now — a yield never
+   * a failure. The jobs page's `?failures=24h` lists exactly these.
+   */
+  readonly failuresLast24h: number;
+  /** When the oldest `queued` job was raised, or null when nothing is queued. */
+  readonly oldestQueuedAt: Date | null;
+  /** The soonest retry among the failing jobs, or null when none is failing. */
+  readonly nextRetryAt: Date | null;
+}
+
+/**
+ * A JOB'S STANDING, AS THE CONSOLE NAMES IT (R1b, stop 6; addendum 1, N): its
+ * state, with the yield told apart — `failed` with a retry scheduled is
+ * failing; with none it stepped aside for a person, awaiting them or decided.
+ */
+export type JobStanding = "queued" | "running" | "failed" | "awaiting" | "decided" | "done";
+
+/** One job as the console's jobs page and an operator's page read it (R1b, stop 6). */
+export interface JobRead {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly kind: string;
+  readonly domainRef: string;
+  readonly standing: JobStanding;
+  readonly attempts: number;
+  readonly lastAttemptAt: Date | null;
+  readonly nextAttemptAt: Date | null;
+  /** The gateway's own words, as written — on a queued row a wait's reason, on a failed row its failure. */
+  readonly lastError: string | null;
+  readonly createdAt: Date;
+}
+
+/** What the jobs page asks for (R1b, stop 6): a standing (never `decided` — it has no filter), a kind, an operator, the 24 hours' failures. */
+export interface JobsFilter {
+  readonly standing?: Exclude<JobStanding, "decided">;
+  readonly kind?: string;
+  readonly tenantId?: string;
+  readonly failures24h?: boolean;
+}
+
+/** A page of jobs, newest first, and how many the filter matched. */
+export interface JobsRead {
+  readonly rows: JobRead[];
+  readonly total: number;
+}
+
+/** An asset's chain half as an operator's page reads it (R1b, stop 5): the id where it has one, the code, the burst's state. */
+export interface ChainHalfRead {
+  readonly onChainAssetId: number | null;
+  readonly code: string;
+  readonly burstState: string;
 }
 
 /**

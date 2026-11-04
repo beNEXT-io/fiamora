@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Card, RecordList } from "./shared";
 import { Table, stackedCell, type TableColumn } from "./table";
-import { Toned } from "./toned";
+import { TonedRow } from "./toned";
 import { EVIDENCE_WORDS, type EvidenceView } from "./words";
 
 /**
@@ -43,7 +43,8 @@ const SETTLEMENTS = columns(EVIDENCE_WORDS.settlementColumns, ["80px", "160px", 
 /**
  * THE BURST, one row per step in the chain's order (oldest block first). THE
  * ACT FIRST, THE CORRECTION SECOND (PR 11, 9(a)): the step's first observation
- * leads its cell, the ISO stamp (§2a rule 6) — the table holds no block time —
+ * leads its cell, the clock with seconds (R1b; §2a rule 6 as amended) — the
+ * table holds no block time —
  * and a correction follows beneath, counted. THE INDEPENDENT WITNESS, BY
  * NUMBER (PR 10, 3(c)): `subscan` opens the block on the explorer, the stored
  * hash beside it is our claim. Each step's events, which no column can hold,
@@ -97,14 +98,16 @@ export function EvidenceBurst({
 /**
  * THE KEYS, THE SEATS AND THE SERVICE, a record: the version pair, the issuer's
  * keys, each seat the chain enforces and the free ones, the worker's pulse, the
- * replica and its roots as of now, the operator's queue — the panel's words
- * under their keys, byte for byte (addendum 1, A5), each in its tone: what
- * needs a person amber, what is not recorded muted.
+ * watcher, the registers and their ages as of now, the operator's queue —
+ * under their keys, each row in its tones (R1b: a row's `MISMATCH` sentence
+ * amber alone, an age's arithmetic muted; the gateway's rows in the founder's
+ * words of 3 November, SPEC-0004 §3.2's superseded): what needs a person
+ * amber, what is not recorded muted.
  */
 export function EvidenceKeys({ rows }: { rows: EvidenceView["keys"] }): ReactNode {
   return (
     <Card title={EVIDENCE_WORDS.keys}>
-      <RecordList rows={rows.map((row) => [row.key, <Toned key={row.key} line={row} />] as const)} />
+      <RecordList rows={rows.map((row) => [row.key, <TonedRow key={row.key} row={row} />] as const)} />
     </Card>
   );
 }

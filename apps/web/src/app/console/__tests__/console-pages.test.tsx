@@ -27,10 +27,23 @@ import type { Pool } from "pg";
 import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ownerPool } from "@/db/__tests__/helpers";
+import { ON_CHAIN_SPANS, ownerPool, plantChainHalf, plantDefaultPolicies } from "@/db/__tests__/helpers";
+import { UNDER_GATE } from "@/test/gate";
 import { NO_PLATFORM_SEAT } from "@/modules/platform";
 import { SHELL_WORDS } from "@/app/o/_components/words";
-import { CONSOLE_MESSAGES, CONSOLE_WORDS, OPERATOR_FORM, QUEUE_WORDS, madeCell, operatorMadeBanner } from "../_components/words";
+import {
+  CONSOLE_MESSAGES,
+  CONSOLE_WORDS,
+  CREATED_WORDS,
+  JOBS_WORDS,
+  OPERATOR_COLUMNS,
+  OPERATOR_FORM,
+  OPERATOR_PAGE_WORDS,
+  PLATFORM_WORDS,
+  QUEUE_WORDS,
+  REGISTER_WORDS,
+  operatorCreatedBanner,
+} from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "", pathname: "" }));
 
@@ -61,6 +74,10 @@ import ConsoleHomePage from "../page";
 import ConsoleOperatorsPage from "../operators/page";
 import NewOperatorPage from "../operators/new/page";
 import { makeOperator } from "../operators/new/actions";
+import ConsoleOperatorPage from "../operators/[slug]/page";
+import ConsoleOperatorNotFound from "../operators/[slug]/not-found";
+import ConsoleJobsPage from "../jobs/page";
+import { GET as operatorsFile } from "../operators.csv/route";
 
 const id = (group: string, n: string) => `c0a502e0-${group}-4000-8000-0000000000${n}`;
 const TENANT = { one: id("0001", "01"), two: id("0001", "02") };
@@ -76,7 +93,10 @@ type Query = Record<string, string | string[] | undefined>;
 async function sweep(): Promise<void> {
   const { rows } = await owner.query(`select id from tenants where slug like 'r1a-pages-%' or id = any($1::uuid[])`, [Object.values(TENANT)]);
   const all = rows.map((row: { id: string }) => row.id);
-  for (const table of ["events", "memberships"]) await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [all]);
+  // R1b: the register's, the operator page's and the jobs page's rows too, child tables before their parents.
+  for (const table of ["events", "chain_jobs", "chain_assets", "seats", "marketplaces", "asset_policies", "assets", "legal_entities", "memberships"]) {
+    await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [all]);
+  }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [all]);
   await owner.query(`delete from platform_seats where user_id in (select id from users where email like '%@r1a-pages.invalid')`);
   await owner.query(`delete from users where email like '%@r1a-pages.invalid'`);
@@ -103,6 +123,8 @@ async function render(page: () => Promise<ReactElement>): Promise<string> {
 
 const home = () => render(() => ConsoleHomePage());
 const operators = (query: Query = {}) => render(() => ConsoleOperatorsPage({ searchParams: Promise.resolve(query) }));
+const operatorPage = (slug: string) => render(() => ConsoleOperatorPage({ params: Promise.resolve({ slug }) }));
+const jobs = (query: Query = {}) => render(() => ConsoleJobsPage({ searchParams: Promise.resolve(query) }));
 const newOperator = (query: Query = {}) => render(() => NewOperatorPage({ searchParams: Promise.resolve(query) }));
 const shellAround = (children: ReactNode) => render(() => ConsoleShell({ children }));
 
@@ -130,6 +152,11 @@ const words = (html: string) =>
     .filter((line) => line.length > 0);
 const anchors = (html: string) =>
   [...html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m): [string, string] => [(m[1] ?? "").replaceAll("&amp;", "&"), m[2] ?? ""]);
+/** One table row's cells as a person reads them — the row found by its first cell's words, each cell's words joined. */
+const assetRow = (html: string, first: string): string[] => {
+  const row = [...html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g)].map((m) => m[1] ?? "").find((tr) => words(tr)[0] === first);
+  return row === undefined ? [] : [...row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/g)].map((m) => words(m[1] ?? "").join(" "));
+};
 const tenantCount = async () => ((await owner.query(`select count(*)::int as n from tenants`)).rows[0] as { n: number }).n;
 
 beforeAll(async () => {
@@ -165,22 +192,26 @@ afterAll(async () => {
 });
 
 describe("R1a — the console's pages, for a person who holds a live platform seat", () => {
-  it("the shell: the menu's Console › Home, Operators — the page itself marked — and the profile: The platform above the name, platform seat, Sign out; no operators heading over nothing", async () => {
+  it("the shell: the menu's Console › Home, Operators, Jobs — the page itself marked — and the profile: The platform above the name, platform seat, Sign out; no operators heading over nothing", async () => {
     as("sam", "/console");
     const html = await shellAround(<main>the page itself</main>);
     expect(html).toContain('<nav aria-label="Menu"');
     expect(html).toContain("<main>the page itself</main>");
     const menu = html.slice(html.indexOf("</details>"), html.indexOf("</nav>"));
-    expect(words(menu)).toEqual([CONSOLE_WORDS.section, CONSOLE_WORDS.home, CONSOLE_WORDS.operators]);
+    // R1b (stop 6): the jobs page, the menu's third word.
+    expect(words(menu)).toEqual([CONSOLE_WORDS.section, CONSOLE_WORDS.home, CONSOLE_WORDS.operators, CONSOLE_WORDS.jobs]);
     expect(menu).toMatch(new RegExp(`<span aria-current="page"[^>]*>${CONSOLE_WORDS.home}</span>`));
-    expect(anchors(menu)).toEqual([["/console/operators", CONSOLE_WORDS.operators]]);
+    expect(anchors(menu)).toEqual([
+      ["/console/operators", CONSOLE_WORDS.operators],
+      ["/console/jobs", CONSOLE_WORDS.jobs],
+    ]);
     const block = html.slice(html.indexOf("<details"), html.indexOf("</details>"));
     expect(words(block)).toEqual([CONSOLE_WORDS.platform, "Sam P.", "Sam P.", EMAIL.sam, CONSOLE_WORDS.role, SHELL_WORDS.signOut]);
     expect(block).not.toContain(SHELL_WORDS.operator);
     expect(block).toContain('action="/api/auth/sign-out"');
   });
 
-  it("the home: the gateway per instance, the queue's numbers with the oldest, the operators' count and its link, the live platform seats' count", async () => {
+  it("the home: three cards — the gateway per instance in its rows, the queue's six rows, the platform's six with the way to the Operators register (R1b, stops 1–3)", async () => {
     await owner.query(`delete from chain_service_status`);
     await owner.query(
       `insert into chain_service_status (instance, runtime_spec_version, vendored_spec_version, dart_rev, last_synced_block, root_matches, heartbeat_at, version_pair_at, version_pair_by)
@@ -190,31 +221,52 @@ describe("R1a — the console's pages, for a person who holds a live platform se
       as("sam");
       const html = await home();
       const seen = words(html);
-      for (const word of [CONSOLE_WORDS.gateway, "gateway", CONSOLE_WORDS.queue, QUEUE_WORDS.queued, QUEUE_WORDS.running, QUEUE_WORDS.failedRetrying, QUEUE_WORDS.failedForHand, CONSOLE_WORDS.operatorsCard, CONSOLE_WORDS.platformSeats]) {
-        expect(seen, word).toContain(word);
+      for (const word of [CONSOLE_WORDS.gateway, "gateway", CONSOLE_WORDS.queue, CONSOLE_WORDS.platformCard]) expect(seen, word).toContain(word);
+      for (const label of [QUEUE_WORDS.queued, QUEUE_WORDS.running, QUEUE_WORDS.failed, QUEUE_WORDS.awaiting, QUEUE_WORDS.oldest, QUEUE_WORDS.failures]) {
+        expect(seen, label).toContain(label);
+      }
+      for (const label of [PLATFORM_WORDS.operators, PLATFORM_WORDS.assets, PLATFORM_WORDS.marketplaces, PLATFORM_WORDS.people, PLATFORM_WORDS.platformSeats, PLATFORM_WORDS.lastCreated]) {
+        expect(seen, label).toContain(label);
       }
       // The operators' count, as the request counts it, and the way to them.
       expect(html).toContain(`>${await tenantCount()}<`);
       expect(anchors(html)).toContainEqual(["/console/operators", CONSOLE_WORDS.operators]);
-      // The gateway's card reads its row: the block, and no finding for a fresh pulse with the roots agreeing.
-      expect(html).toContain("4,242");
+      // The gateway's card reads its row: the registers' block, the pair in the founder's words, and nothing amber.
+      expect(seen).toContain("chain: matches · gateway's copy at block 4,242");
+      expect(seen.some((line) => line.startsWith("chain: 8001020 · gateway: 8001020 · dart protocol r1apages · at ")), "the pair in step, one line").toBe(true);
+      // NOTHING AMBER IN THE GATEWAY'S CARD — the card this test planted, and only it (rule 17; the review): the queue
+      // card reads every operator's jobs, so a failing job any other file left would turn the whole page amber.
+      const [from, to] = [html.indexOf(`aria-label="${CONSOLE_WORDS.gateway}"`), html.indexOf(`aria-label="${CONSOLE_WORDS.queue}"`)];
+      expect(from, "the gateway's card is on the page").toBeGreaterThan(-1);
+      expect(to, "the queue's card follows it").toBeGreaterThan(from);
+      expect(html.slice(from, to)).not.toContain("text-amber-800");
+      // R1a's two tiles are gone: one platform card in their place.
+      expect(seen).not.toContain("Platform seats");
     } finally {
       await owner.query(`delete from chain_service_status`);
     }
   });
 
-  it("the Operators page: every operator, its owner, who made it and when — or before the console — and New operator; NO row opens a desk (P-4)", async () => {
+  it("the Operators register: every operator, its owner, who created it and when — or before the console — and New operator; each name its page in the console, NO row opens a desk (P-4)", async () => {
     as("sam", "/console/operators");
-    const html = await operators();
+    const html = await operators({ q: "r1a-pages" });
     const seen = words(html);
     expect(seen).toContain(NAME.one);
     expect(seen).toContain(NAME.two);
     expect(seen).toContain(EMAIL.max);
     expect(seen).toContain("Tia P.");
-    expect(seen).toContain(CONSOLE_WORDS.beforeConsole);
-    expect(seen).toContain(madeCell({ madeBy: { name: "Sam P.", email: EMAIL.sam }, madeAt: TWO_MADE_AT }));
+    expect(seen).toContain(CREATED_WORDS.beforeConsole);
+    // The console's event: its clock, and by whom beneath it.
+    expect(seen).toContain("2 Oct 2026, 10:30 UTC");
+    expect(seen).toContain("by Sam P.");
+    // THE CLOCK ON ONE LINE, never wrapped; the by-line beneath it may (the founder at the walk).
+    expect(html).toContain('<span class="whitespace-nowrap">2 Oct 2026, 10:30 UTC</span>');
+    expect(html).toContain('<span class="text-neutral-600">by Sam P.</span>');
     expect(anchors(html)).toContainEqual(["/console/operators/new", CONSOLE_WORDS.newOperator]);
+    expect(anchors(html)).toContainEqual([`/console/operators/${SLUG.one}`, NAME.one]);
+    expect(anchors(html)).toContainEqual([`/console/operators/${SLUG.two}`, NAME.two]);
     expect(anchors(html).filter(([href]) => href.startsWith("/o")), "the console reads an operator, it never enters one").toEqual([]);
+    void TWO_MADE_AT;
   });
 
   it("New operator: the form — a name, a slug, the owner's address, a note — and Cancel back to the operators", async () => {
@@ -251,13 +303,16 @@ describe("R1a — the console's pages, for a person who holds a live platform se
     // A key the page does not know says nothing.
     expect(words(await newOperator({ msg: "operator_bogus" }))).toEqual(words(await newOperator()));
 
+    // R1b (stop 7; addendum 1, O): the code follows the act — `?created=`.
     expect(await post({ name: "R1a Pages Three Ltd", slug: "r1a-pages-three", ownerEmail: "owner-three@r1a-pages.invalid", note: "the pages test" })).toBe(
-      "/console/operators?made=r1a-pages-three",
+      "/console/operators?created=r1a-pages-three",
     );
     expect(await tenantCount()).toBe(before + 1);
-    expect(words(await operators({ made: "r1a-pages-three" }))).toContain(operatorMadeBanner("R1a Pages Three Ltd", "owner-three@r1a-pages.invalid"));
-    // A slug nobody made says nothing.
-    expect(words(await operators({ made: "r1a-pages-nobody" }))).toEqual(words(await operators()));
+    expect(words(await operators({ created: "r1a-pages-three" }))).toContain(operatorCreatedBanner("R1a Pages Three Ltd", "owner-three@r1a-pages.invalid"));
+    // A slug nobody created says nothing.
+    expect(words(await operators({ created: "r1a-pages-nobody" }))).toEqual(words(await operators()));
+    // The old code is no code: `?made=` says nothing either.
+    expect(words(await operators({ made: "r1a-pages-three" }))).toEqual(words(await operators()));
   });
 });
 
@@ -267,6 +322,10 @@ describe("R1a — the console's pages, for a person with no platform seat", () =
     expect(await home()).toBe("NEXT_NOT_FOUND");
     expect(await operators()).toBe("NEXT_NOT_FOUND");
     expect(await newOperator()).toBe("NEXT_NOT_FOUND");
+    // R1b: the operator's page and the jobs page, the same one answer; an operator's page's not-found the console's one sentence for him.
+    expect(await operatorPage(SLUG.one)).toBe("NEXT_NOT_FOUND");
+    expect(await jobs()).toBe("NEXT_NOT_FOUND");
+    expect(words(await render(async () => ConsoleOperatorNotFound()))).toEqual([NO_PLATFORM_SEAT]);
     expect(words(await render(async () => ConsoleNotFound()))).toEqual([NO_PLATFORM_SEAT]);
     // THE LAYOUT NEVER REFUSES: the page bare, nothing of the console drawn.
     expect(await shellAround(<main>the page itself</main>)).toBe("<main>the page itself</main>");
@@ -276,6 +335,8 @@ describe("R1a — the console's pages, for a person with no platform seat", () =
     as(null);
     expect(await home()).toBe("NEXT_REDIRECT /sign-in");
     expect(await operators()).toBe("NEXT_REDIRECT /sign-in");
+    expect(await operatorPage(SLUG.one)).toBe("NEXT_REDIRECT /sign-in");
+    expect(await jobs()).toBe("NEXT_REDIRECT /sign-in");
   });
 
   it("a crafted post from an unseated session writes nothing and is sent back to the form, whose gate answers the one sentence", async () => {
@@ -286,5 +347,250 @@ describe("R1a — the console's pages, for a person with no platform seat", () =
     );
     expect(await tenantCount()).toBe(before);
     expect(await newOperator()).toBe("NEXT_NOT_FOUND");
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * R1b — THE CONSOLE'S PAGES IN THE FOUNDER'S WORDS AND REGISTERS (the order's
+ * stops 1–7; addendum 1): the home's gateway card in its mismatch forms, the
+ * Operators register — search, filters, sort, a hundred a page, its file — an
+ * operator's own page, and the jobs page with its four filters.
+ *
+ * THIS DESCRIBE'S OWN ROWS: an owned operator with an asset, a marketplace, a
+ * person with a seat, and a job of every standing the jobs page names; an
+ * ownerless one beside it, so *without an owner* has a row it must refuse; a
+ * hundred and one more, so the register's cut is reached; two gateway
+ * instances, one in each mismatch form. Every check asks the markup a person
+ * reads.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("R1b — the console's pages in the founder's words and registers", () => {
+  const OWNED = id("0001", "03");
+  const OWNERLESS = id("0001", "04");
+  const ENTITY = id("0003", "01");
+  const ASSET = id("0004", "01");
+  const MARKET = id("0005", "01");
+  const SLUG_R1B = { owned: "r1a-pages-r1b-owned", ownerless: "r1a-pages-r1b-ownerless" };
+  const NAME_R1B = { owned: "R1b Pages Owned Ltd", ownerless: "R1b Pages Ownerless Ltd" };
+  /** Settlement-shaped references, as the gateway keys a `mediate` job. */
+  const SETTLE = { held: id("0006", "01"), decided: id("0006", "02") };
+  const VERDICT = { engine: id("0007", "01"), person: id("0007", "02") };
+  const BULK = 101;
+
+  const job = (domainRef: string, kind: string, state: string, extra: string, error: string | null, createdAgo: string) =>
+    owner.query(
+      `insert into chain_jobs (tenant_id, kind, domain_ref, state, attempts, last_attempt_at, next_attempt_at, last_error, created_at)
+       values ($1, $2, $3, $4, ${extra}, $5, now() - $6::interval)`,
+      [OWNED, kind, domainRef, state, error, createdAgo],
+    );
+
+  beforeAll(async () => {
+    await owner.query(`insert into tenants (id, name, slug, created_at) values ($1, $2, $3, now() - interval '1 day'), ($4, $5, $6, now() - interval '2 days')`, [
+      OWNED, NAME_R1B.owned, SLUG_R1B.owned, OWNERLESS, NAME_R1B.ownerless, SLUG_R1B.ownerless,
+    ]);
+    await owner.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, 'owner'), ($1, $3, 'member')`, [OWNED, PERSON.tia, PERSON.max]);
+    await owner.query(
+      `insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref) values ($1, $2, 'R1b Pages Issuer Ltd', 'company', 'GB', 'C0A502E1')`,
+      [ENTITY, OWNED],
+    );
+    await owner.query(`insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply) values ($1, $2, $3, 'R1b Pages Ordinaries', 'equity_share', 5000)`, [
+      ASSET, OWNED, ENTITY,
+    ]);
+    await plantDefaultPolicies(owner, [OWNED]);
+    await owner.query(`insert into marketplaces (id, tenant_id, name, slug) values ($1, $2, 'R1b Pages Market', 'r1a-pages-r1b-market')`, [MARKET, OWNED]);
+    await owner.query(`insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'issuer', $4)`, [OWNED, ASSET, PERSON.max, PERSON.tia]);
+    if (UNDER_GATE) await plantChainHalf(owner, { tenantId: OWNED, assetId: ASSET, onChainAssetId: ON_CHAIN_SPANS.consolePages.from + 1 });
+    // A job of every standing the page names — the decided case's yield FIRST, so a reader counting every yield finds it.
+    await job(`${SETTLE.decided}:${VERDICT.engine}`, "mediate", "failed", "1, now() - interval '3 hours', null", "mediate job yields — a person's hand", "4 hours");
+    await job(`${SETTLE.held}:${VERDICT.engine}`, "mediate", "failed", "1, now() - interval '2 hours', null", "mediate job yields — a person's hand", "3 hours");
+    await job(`${SETTLE.decided}:${VERDICT.person}`, "mediate", "done", "1, now() - interval '1 hour', null", null, "2 hours");
+    await job("r1a-pages-r1b:failing", "tokenize", "failed", "2, now() - interval '10 minutes', now() + interval '5 minutes'", "NodeUnreachable", "90 minutes");
+    await job("r1a-pages-r1b:waiting", "settle", "queued", "0, null, now() + interval '30 seconds'", "the investor's account is not provisioned yet", "30 minutes");
+    await owner.query(
+      `insert into tenants (id, name, slug, created_at)
+       select gen_random_uuid(), 'R1b Bulk ' || lpad(n::text, 3, '0'), 'r1a-pages-bulk-' || lpad(n::text, 3, '0'), now() - (n || ' minutes')::interval
+         from generate_series(1, $1::int) n`,
+      [BULK],
+    );
+  });
+
+  /** One section of the home's gateway card, by its instance. */
+  const instanceOf = (html: string, instance: string) => {
+    const start = html.indexOf(`<section aria-label="${instance}"`);
+    return start < 0 ? "" : html.slice(start, html.indexOf("</section>", start));
+  };
+
+  it("the home's gateway card in the founder's two mismatch forms, both in one frame: the pair's MISMATCH amber alone with its second line; the registers' MISMATCH amber alone (addendum 1, C)", async () => {
+    await owner.query(`delete from chain_service_status`);
+    await owner.query(
+      `insert into chain_service_status (instance, runtime_spec_version, vendored_spec_version, dart_rev, last_synced_block, root_matches, heartbeat_at, version_pair_at, version_pair_by,
+                                         watch_halted_at, watch_halt_block, watch_halt_text)
+       values ('gateway', 8001040, 8001030, '76f766f7aa', 26560117, true, now() - interval '2 seconds', '2026-11-03T09:12:41Z', 'serve',
+               '2026-11-03T09:12:41Z', 26560118, 'HALTED: the runtime moved under this build'),
+              ('gateway-b', 8001030, 8001030, '76f766f7aa', 26553134, false, now() - interval '3 seconds', '2026-11-01T16:13:00Z', 'serve', null, null, null)`,
+    );
+    try {
+      as("sam");
+      const html = await home();
+      const halted = instanceOf(html, "gateway");
+      expect(words(halted)).toContain("chain: 8001040 · gateway: 8001030 —");
+      expect(halted).toMatch(/<span class="text-amber-800">MISMATCH: gateway halted\. Contact technical support\.<\/span>/);
+      expect(words(halted), "the second line beneath it").toContain("dart protocol 76f766f7 · at 3 Nov 2026, 09:12:41 UTC");
+      expect(halted).toMatch(/<span class="text-amber-800">halted at block 26,560,118 since 3 Nov 2026, 09:12:41 UTC — HALTED: the runtime moved under this build<\/span>/);
+      const unmatched = instanceOf(html, "gateway-b");
+      expect(words(unmatched)).toContain("chain: does not match · gateway's copy at block 26,553,134 —");
+      expect(unmatched).toMatch(/<span class="text-amber-800">MISMATCH: settlements will fail\. Contact technical support\.<\/span>/);
+      expect(words(unmatched), "a pair in step is one line").toContain("chain: 8001030 · gateway: 8001030 · dart protocol 76f766f7 · at 1 Nov 2026, 16:13:00 UTC");
+      // NO FINDINGS LIST ABOVE THE ROWS: each finding is said in its own row, once.
+      expect(halted.match(/MISMATCH: gateway halted/g)).toHaveLength(1);
+      expect(html).not.toContain("the replica root does not match");
+    } finally {
+      await owner.query(`delete from chain_service_status`);
+    }
+  });
+
+  it("the register: newest first, Created as the heading, the search, the filters with their counts as links, no owner amber, every heading a link that sorts, the CSV (stop 4)", async () => {
+    as("sam", "/console/operators");
+    const html = await operators({ q: "r1a-pages-r1b" });
+    const heads = [...html.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)].map((m) => words(m[1] ?? "").join(" "));
+    expect(heads.map((head) => head.replace(/ [↑↓]$/, ""))).toEqual([...OPERATOR_COLUMNS]);
+    expect(heads, "Created, never Made").not.toContain("Made");
+    // The search's own form, its field carrying the search, its placeholder the founder's.
+    const field = [...html.matchAll(/<input\b[^>]*>/g)].map((m) => m[0]).find((tag) => tag.includes('name="q"')) ?? "";
+    expect(field).toContain('value="r1a-pages-r1b"');
+    expect(field).toContain(`placeholder="${REGISTER_WORDS.searchPlaceholder}"`);
+    expect(words(html)).toContain(REGISTER_WORDS.show);
+    // Newest first: the owned operator (a day old) before the ownerless (two days).
+    const names = anchors(html).filter(([href]) => href.startsWith("/console/operators/r1a-pages-r1b")).map(([, text]) => text);
+    expect(names).toEqual([NAME_R1B.owned, NAME_R1B.ownerless]);
+    // The filters, each a link carrying `?show=` — all's without — the search and the sort kept, each with its count.
+    const filterLink = (show: string) => anchors(html).find(([href]) => href === `/console/operators?q=r1a-pages-r1b${show === "all" ? "" : `&show=${show}`}&sort=created&dir=desc`);
+    for (const show of ["all", "with-people", "with-assets", "without-owner"] as const) {
+      expect(filterLink(show)?.[1], show).toMatch(new RegExp(`^${REGISTER_WORDS.filters[show]} \\d[\\d,]*$`));
+    }
+    // The heading sorts: Operator's link, A–Z first.
+    expect(anchors(html).map(([href]) => href)).toContain("/console/operators?q=r1a-pages-r1b&sort=operator&dir=asc");
+    // The file, with the view's search and sort.
+    expect(anchors(html)).toContainEqual(["/console/operators.csv?q=r1a-pages-r1b&sort=created&dir=desc", REGISTER_WORDS.csv]);
+
+    const ownerless = await operators({ q: "r1a-pages-r1b", show: "without-owner" });
+    expect(anchors(ownerless).filter(([href]) => href.startsWith("/console/operators/r1a-pages")).map(([, text]) => text)).toEqual([NAME_R1B.ownerless]);
+    expect(ownerless).toMatch(new RegExp(`<span class="text-amber-800">${REGISTER_WORDS.noOwner}</span>`));
+    // Zeros greyed: the ownerless operator's figures.
+    expect(ownerless).toMatch(/<span class="text-neutral-400">0<\/span>/);
+  });
+
+  it("the register's cut — a hundred a page, the cut said, earlier and later as links (stop 4)", async () => {
+    as("sam");
+    const first = await operators({ q: "r1a-pages-bulk" });
+    const listed = (html: string) => anchors(html).filter(([href]) => href.startsWith("/console/operators/r1a-pages-bulk"));
+    expect(listed(first)).toHaveLength(100);
+    expect(words(first)).toContain(`operators 1–100 of ${BULK}`);
+    expect(anchors(first)).toContainEqual(["/console/operators?q=r1a-pages-bulk&sort=created&dir=desc&page=2", REGISTER_WORDS.later]);
+    const second = await operators({ q: "r1a-pages-bulk", page: "2" });
+    expect(listed(second).map(([, text]) => text)).toEqual(["R1b Bulk 101"]);
+    expect(anchors(second)).toContainEqual(["/console/operators?q=r1a-pages-bulk&sort=created&dir=desc", REGISTER_WORDS.earlier]);
+  });
+
+  it("the register as a file — the view's rows unpaged, as the CSV; nobody signed in is 401, a person with no seat 404 (addendum 1, M)", async () => {
+    as("sam");
+    const file = await operatorsFile(new Request("http://localhost/console/operators.csv?q=r1a-pages-r1b&sort=created&dir=desc"));
+    expect(file.status).toBe(200);
+    expect(file.headers.get("content-type")).toBe("text/csv; charset=utf-8");
+    expect(file.headers.get("cache-control")).toBe("private, no-store");
+    expect(file.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(file.headers.get("content-disposition")).toMatch(/^attachment; filename="operators-\d{4}-\d{2}-\d{2}\.csv"$/);
+    const lines = (await file.text()).split("\r\n");
+    expect(lines[0]).toBe("operator,slug,owners,created_at,created_by,assets,on_chain,marketplaces,people,jobs");
+    expect(lines.slice(1, -1).map((line) => line.split(",")[1])).toEqual([SLUG_R1B.owned, SLUG_R1B.ownerless]);
+    const bulk = await operatorsFile(new Request("http://localhost/console/operators.csv?q=r1a-pages-bulk"));
+    expect((await bulk.text()).split("\r\n").length - 2, "the file is the view unpaged").toBe(BULK);
+
+    as(null);
+    expect((await operatorsFile(new Request("http://localhost/console/operators.csv"))).status).toBe(401);
+    as("max");
+    expect((await operatorsFile(new Request("http://localhost/console/operators.csv"))).status).toBe(404);
+  });
+
+  it("an operator's own page: its facts, its asset with supply, denomination and chain half, the entity gap said, its marketplace, its people with their roles and seats, its jobs — and no way into its desk (stop 5; P-4)", async () => {
+    as("sam", `/console/operators/${SLUG_R1B.owned}`);
+    const html = await operatorPage(SLUG_R1B.owned);
+    const seen = words(html);
+    expect(html).toMatch(new RegExp(`<h1[^>]*>${NAME_R1B.owned}</h1>`));
+    for (const key of Object.values(OPERATOR_PAGE_WORDS.keys)) expect(seen, key).toContain(key);
+    expect(seen).toContain(SLUG_R1B.owned);
+    expect(seen).toContain("Tia P.");
+    for (const section of [OPERATOR_PAGE_WORDS.assets, OPERATOR_PAGE_WORDS.marketplaces, OPERATOR_PAGE_WORDS.people, OPERATOR_PAGE_WORDS.jobs]) expect(seen, section).toContain(section);
+    expect(seen).toContain("R1b Pages Ordinaries");
+    expect(seen).toContain("5,000");
+    expect(seen).toContain("GBP");
+    // THE CHAIN HALF IN THREE COLUMNS (the founder at the walk): Chain id, Code, Tokenisation — the asset's row, cell by cell.
+    for (const column of OPERATOR_PAGE_WORDS.assetColumns) expect(seen, column).toContain(column);
+    const asset = assetRow(html, "R1b Pages Ordinaries");
+    expect(asset).toEqual(
+      UNDER_GATE
+        ? ["R1b Pages Ordinaries", "5,000", "GBP", `#${ON_CHAIN_SPANS.consolePages.from + 1}`, `ZZ${ON_CHAIN_SPANS.consolePages.from + 1}`, "complete"]
+        : ["R1b Pages Ordinaries", "5,000", "GBP", "—", "—", "not started"],
+    );
+    expect(seen).not.toContain("not tokenised");
+    expect(seen).toContain(OPERATOR_PAGE_WORDS.issuersGap);
+    expect(seen).not.toContain("R1b Pages Issuer Ltd");
+    expect(seen).toContain("R1b Pages Market");
+    expect(seen).toContain("issuer on R1b Pages Ordinaries");
+    // A job's reference short, and whole in its hover title.
+    expect(html).toContain('<span title="r1a-pages-r1b:failing">r1a-page…</span>');
+    expect(anchors(html).filter(([href]) => href.startsWith("/o")), "the console reads an operator, it never enters one").toEqual([]);
+  });
+
+  it("an operator's page for a slug nobody holds: the 404, and its not-found says so to a seated reader — never the console's refusal", async () => {
+    as("sam");
+    expect(await operatorPage("r1a-pages-nobody")).toBe("NEXT_NOT_FOUND");
+    expect(await operatorPage("Not A Slug")).toBe("NEXT_NOT_FOUND");
+    expect(words(await render(async () => ConsoleOperatorNotFound()))).toEqual([OPERATOR_PAGE_WORDS.noOperator]);
+  });
+
+  it("the jobs page: every operator's, newest first, the operator named and a link to its page; by state, by kind, by operator, the 24 hours' failures; a yield told apart — awaiting or decided; a wait's reason muted (stop 6; addendum 1, G, N)", async () => {
+    as("sam", "/console/jobs");
+    const mine = await jobs({ operator: SLUG_R1B.owned });
+    // EACH ROW'S REFERENCE, WHOLE, FROM ITS CELL'S HOVER TITLE — the cell shows it short (the founder at the walk), and
+    // the planted ids share their first eight characters, so the short form alone could not tell the rows apart.
+    const refs = (html: string) =>
+      [...html.matchAll(/<span title="([^"]+)">[^<]*<\/span>/g)]
+        .map((match) => match[1] ?? "")
+        .filter((title) => title.startsWith(SETTLE.held) || title.startsWith(SETTLE.decided) || title.startsWith("r1a-pages-r1b:"));
+    expect(refs(mine)).toEqual([
+      "r1a-pages-r1b:waiting",
+      "r1a-pages-r1b:failing",
+      `${SETTLE.decided}:${VERDICT.person}`,
+      `${SETTLE.held}:${VERDICT.engine}`,
+      `${SETTLE.decided}:${VERDICT.engine}`,
+    ]);
+    const seen = words(mine);
+    // SHORT ON THE PAGE: a mediation's each half's first eight, any other reference's first eight — never the whole.
+    expect(seen).toContain(`${SETTLE.held.slice(0, 8)}…:${VERDICT.engine.slice(0, 8)}…`);
+    expect(seen).toContain("r1a-page…");
+    expect(seen).not.toContain(`${SETTLE.held}:${VERDICT.engine}`);
+    expect(seen).not.toContain("r1a-pages-r1b:failing");
+    // EVERY CLOCK ON ONE LINE: the Last attempt, Next attempt and Created cells, never wrapped.
+    // (The day as `\d\d?`: the money boundary's guard refuses any `{1,n}` count in a regex, rightly — rule 1.)
+    expect(mine).toMatch(/<span class="whitespace-nowrap">\d\d? [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}:\d{2} UTC<\/span>/);
+    expect([...mine.matchAll(/<span class="whitespace-nowrap">[^<]*<\/span>/g)].length, "three clocks a row, five rows").toBe(15);
+    for (const column of JOBS_WORDS.columns) expect(seen, column).toContain(column);
+    expect(seen).toContain(JOBS_WORDS.standings.awaiting);
+    expect(seen).toContain(JOBS_WORDS.standings.decided);
+    expect(seen).toContain(JOBS_WORDS.standings.failed);
+    expect(seen).toContain("NodeUnreachable");
+    expect(mine).toMatch(/<span class="text-neutral-600">waiting — the investor&#x27;s account is not provisioned yet<\/span>/);
+    expect(anchors(mine)).toContainEqual([`/console/operators/${SLUG_R1B.owned}`, NAME_R1B.owned]);
+    expect(anchors(mine).filter(([href]) => href.startsWith("/o")), "the console never enters an operator").toEqual([]);
+
+    expect(refs(await jobs({ operator: SLUG_R1B.owned, state: "awaiting" }))).toEqual([`${SETTLE.held}:${VERDICT.engine}`]);
+    expect(refs(await jobs({ operator: SLUG_R1B.owned, state: "failed" })), "a yield is not a failing job").toEqual(["r1a-pages-r1b:failing"]);
+    expect(refs(await jobs({ operator: SLUG_R1B.owned, kind: "settle" }))).toEqual(["r1a-pages-r1b:waiting"]);
+    expect(refs(await jobs({ operator: SLUG_R1B.owned, failures: "24h" }))).toEqual(["r1a-pages-r1b:failing"]);
+    // The state filters are links, the operator and the kind kept.
+    expect(anchors(mine).map(([href]) => href)).toContain(`/console/jobs?operator=${SLUG_R1B.owned}&state=awaiting`);
+    expect(anchors(mine).map(([href]) => href)).toContain(`/console/jobs?operator=${SLUG_R1B.owned}&failures=24h`);
+    // An operator nobody holds lists nothing — never every job.
+    expect(words(await jobs({ operator: "r1a-pages-nobody" }))).toContain(JOBS_WORDS.none);
   });
 });

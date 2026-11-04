@@ -20,7 +20,7 @@
  * modules and the app may use; nothing imports past this file.
  */
 
-export { ChainSeam } from "./seam";
+export { CHAIN_JOB_KINDS, ChainSeam } from "./seam";
 export { blockFor } from "./block";
 
 export {
@@ -88,10 +88,15 @@ export type {
   AssetSettlementView,
   BlockChoice,
   ChainAssetView,
+  ChainHalfRead,
   ChainPanelView,
   ChainPartyRef,
   EvidenceRow,
   GatewayInstance,
+  JobRead,
+  JobsFilter,
+  JobsRead,
+  JobStanding,
   IngestedLegView,
   IngestedSettlementView,
   IngestDisposition,

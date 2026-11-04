@@ -11,17 +11,33 @@ import { hashToken, judgeExpiry, mintToken } from "./one-time-token";
 import { SLUG_PATTERN, isUniqueViolation } from "./shared";
 
 export {
+  CONSOLE_PAGE_SIZE,
   ConsoleRefusal,
   NO_PLATFORM_SEAT,
   OPERATOR_REFUSALS,
   OperatorRefusal,
   createOperator,
+  listJobs,
   listOperators,
   readConsoleGateway,
   readConsoleHome,
+  readOperator,
   resolveConsole,
 } from "./console";
-export type { ConsoleGateway, ConsoleHome, ConsolePerson, ConsoleSeat, OperatorMade, OperatorRefusalCode, OperatorRow } from "./console";
+export type {
+  ConsoleGateway,
+  ConsoleHome,
+  ConsoleJobRow,
+  ConsoleJobs,
+  ConsolePerson,
+  ConsoleSeat,
+  JobsQuery,
+  OperatorCreation,
+  OperatorMade,
+  OperatorPage,
+  OperatorRefusalCode,
+  OperatorRow,
+} from "./console";
 /** THE ONE EXPIRY RULE (desk chore 4): an invitation's page judges *expired* by the rule the redeem refuses by. */
 export { judgeExpiry };
 import { db, withInvitationToken, withPublicSlug, withTenant, withUser } from "@/db";

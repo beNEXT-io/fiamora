@@ -45,7 +45,30 @@ import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, Au
 import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, tabsFor } from "@/modules/platform";
 // R1a: the console's one refusal and its form's refusals, by name.
 import { NO_PLATFORM_SEAT, OPERATOR_REFUSALS } from "@/modules/platform";
-import { CONSOLE_MESSAGES, CONSOLE_WORDS, OPERATOR_COLUMNS, QUEUE_WORDS, assetsCell, madeCell, operatorMadeBanner } from "@/app/console/_components/words";
+import type { QueueAcross } from "@/modules/chain";
+import type { ConsoleHome, OperatorRow } from "@/modules/platform";
+import {
+  CONSOLE_MESSAGES,
+  CONSOLE_WORDS,
+  CREATED_WORDS,
+  JOBS_WORDS,
+  OPERATOR_COLUMNS,
+  OPERATOR_FORM,
+  OPERATOR_PAGE_WORDS,
+  PLATFORM_WORDS,
+  QUEUE_WORDS,
+  REGISTER_WORDS,
+  createdBy,
+  createdByForFile,
+  createdCell,
+  gatewayCard,
+  lastCreatedWords,
+  operatorCreatedBanner,
+  platformCard,
+  queueCard,
+  shortReference,
+  tokenisationWords,
+} from "@/app/console/_components/words";
 import { BANNERS, truncate } from "../_components/shared";
 import {
   DUTIES_WORDS,
@@ -123,6 +146,7 @@ import {
   chainAssetCell,
   chainCell,
   clock,
+  clockSeconds,
   count,
   coverageCard,
   day,
@@ -131,6 +155,7 @@ import {
   evidenceCard,
   evidenceTitle,
   evidenceView,
+  exactDuration,
   exceptionCells,
   exceptionHistoryLines,
   exceptionRecordRows,
@@ -192,6 +217,8 @@ import {
   tokenizeSentence,
   tokenizeTitle,
   tokensWords,
+  type ToneLine,
+  type ToneRow,
   unitsCell,
   withdrawSentence,
 } from "../_components/words";
@@ -920,6 +947,12 @@ function withoutKey<T extends { key: string }>({ key, ...row }: T): Omit<T, "key
   return row;
 }
 
+/** R1b (stop 1; addendum 1, C): a span in its tone, and a one-line row of spans — `ToneRow`'s shape, spelled out. */
+const plain = (text: string): ToneLine => ({ text, tone: "plain" });
+const muted = (text: string): ToneLine => ({ text, tone: "muted" });
+const amber = (text: string): ToneLine => ({ text, tone: "amber" });
+const row1 = (key: string, ...spans: ToneLine[]): ToneRow => ({ key, lines: [spans] });
+
 const EVIDENCE_HREF = "/o/halford-demo/assets/a55e7a9e-0004-4000-8000-00000000000a/evidence";
 const TOKENIZE_HREF = "/o/halford-demo/assets/a55e7a9e-0004-4000-8000-00000000000a/tokenize";
 const cardInput = (overrides: Partial<Parameters<typeof onChainCardView>[0]> = {}): Parameters<typeof onChainCardView>[0] => ({
@@ -1151,7 +1184,8 @@ describe("desk chore 7 — the evidence page (§3.2, §3.9; addendum 1, §B, §C
         step: "register_accounts",
         block: "26,112,598",
         blockHash: "block hash 0x51db5d6c…ce40b6",
-        firstObserved: "2026-10-02T20:17:56Z",
+        // R1b (stop 1; addendum 1, E): the evidence page's rows take the clock with seconds — §2a rule 6 as amended.
+        firstObserved: "2 Oct 2026, 20:17:56 UTC",
         corrected: null,
         extrinsic: "0x6682646a…7fb341",
         href: "https://polymesh-testnet.subscan.io/block/26112598",
@@ -1160,8 +1194,8 @@ describe("desk chore 7 — the evidence page (§3.2, §3.9; addendum 1, §B, §C
         step: "create_asset",
         block: "26,112,601",
         blockHash: "block hash 0x57b214e7…0099be",
-        firstObserved: "2026-10-02T20:18:13Z",
-        corrected: "corrected 2026-10-02T20:19:40Z · 1 earlier row superseded",
+        firstObserved: "2 Oct 2026, 20:18:13 UTC",
+        corrected: "corrected 2 Oct 2026, 20:19:40 UTC · 1 earlier row superseded",
         extrinsic: "not recorded",
         href: "https://polymesh-testnet.subscan.io/block/26112601",
       },
@@ -1173,64 +1207,60 @@ describe("desk chore 7 — the evidence page (§3.2, §3.9; addendum 1, §B, §C
     expect(evidenceView(panel({ evidence: [] }), DC7_NOW).burst).toEqual({ rows: [], events: [] });
   });
 
-  it("the keys' record — the panel's sentences under their keys, in §3.2's order", () => {
+  it("the keys' record — the founder's sentences under their keys, in §3.2's order (R1b, stop 1: the gateway's rows superseded by the console's ruling of 3 November)", () => {
     expect(evidenceView(panel(), DC7_NOW).keys).toEqual([
-      { key: "version pair", text: "spec 8001020 · vendored 8001020 · dart 76f766f7 — by serve at 2026-10-13T16:23:58Z", tone: "plain" },
-      { key: "issuer account", text: "0x281dc33d…f05d24", tone: "plain" },
-      { key: "issuer encryption", text: "0x80feb083…68ad26", tone: "plain" },
-      { key: "seat 0", text: "mediator + auditor · 0x1415a951…dab003", tone: "plain" },
-      { key: "free seats", text: "1 of 2 free (bring-your-own auditor or regulator)", tone: "plain" },
-      { key: "worker heartbeat", text: "alive — last seen 30s ago", tone: "plain" },
-      { key: "watcher", text: "running", tone: "muted" },
-      { key: "replica root", text: "matches the chain's published root · last synced block 26,419,755", tone: "plain" },
-      { key: "account root age", text: "142s of 172800s (112s at the last heartbeat, 30s ago)", tone: "plain" },
-      { key: "asset root age", text: "562s of 86400s (532s at the last heartbeat, 30s ago)", tone: "plain" },
-      { key: "jobs", text: "0 queued · 0 failing · nothing queued", tone: "plain" },
+      row1("version pair", plain("chain: 8001020 · gateway: 8001020 · dart protocol 76f766f7 · at 13 Oct 2026, 16:23:58 UTC")),
+      row1("issuer account", plain("0x281dc33d…f05d24")),
+      row1("issuer encryption", plain("0x80feb083…68ad26")),
+      row1("seat 0", plain("mediator + auditor · 0x1415a951…dab003")),
+      row1("free seats", plain("1 of 2 free (bring-your-own auditor or regulator)")),
+      row1("worker heartbeat", plain("alive — last seen 30 s ago")),
+      row1("watcher", muted("running")),
+      row1("registers", plain("chain: matches · gateway's copy at block 26,419,755")),
+      // The age NOW — the stored age and the heartbeat's own — in exact units, of its window; the arithmetic's two halves muted.
+      row1("accounts register age", plain("2 min 22 s of 48 h "), muted("(1 min 52 s at the last heartbeat, 30 s ago)")),
+      row1("assets register age", plain("9 min 22 s of 24 h "), muted("(8 min 52 s at the last heartbeat, 30 s ago)")),
+      row1("jobs", plain("0 queued · 0 failing · nothing queued")),
     ]);
   });
 
   it("the keys' record says what is not recorded and why, muted — and nothing it cannot", () => {
     const bare = evidenceView(panel({ issuerKeys: null, seats: [], health: health({ observed: null }) }), DC7_NOW).keys;
     expect(bare).toEqual([
-      { key: "version pair", text: "not recorded — the service has not reported one yet", tone: "muted" },
-      { key: "issuer account", text: "not recorded — provisioning has not run for this asset yet", tone: "muted" },
-      { key: "seats", text: "not recorded — not yet read back from the chain", tone: "muted" },
-      { key: "worker heartbeat", text: "not recorded — no worker has ever reported — is `chain-gateway serve` running?", tone: "muted" },
-      { key: "watcher", text: "not known — the worker is not beating", tone: "muted" },
-      { key: "replica root", text: "not recorded — the service has not reported on its replica yet", tone: "muted" },
-      { key: "jobs", text: "0 queued · 0 failing · nothing queued", tone: "plain" },
+      row1("version pair", muted("not recorded — the service has not reported one yet")),
+      row1("issuer account", muted("not recorded — provisioning has not run for this asset yet")),
+      row1("seats", muted("not recorded — not yet read back from the chain")),
+      row1("worker heartbeat", muted("not recorded — no worker has ever reported — is `chain-gateway serve` running?")),
+      row1("watcher", muted("no fresh pulse — see the heartbeat")),
+      row1("registers", muted("not recorded — the service has not reported on its replica yet")),
+      row1("jobs", plain("0 queued · 0 failing · nothing queued")),
     ]);
     const unread = evidenceView(panel({ maxSeats: null }), DC7_NOW).keys.find((row) => row.key === "free seats");
-    expect(unread).toEqual({ key: "free seats", text: "unknown — the chain's limit has not been read", tone: "plain" });
-    const noBlock = evidenceView(panel({ health: health({ observed: observation({ lastSyncedBlock: null }) }) }), DC7_NOW).keys.find((row) => row.key === "replica root");
-    expect(noBlock).toEqual({ key: "replica root", text: "matches the chain's published root · last synced block not reported", tone: "plain" });
-    const noAge = evidenceView(panel({ health: health({ observed: observation({ accountRootAgeSeconds: null }) }) }), DC7_NOW).keys.find((row) => row.key === "account root age");
-    expect(noAge).toEqual({ key: "account root age", text: "not recorded — not reported", tone: "muted" });
+    expect(unread).toEqual(row1("free seats", plain("unknown — the chain's limit has not been read")));
+    const noBlock = evidenceView(panel({ health: health({ observed: observation({ lastSyncedBlock: null }) }) }), DC7_NOW).keys.find((row) => row.key === "registers");
+    expect(noBlock).toEqual(row1("registers", plain("chain: matches · gateway's copy at no block reported")));
+    const noAge = evidenceView(panel({ health: health({ observed: observation({ accountRootAgeSeconds: null }) }) }), DC7_NOW).keys.find((row) => row.key === "accounts register age");
+    expect(noAge).toEqual(row1("accounts register age", muted("not recorded — not reported")));
   });
 
-  it("the keys' record marks in amber what needs a person — STALE, EXPIRED, MISMATCH and DOES NOT MATCH (§C)", () => {
+  it("the keys' record marks in amber what needs a person — the pulse, a root past its window, the two MISMATCH sentences alone in their rows (R1b, stop 1; addendum 1, C, D)", () => {
     const keys = (observed: Partial<ServiceObservation>) => evidenceView(panel({ health: health({ observed: observation(observed) }) }), DC7_NOW).keys;
     const row = (rows: ReturnType<typeof keys>, key: string) => rows.find((r) => r.key === key);
-    expect(row(keys({ heartbeatAt: ago(200) }), "worker heartbeat")).toEqual({
-      key: "worker heartbeat",
-      text: "STALE — last seen 200s ago. No pulse from the worker — is `chain-gateway serve` running?",
-      tone: "amber",
-    });
-    expect(row(keys({ accountRootAgeSeconds: ACCOUNT_WINDOW - 30, heartbeatAt: ago(90) }), "account root age")).toEqual({
-      key: "account root age",
-      text: `${ACCOUNT_WINDOW + 60}s — EXPIRED, past its ${ACCOUNT_WINDOW}s window (${ACCOUNT_WINDOW - 30}s at the last heartbeat, 90s ago)`,
-      tone: "amber",
-    });
+    expect(row(keys({ heartbeatAt: ago(200) }), "worker heartbeat")).toEqual(row1("worker heartbeat", amber("no pulse for 3 min 20 s — is chain-gateway serve running?")));
+    expect(row(keys({ accountRootAgeSeconds: ACCOUNT_WINDOW - 30, heartbeatAt: ago(90) }), "accounts register age")).toEqual(
+      row1("accounts register age", amber("48 h 1 min — EXPIRED, past its 48 h window "), muted("(47 h 59 min 30 s at the last heartbeat, 1 min 30 s ago)")),
+    );
+    // A MISMATCH: the sentence alone is amber, and the protocol and its clock move to a second line beneath.
     expect(row(keys({ vendoredSpecVersion: 8001010 }), "version pair")).toEqual({
       key: "version pair",
-      text: "MISMATCH: spec 8001020 · vendored 8001010 · dart 76f766f7 — by serve at 2026-10-13T16:23:58Z",
-      tone: "amber",
+      lines: [
+        [plain("chain: 8001020 · gateway: 8001010 — "), amber("MISMATCH: gateway halted. Contact technical support.")],
+        [plain("dart protocol 76f766f7 · at 13 Oct 2026, 16:23:58 UTC")],
+      ],
     });
-    expect(row(keys({ rootMatches: false }), "replica root")).toEqual({
-      key: "replica root",
-      text: "DOES NOT MATCH — the service refuses to prove (C44) · last synced block 26,419,755",
-      tone: "amber",
-    });
+    expect(row(keys({ rootMatches: false }), "registers")).toEqual(
+      row1("registers", plain("chain: does not match · gateway's copy at block 26,419,755 — "), amber("MISMATCH: settlements will fail. Contact technical support.")),
+    );
   });
 
   it("the settlements' rows — the stored word for the pill, the chain's word without its label, the order's eight characters, the reference or not yet issued", () => {
@@ -2161,7 +2191,8 @@ describe("desk chore 8a — the Settlements tab and the refuse page (§3.3, §3.
       step: "receiver_revert_affirmation",
       block: "1,018",
       blockHash: "block hash 0xabababab…ababab",
-      firstObserved: "2026-09-29T11:06:00Z",
+      // R1b (stop 1; addendum 1, E): the clock with seconds — the case page's burst is the evidence page's maker (rule 9).
+      firstObserved: "29 Sep 2026, 11:06:00 UTC",
       corrected: null,
       extrinsic: "not recorded",
       href: "https://polymesh-testnet.subscan.io/block/1018",
@@ -2738,27 +2769,27 @@ describe("chain chore 3 — the watcher's halt, read where the pulse is read (§
     );
   });
 
-  it("watcherLine — halted, amber, at its block since its ISO clock with its text; running only with a fresh pulse and no halt; otherwise not known (addendum 1, E)", () => {
+  it("watcherLine — halted, amber, at its block since its clock with seconds with the gateway's own text; running only with a fresh pulse and no halt; otherwise no fresh pulse (addendum 1, E; R1b, stop 1)", () => {
     expect(watcherLine(observation(halted(ago(7_200))), DC7_NOW)).toEqual({
-      text: `halted at block 26,495,435 since 2026-10-02T18:30:00Z — ${HALT_TEXT}`,
+      text: `halted at block 26,495,435 since 2 Oct 2026, 18:30:00 UTC — ${HALT_TEXT}`,
       tone: "amber",
     });
     // A HALTED serve THAT STOPPED: the halt is the last thing it knew, and still said.
     expect(watcherLine(observation({ ...halted(ago(7_200)), heartbeatAt: ago(600) }), DC7_NOW).tone).toBe("amber");
     expect(watcherLine(observation(), DC7_NOW)).toEqual({ text: "running", tone: "muted" });
     expect(watcherLine(observation({ heartbeatAt: ago(120) }), DC7_NOW)).toEqual({ text: "running", tone: "muted" });
-    expect(watcherLine(observation({ heartbeatAt: ago(121) }), DC7_NOW)).toEqual({ text: "not known — the worker is not beating", tone: "muted" });
-    expect(watcherLine(observation({ heartbeatAt: new Date(0) }), DC7_NOW)).toEqual({ text: "not known — the worker is not beating", tone: "muted" });
-    expect(watcherLine(null, DC7_NOW)).toEqual({ text: "not known — the worker is not beating", tone: "muted" });
+    expect(watcherLine(observation({ heartbeatAt: ago(121) }), DC7_NOW)).toEqual({ text: "no fresh pulse — see the heartbeat", tone: "muted" });
+    expect(watcherLine(observation({ heartbeatAt: new Date(0) }), DC7_NOW)).toEqual({ text: "no fresh pulse — see the heartbeat", tone: "muted" });
+    expect(watcherLine(null, DC7_NOW)).toEqual({ text: "no fresh pulse — see the heartbeat", tone: "muted" });
   });
 
-  it("the evidence page's keys carry the watcher after the heartbeat — running, not known, halted (the order §0.7)", () => {
+  it("the evidence page's keys carry the watcher after the heartbeat — running, no fresh pulse, halted (the order §0.7)", () => {
     const row = (observed: ServiceObservation | null) =>
       evidenceView(panel({ health: health({ observed }) }), DC7_NOW).keys.find((r) => r.key === EVIDENCE_WORDS.keyRows.watcher);
     expect(EVIDENCE_WORDS.keyRows.watcher).toBe("watcher");
-    expect(row(observation())).toEqual({ key: "watcher", text: "running", tone: "muted" });
-    expect(row(null)).toEqual({ key: "watcher", text: "not known — the worker is not beating", tone: "muted" });
-    expect(row(observation(halted(ago(7_200))))?.tone).toBe("amber");
+    expect(row(observation())).toEqual(row1("watcher", muted("running")));
+    expect(row(null)).toEqual(row1("watcher", muted("no fresh pulse — see the heartbeat")));
+    expect(row(observation(halted(ago(7_200))))?.lines[0]?.[0]?.tone).toBe("amber");
     const keys = evidenceView(panel(), DC7_NOW).keys.map((r) => r.key);
     expect(keys.indexOf("watcher"), "right after the heartbeat").toBe(keys.indexOf("worker heartbeat") + 1);
   });
@@ -3015,61 +3046,43 @@ describe("R1a — the console's sentences, by name", () => {
     expect(NO_PLATFORM_SEAT).toBe("You hold no platform seat.");
   });
 
-  it("the operator made — its name, and the owner's address that signs in and lands on its desk", () => {
-    expect(operatorMadeBanner("Cinecity Capital Ltd", "owner@cinecity.demo")).toBe(
-      "Operator made — Cinecity Capital Ltd; owner@cinecity.demo signs in with this address and lands on its desk.",
+  it("the operator created — its name, and the owner's address that signs in and lands on its desk (R1b, stop 7)", () => {
+    expect(operatorCreatedBanner("Cinecity Capital Ltd", "owner@cinecity.demo")).toBe(
+      "Operator created — Cinecity Capital Ltd; owner@cinecity.demo signs in with this address and lands on its desk.",
     );
+    expect(OPERATOR_FORM.submit).toBe("Create the operator");
   });
 
-  it("the form's refusals, one sentence a code, each saying nothing was made — and the fault's, that nothing was written", () => {
+  it("the form's refusals, one sentence a code, each saying nothing was created — and the fault's, that nothing was written (R1b, stop 7; addendum 1, O)", () => {
     expect(CONSOLE_MESSAGES).toEqual({
-      operator_name_required: "A name is required — at most 120 characters; nothing was made.",
-      operator_slug_invalid: "The slug is lower-case letters, digits and hyphens, beginning and ending with a letter or a digit; nothing was made.",
-      operator_slug_taken: "That slug is taken — the Operators page shows who holds it; nothing new was made.",
-      operator_email_invalid: "The owner's address is not an e-mail address; nothing was made.",
-      operator_note_too_long: "The note is at most 200 characters; nothing was made.",
+      operator_name_required: "A name is required — at most 120 characters; nothing was created.",
+      operator_slug_invalid: "The slug is lower-case letters, digits and hyphens, beginning and ending with a letter or a digit; nothing was created.",
+      operator_slug_taken: "That slug is taken — the Operators page shows who holds it; nothing new was created.",
+      operator_email_invalid: "The owner's address is not an e-mail address; nothing was created.",
+      operator_note_too_long: "The note is at most 200 characters; nothing was created.",
       // One transaction (R-1): a failure wrote nothing, so the sentence may say so.
-      operator_failed: "The operator was not made — nothing was written; try again.",
+      operator_failed: "The operator was not created — nothing was written; try again.",
     });
     // Every code createOperator refuses by has its sentence, and no sentence names a code nothing refuses by.
     expect(Object.keys(CONSOLE_MESSAGES).sort()).toEqual([...OPERATOR_REFUSALS.map((code) => `operator_${code}`), "operator_failed"].sort());
+    // The verb follows the act everywhere (addendum 1, O): no sentence says *made*.
+    for (const sentence of Object.values(CONSOLE_MESSAGES)) expect(sentence).not.toMatch(/\bmade\b/);
   });
 
-  it("the Operators page: its columns, who made it and when — or before the console — and its assets with those on chain", () => {
-    expect(OPERATOR_COLUMNS).toEqual(["Operator", "Owner", "Made", "Assets", "Marketplaces", "People", "Open jobs"]);
-    const at = new Date("2026-11-03T09:15:00.000Z");
-    expect(madeCell({ madeBy: null, madeAt: null })).toBe("before the console");
-    expect(madeCell({ madeBy: { name: "Sam F.", email: "sam@fiamora.demo" }, madeAt: at })).toBe("made by Sam F. · 3 Nov 2026, 09:15 UTC");
-    // No display name: the address.
-    expect(madeCell({ madeBy: { name: null, email: "ops@fiamora.demo" }, madeAt: at })).toBe("made by ops@fiamora.demo · 3 Nov 2026, 09:15 UTC");
-    expect(assetsCell({ assets: 2, onChain: 1 })).toBe("2 · 1 on chain");
-    expect(assetsCell({ assets: 3, onChain: 0 })).toBe("3");
-    expect(assetsCell({ assets: 0, onChain: 0 })).toBe("0");
-  });
-
-  it("the console's words, and the profile block's two lines above the name — The platform, platform seat (addendum 1, G)", () => {
+  it("the console's words, and the profile block's two lines above the name — The platform, platform seat (addendum 1, G); the menu's third word, Jobs (R1b)", () => {
     expect(CONSOLE_WORDS).toEqual({
       section: "Console",
       home: "Home",
       operators: "Operators",
+      jobs: "Jobs",
       newOperator: "New operator",
       platform: "The platform",
       role: "platform seat",
       gateway: "The gateway",
       queue: "The queue",
-      operatorsCard: "Operators",
-      platformSeats: "Platform seats",
-      beforeConsole: "before the console",
+      platformCard: "The platform",
       // The card's own head where no worker ever reported — the Desk's words, read, never retyped (rule 9).
       noInstance: ON_CHAIN_WORDS.noWorker,
-    });
-    expect(QUEUE_WORDS).toEqual({
-      queued: "queued",
-      running: "running",
-      failedRetrying: "failed, a retry scheduled",
-      failedForHand: "failed, for a person's hand",
-      oldest: "the oldest queued",
-      none: "nothing queued",
     });
   });
 
@@ -3077,5 +3090,451 @@ describe("R1a — the console's sentences, by name", () => {
     expect(SHELL_WORDS.console).toBe("Console");
     expect(CHOOSER_WORDS.console).toBe("The console");
     expect(CHOOSER_WORDS.consoleRow).toBe("Console");
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * R1b — THE CONSOLE'S WORDS AND REGISTERS, BY NAME (the order's stops 1–7;
+ * addendum 1): the exact duration and the clock with seconds; the gateway's
+ * rows as the founder drew them, each form; the queue and platform cards; who
+ * created an operator, four ways; the register's, the operator page's and the
+ * jobs page's words. Spelled here, the contract — the founder's sentences,
+ * verbatim where he gave them.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("R1b — the exact duration and the clock with seconds (stop 1)", () => {
+  it("exactDuration — hours, minutes and seconds, each only where it is not zero; never days, never rounded; 0 s for none", () => {
+    const table: [number, string][] = [
+      [0, "0 s"],
+      [44, "44 s"],
+      [60, "1 min"],
+      [446, "7 min 26 s"],
+      [3_600, "1 h"],
+      [3_601, "1 h 1 s"],
+      [3_790, "1 h 3 min 10 s"],
+      [86_400, "24 h"],
+      [172_800, "48 h"],
+      [172_810, "48 h 10 s"],
+      // Never days: a window past a day is still its hours.
+      [180_000, "50 h"],
+    ];
+    for (const [seconds, words] of table) expect(exactDuration(seconds), String(seconds)).toBe(words);
+    // NEVER ROUNDED UP: a fraction is truncated, as every age on the desk is (`secondsSince`).
+    expect(exactDuration(59.9)).toBe("59 s");
+    expect(exactDuration(3_599.99)).toBe("59 min 59 s");
+    // Never below zero.
+    expect(exactDuration(-5)).toBe("0 s");
+    // durationWords stays coarse for its callers.
+    expect(durationWords(446_000)).toBe("7 min");
+  });
+
+  it("clockSeconds — clock's form with the second: `1 Nov 2026, 16:13:00 UTC`; a millisecond never rounds the second up", () => {
+    expect(clockSeconds(new Date("2026-11-01T16:13:00.000Z"))).toBe("1 Nov 2026, 16:13:00 UTC");
+    expect(clockSeconds(new Date("2026-11-03T09:12:41.999Z"))).toBe("3 Nov 2026, 09:12:41 UTC");
+    expect(clockSeconds(new Date("2026-01-09T00:00:05.000Z"))).toBe("9 Jan 2026, 00:00:05 UTC");
+    // `clock` itself is unchanged: the body's clock has no second.
+    expect(clock(new Date("2026-11-01T16:13:59.000Z"))).toBe("1 Nov 2026, 16:13 UTC");
+  });
+});
+
+describe("R1b — the gateway card in the founder's sentences, each form he drew (stop 1; addendum 1, B, C, D)", () => {
+  // THE FOUNDER'S DRAWING'S CLOCK: his case 1 — serve alive, everything in step.
+  const NOW = new Date("2026-11-03T14:44:20.000Z");
+  const before = (seconds: number) => new Date(NOW.getTime() - seconds * 1000);
+  const drawn = (overrides: Partial<ServiceObservation> = {}) =>
+    observation({
+      runtimeSpecVersion: 8001030,
+      vendoredSpecVersion: 8001030,
+      dartRev: "76f766f7aa11bb22cc33dd44ee55ff6677889900",
+      versionPairAt: new Date("2026-11-01T16:13:00.000Z"),
+      versionPairBy: "serve",
+      heartbeatAt: before(4),
+      lastSyncedBlock: 26_553_134n,
+      rootMatches: true,
+      accountRootAgeSeconds: 442,
+      assetRootAgeSeconds: 520,
+      ...overrides,
+    });
+  const rows = (observed: ServiceObservation) => gatewayCard({ instance: "gateway", ...observed }, NOW).rows;
+  const rowOf = (observed: ServiceObservation, key: string) => rows(observed).find((r) => r.key === key);
+
+  it("the card is the instance and its rows ALONE — each finding amber in its own row, no list above them (addendum 1, B)", () => {
+    const card = gatewayCard({ instance: "gateway", ...drawn() }, NOW);
+    expect(Object.keys(card).sort()).toEqual(["instance", "rows"]);
+    expect(card.rows.map((r) => r.key)).toEqual(["version pair", "worker heartbeat", "watcher", "registers", "accounts register age", "assets register age"]);
+  });
+
+  it("his case 1 — serve alive, everything in step — row for row as drawn", () => {
+    expect(rows(drawn())).toEqual([
+      row1("version pair", plain("chain: 8001030 · gateway: 8001030 · dart protocol 76f766f7 · at 1 Nov 2026, 16:13:00 UTC")),
+      row1("worker heartbeat", plain("alive — last seen 4 s ago")),
+      row1("watcher", muted("running")),
+      row1("registers", plain("chain: matches · gateway's copy at block 26,553,134")),
+      row1("accounts register age", plain("7 min 26 s of 48 h "), muted("(7 min 22 s at the last heartbeat, 4 s ago)")),
+      row1("assets register age", plain("8 min 44 s of 24 h "), muted("(8 min 40 s at the last heartbeat, 4 s ago)")),
+    ]);
+  });
+
+  it("his case 2 — the chain upgraded under a running serve: the MISMATCH sentence alone amber, the protocol and its clock on a second line beneath", () => {
+    const observed = drawn({ runtimeSpecVersion: 8001040, versionPairAt: new Date("2026-11-03T09:12:41.000Z") });
+    expect(rowOf(observed, "version pair")).toEqual({
+      key: "version pair",
+      lines: [
+        [plain("chain: 8001040 · gateway: 8001030 — "), amber("MISMATCH: gateway halted. Contact technical support.")],
+        [plain("dart protocol 76f766f7 · at 3 Nov 2026, 09:12:41 UTC")],
+      ],
+    });
+    // THE SECOND LINE ONLY WITH A FINDING: in step, one line.
+    expect(rowOf(drawn(), "version pair")?.lines).toHaveLength(1);
+    // The pair's author leaves the display; *spec* and *vendored* leave the page.
+    const words = JSON.stringify(rows(observed));
+    for (const gone of ["serve at", "spec 80", "vendored", "by serve"]) expect(words, gone).not.toContain(gone);
+  });
+
+  it("his case 3 — the gateway's copy of the registers disagrees with the chain: the MISMATCH sentence alone amber", () => {
+    expect(rowOf(drawn({ rootMatches: false }), "registers")).toEqual(
+      row1("registers", plain("chain: does not match · gateway's copy at block 26,553,134 — "), amber("MISMATCH: settlements will fail. Contact technical support.")),
+    );
+  });
+
+  it("his case 4 — serve stopped: the pulse the first finding, the watcher deferring to it, the registers 'as of the last report', the ages advanced by the pulse's own", () => {
+    const stopped = drawn({ heartbeatAt: before(2_472) });
+    expect(rows(stopped)).toEqual([
+      row1("version pair", plain("chain: 8001030 · gateway: 8001030 · dart protocol 76f766f7 · at 1 Nov 2026, 16:13:00 UTC")),
+      row1("worker heartbeat", amber("no pulse for 41 min 12 s — is chain-gateway serve running?")),
+      row1("watcher", muted("no fresh pulse — see the heartbeat")),
+      row1("registers", plain("chain: matches · gateway's copy at block 26,553,134 "), muted("(as of the last report, 41 min 12 s ago)")),
+      row1("accounts register age", plain("48 min 34 s of 48 h "), muted("(7 min 22 s at the last heartbeat, 41 min 12 s ago)")),
+      row1("assets register age", plain("49 min 52 s of 24 h "), muted("(8 min 40 s at the last heartbeat, 41 min 12 s ago)")),
+    ]);
+    // The registers' mismatch with a stale pulse: both — the sentence amber, the suffix muted.
+    expect(rowOf(drawn({ heartbeatAt: before(2_472), rootMatches: false }), "registers")).toEqual(
+      row1(
+        "registers",
+        plain("chain: does not match · gateway's copy at block 26,553,134 — "),
+        amber("MISMATCH: settlements will fail. Contact technical support."),
+        plain(" "),
+        muted("(as of the last report, 41 min 12 s ago)"),
+      ),
+    );
+    // A pulse at exactly 120 s is still fresh: no suffix.
+    expect(rowOf(drawn({ heartbeatAt: before(120) }), "registers")).toEqual(row1("registers", plain("chain: matches · gateway's copy at block 26,553,134")));
+  });
+
+  it("a pair with a half missing — `gateway: not recorded`, no MISMATCH; no clock, no `· at …` (addendum 1, D)", () => {
+    expect(rowOf(drawn({ vendoredSpecVersion: null }), "version pair")).toEqual(
+      row1("version pair", plain("chain: 8001030 · gateway: not recorded · dart protocol 76f766f7 · at 1 Nov 2026, 16:13:00 UTC")),
+    );
+    expect(rowOf(drawn({ versionPairAt: null }), "version pair")).toEqual(row1("version pair", plain("chain: 8001030 · gateway: 8001030 · dart protocol 76f766f7")));
+    expect(rowOf(drawn({ runtimeSpecVersion: 8001040, versionPairAt: null }), "version pair")?.lines[1]).toEqual([plain("dart protocol 76f766f7")]);
+  });
+
+  it("a root past its window — `48 h 10 s — EXPIRED, past its 48 h window (…)`, amber, its arithmetic muted (addendum 1, D)", () => {
+    expect(rowOf(drawn({ accountRootAgeSeconds: 172_806, heartbeatAt: before(4) }), "accounts register age")).toEqual(
+      row1("accounts register age", amber("48 h 10 s — EXPIRED, past its 48 h window "), muted("(48 h 6 s at the last heartbeat, 4 s ago)")),
+    );
+    expect(rowOf(drawn({ assetRootAgeSeconds: 86_396 }), "assets register age")).toEqual(
+      row1("assets register age", plain("24 h of 24 h "), muted("(23 h 59 min 56 s at the last heartbeat, 4 s ago)")),
+    );
+  });
+
+  it("the halt in the watcher's row, amber — the gateway's own text as written; only the clock's form is the web's (addendum 1, D)", () => {
+    expect(rowOf(drawn({ ...halted(new Date("2026-11-03T09:12:41.000Z")), runtimeSpecVersion: 8001040 }), "watcher")).toEqual(
+      row1("watcher", amber(`halted at block 26,495,435 since 3 Nov 2026, 09:12:41 UTC — ${HALT_TEXT}`)),
+    );
+  });
+});
+
+describe("R1b — the queue card's six rows, as the founder drew them (stop 2; ruling 3; addendum 1, F, G, H)", () => {
+  const NOW = new Date("2026-11-03T14:44:20.000Z");
+  const queue = (overrides: Partial<QueueAcross> = {}): QueueAcross => ({
+    queued: 0,
+    running: 0,
+    failed: 0,
+    awaitingMediator: 0,
+    failuresLast24h: 0,
+    oldestQueuedAt: null,
+    nextRetryAt: null,
+    ...overrides,
+  });
+
+  it("a quiet platform — his first drawing, word for word", () => {
+    expect(queueCard(queue(), NOW)).toEqual([
+      { label: "queued", number: "0", amber: false, says: "waiting for the gateway", link: null },
+      { label: "running", number: "0", amber: false, says: "being processed now", link: null },
+      { label: "failed", number: "0", amber: false, says: "will be retried automatically", link: null },
+      { label: "awaiting a mediator", number: "0", amber: false, says: "the gateway is waiting for a person's decision", link: null },
+      { label: "oldest queued", number: "—", amber: false, says: "nothing queued", link: null },
+      { label: "failures, last 24 h", number: "0", amber: false, says: "jobs that failed at least once, retried or not", link: null },
+    ]);
+  });
+
+  it("a busy morning with one thing wrong — his second drawing: the failing row amber with its next retry; the oldest queued's age and clock; the failures' link to exactly their list (addendum 1, G)", () => {
+    const card = queueCard(
+      queue({
+        queued: 7,
+        running: 1,
+        failed: 2,
+        awaitingMediator: 1,
+        failuresLast24h: 3,
+        oldestQueuedAt: new Date(NOW.getTime() - 192_000),
+        nextRetryAt: new Date(NOW.getTime() + 290_000),
+      }),
+      NOW,
+    );
+    expect(card).toEqual([
+      { label: "queued", number: "7", amber: false, says: "waiting for the gateway", link: null },
+      { label: "running", number: "1", amber: false, says: "being processed now", link: null },
+      { label: "failed", number: "2", amber: true, says: "will be retried automatically — next in 4 min 50 s", link: null },
+      { label: "awaiting a mediator", number: "1", amber: false, says: "the gateway is waiting for a person's decision", link: null },
+      { label: "oldest queued", number: "—", amber: false, says: "3 min 12 s ago, at 3 Nov 2026, 14:41:08 UTC", link: null },
+      {
+        label: "failures, last 24 h",
+        number: "3",
+        amber: false,
+        says: "jobs that failed at least once, retried or not",
+        link: { text: "see the jobs", href: "/console/jobs?failures=24h" },
+      },
+    ]);
+  });
+
+  it("the soonest retry already passed and not yet re-queued: `— next due now` (addendum 1, H)", () => {
+    const failed = queueCard(queue({ failed: 1, nextRetryAt: new Date(NOW.getTime() - 5_000) }), NOW).find((row) => row.label === "failed");
+    expect(failed).toEqual({ label: "failed", number: "1", amber: true, says: "will be retried automatically — next due now", link: null });
+    // At the very second, due now.
+    expect(queueCard(queue({ failed: 1, nextRetryAt: NOW }), NOW).find((row) => row.label === "failed")?.says).toBe("will be retried automatically — next due now");
+    // Less than a second away is due now too — never `next in 0 s` (the review); a whole second away is a second.
+    expect(queueCard(queue({ failed: 1, nextRetryAt: new Date(NOW.getTime() + 400) }), NOW).find((row) => row.label === "failed")?.says).toBe(
+      "will be retried automatically — next due now",
+    );
+    expect(queueCard(queue({ failed: 1, nextRetryAt: new Date(NOW.getTime() + 1_000) }), NOW).find((row) => row.label === "failed")?.says).toBe(
+      "will be retried automatically — next in 1 s",
+    );
+  });
+
+  it("its words, by name", () => {
+    expect(QUEUE_WORDS).toEqual({
+      queued: "queued",
+      queuedSays: "waiting for the gateway",
+      running: "running",
+      runningSays: "being processed now",
+      failed: "failed",
+      failedSays: "will be retried automatically",
+      awaiting: "awaiting a mediator",
+      awaitingSays: "the gateway is waiting for a person's decision",
+      oldest: "oldest queued",
+      nothingQueued: "nothing queued",
+      failures: "failures, last 24 h",
+      failuresSays: "jobs that failed at least once, retried or not",
+      seeTheJobs: "see the jobs",
+    });
+  });
+});
+
+/** An operator row as the console reads it — the fields the words take. */
+const operatorRow = (overrides: Partial<OperatorRow> = {}): OperatorRow => ({
+  tenantId: "c0b1a0e0-0001-4000-8000-000000000001",
+  name: "Cinecity Capital Ltd",
+  slug: "cinecity",
+  createdAt: new Date("2026-11-03T21:02:17.000Z"),
+  owners: [{ name: null, email: "owner@cinecity.demo" }],
+  created: { kind: "console", by: { name: null, email: "ops@fiamora.demo" } },
+  assets: 0,
+  onChain: 0,
+  marketplaces: 0,
+  people: 1,
+  openJobs: 0,
+  ...overrides,
+});
+
+describe("R1b — who created an operator, four ways, by the event's payload (stop 4; addendum 1, K, M)", () => {
+  const OPS = { name: null, email: "ops@fiamora.demo" };
+  const SAM = { name: "Sam F.", email: "sam@fiamora.demo" };
+  const TOM = { name: "Tom R.", email: "tom@halford.demo" };
+
+  it("createdBy — the console's `by ⟨actor⟩`; sign-in's `by its owner, at sign-in` or `by ⟨actor⟩, at sign-in`; none, `before the console`", () => {
+    expect(createdBy({ kind: "console", by: OPS })).toBe("by ops@fiamora.demo");
+    expect(createdBy({ kind: "console", by: SAM })).toBe("by Sam F.");
+    expect(createdBy({ kind: "sign-in", by: TOM, byOwner: true })).toBe("by its owner, at sign-in");
+    expect(createdBy({ kind: "sign-in", by: TOM, byOwner: false })).toBe("by Tom R., at sign-in");
+    expect(createdBy({ kind: "none" })).toBe("before the console");
+    // An actor in no `users` row: said so, never guessed.
+    expect(createdBy({ kind: "console", by: null })).toBe("by an unknown person");
+    expect(createdBy({ kind: "sign-in", by: null, byOwner: false })).toBe("by an unknown person, at sign-in");
+    expect(CREATED_WORDS).toEqual({ beforeConsole: "before the console", byItsOwner: "by its owner, at sign-in", atSignIn: "at sign-in", unknown: "an unknown person" });
+  });
+
+  it("createdByForFile — the CSV's four forms: the address, `its owner, at sign-in`, `⟨address⟩, at sign-in`, `before the console` (addendum 1, M)", () => {
+    expect(createdByForFile({ kind: "console", by: SAM })).toBe("sam@fiamora.demo");
+    expect(createdByForFile({ kind: "sign-in", by: TOM, byOwner: true })).toBe("its owner, at sign-in");
+    expect(createdByForFile({ kind: "sign-in", by: TOM, byOwner: false })).toBe("tom@halford.demo, at sign-in");
+    expect(createdByForFile({ kind: "none" })).toBe("before the console");
+  });
+
+  it("createdCell — the register's: the clock on one line, never wrapped, who beneath it; `before the console` alone where there is no event (addendum 1, L: no seconds in a register; the founder at the walk)", () => {
+    expect(createdCell(operatorRow())).toEqual({ lines: ["3 Nov 2026, 21:02 UTC"], beneath: ["by ops@fiamora.demo"], oneLine: true });
+    expect(createdCell(operatorRow({ created: { kind: "sign-in", by: TOM, byOwner: true } }))).toEqual({
+      lines: ["3 Nov 2026, 21:02 UTC"],
+      beneath: ["by its owner, at sign-in"],
+      oneLine: true,
+    });
+    expect(createdCell(operatorRow({ created: { kind: "none" } }))).toEqual({ lines: [], beneath: ["before the console"] });
+  });
+
+  it("shortReference — a job's reference, its first eight and `…`; a mediation's settlement:verdict, each half's first eight (the founder at the walk)", () => {
+    const settlement = "4835d184-0e5b-4c1d-9a51-2f7e0c6b8d10";
+    const verdict = "9b1e77a0-3c2d-4e8f-a6b5-0d1c2e3f4a5b";
+    expect(shortReference("mediate", `${settlement}:${verdict}`)).toBe("4835d184…:9b1e77a0…");
+    expect(shortReference("settle", settlement)).toBe("4835d184…");
+    // Only a mediation is cut in halves: a revert's `⟨settlement⟩:sender` is cut once, like any reference.
+    expect(shortReference("revert", `${settlement}:sender`)).toBe("4835d184…");
+    // Eight or fewer is the reference whole — no ellipsis where nothing was cut; a mediation without its colon, once.
+    expect(shortReference("tokenize", "abcd1234")).toBe("abcd1234");
+    expect(shortReference("mediate", "abcd1234ef")).toBe("abcd1234…");
+  });
+
+  it("tokenisationWords — the chain row's burst_state in the founder's words; not started where there is no row, and at pending", () => {
+    expect(["complete", "registering", "creating", "minting", "failed", "pending"].map(tokenisationWords)).toEqual([
+      "complete",
+      "registering",
+      "creating accounts",
+      "minting",
+      "failed",
+      "not started",
+    ]);
+    expect(tokenisationWords(null)).toBe("not started");
+    // A name the prototype lends is not a state.
+    expect(tokenisationWords("constructor")).toBe("constructor");
+  });
+
+  it("lastCreatedWords — the platform card's last row: `⟨name⟩ · ⟨by-line⟩ · ⟨the clock with seconds⟩`; none yet where there is none", () => {
+    expect(lastCreatedWords(operatorRow())).toBe("Cinecity Capital Ltd · by ops@fiamora.demo · 3 Nov 2026, 21:02:17 UTC");
+    expect(lastCreatedWords(operatorRow({ name: "Recovery — asset 36", created: { kind: "none" } }))).toBe(
+      "Recovery — asset 36 · before the console · 3 Nov 2026, 21:02:17 UTC",
+    );
+    expect(lastCreatedWords(null)).toBe("none yet");
+  });
+});
+
+describe("R1b — the platform card's six rows (stop 3; addendum 1, I)", () => {
+  const home = (overrides: Partial<ConsoleHome> = {}): ConsoleHome => ({
+    operators: 13,
+    operatorsOnChain: 4,
+    assets: 6,
+    onChain: 5,
+    marketplaces: 4,
+    people: 14,
+    platformSeats: 1,
+    lastCreated: operatorRow(),
+    ...overrides,
+  });
+
+  it("his drawing after Cinecity Capital was created — word for word, no Seats link (ruling 2: R1c's page)", () => {
+    expect(platformCard(home())).toEqual([
+      { label: "operators", number: "13", amber: false, says: "4 with something on chain", link: null },
+      { label: "assets", number: "6", amber: false, says: "5 on chain", link: null },
+      { label: "marketplaces", number: "4", amber: false, says: "", link: null },
+      { label: "people", number: "14", amber: false, says: "holding a membership or a seat at an operator", link: null },
+      { label: "platform seats", number: "1", amber: false, says: "live", link: null },
+      { label: "last operator created", number: "—", amber: false, says: "Cinecity Capital Ltd · by ops@fiamora.demo · 3 Nov 2026, 21:02:17 UTC", link: null },
+    ]);
+  });
+
+  it("an empty platform: every count zero, the last created none yet; figures grouped by num", () => {
+    const empty = platformCard(home({ operators: 0, operatorsOnChain: 0, assets: 0, onChain: 0, marketplaces: 0, people: 0, platformSeats: 1, lastCreated: null }));
+    expect(empty.map((row) => [row.label, row.number, row.says])).toEqual([
+      ["operators", "0", "0 with something on chain"],
+      ["assets", "0", "0 on chain"],
+      ["marketplaces", "0", ""],
+      ["people", "0", "holding a membership or a seat at an operator"],
+      ["platform seats", "1", "live"],
+      ["last operator created", "—", "none yet"],
+    ]);
+    expect(platformCard(home({ operators: 1_250, people: 12_000 }))[0]?.number).toBe("1,250");
+  });
+
+  it("its words, by name", () => {
+    expect(PLATFORM_WORDS).toEqual({
+      operators: "operators",
+      assets: "assets",
+      marketplaces: "marketplaces",
+      people: "people",
+      peopleSays: "holding a membership or a seat at an operator",
+      platformSeats: "platform seats",
+      live: "live",
+      lastCreated: "last operator created",
+      noneYet: "none yet",
+    });
+  });
+});
+
+describe("R1b — the register's, an operator's page's and the jobs page's words, by name (stops 4–7)", () => {
+  it("the Operators register — its columns (Created, never Made), its controls, its filters as drawn", () => {
+    expect(OPERATOR_COLUMNS).toEqual(["Operator", "Owner", "Created", "Assets", "On chain", "Marketplaces", "People", "Jobs"]);
+    expect(OPERATOR_COLUMNS, "the founder's rule: a record's clock column is Created").not.toContain("Made");
+    expect(REGISTER_WORDS).toEqual({
+      search: "Search",
+      searchPlaceholder: "search by name, slug or owner",
+      show: "Show:",
+      filters: { all: "all", "with-people": "with people", "with-assets": "with assets", "without-owner": "without an owner" },
+      noOwner: "no owner",
+      csv: "CSV",
+      earlier: "earlier",
+      later: "later",
+    });
+  });
+
+  it("an operator's page — its keys, its four sections, the chain half in three columns, the issuers' gap said honestly (the founder at the walk)", () => {
+    expect(OPERATOR_PAGE_WORDS).toEqual({
+      keys: { name: "name", slug: "slug", created: "created", owners: "owner", people: "people", openJobs: "open jobs" },
+      assets: "Assets",
+      marketplaces: "Marketplaces",
+      people: "People",
+      jobs: "Jobs",
+      assetColumns: ["Asset", "Supply", "Currency", "Chain id", "Code", "Tokenisation"],
+      marketplaceColumns: ["Marketplace", "Slug"],
+      peopleColumns: ["Person", "Membership", "Seats"],
+      issuersGap: "issuers not shown yet",
+      tokenisation: {
+        pending: "not started",
+        registering: "registering",
+        creating: "creating accounts",
+        minting: "minting",
+        complete: "complete",
+        failed: "failed",
+      },
+      notStarted: "not started",
+      noAssets: "No assets.",
+      noMarketplaces: "No marketplaces.",
+      noPeople: "No people.",
+      noJobs: "No jobs.",
+      allJobs: "all of them on the jobs page",
+      noOperator: "No operator has that address.",
+    });
+  });
+
+  it("the jobs page — its filters, its nine columns, a job's standing in words: the yield told apart, decided or awaiting (addendum 1, N)", () => {
+    expect(JOBS_WORDS).toEqual({
+      title: "Jobs",
+      state: "State:",
+      kind: "Kind:",
+      operator: "Operator:",
+      everyKind: "every kind",
+      everyOperator: "every operator",
+      filter: "Filter",
+      standings: {
+        all: "all",
+        queued: "queued",
+        running: "running",
+        failed: "failed, a retry scheduled",
+        awaiting: "awaiting a mediator",
+        done: "done",
+        decided: "stepped aside — decided",
+      },
+      failures24h: "failures, last 24 h",
+      columns: ["Operator", "Kind", "Reference", "State", "Attempts", "Last attempt", "Next attempt", "Error", "Created"],
+      none: "No jobs.",
+      earlier: "earlier",
+      later: "later",
+    });
   });
 });

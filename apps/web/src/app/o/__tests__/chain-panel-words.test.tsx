@@ -218,28 +218,29 @@ describe("the evidence page's root-age clock says when it is true (§6a)", () =>
 
   it("advances the stored age by the time since the heartbeat, and shows both numbers", () => {
     const html = render(600);
-    const account = recordRow(html, "account root age");
+    // R1b (stop 1): the row is *accounts register age*, its durations exact.
+    const account = recordRow(html, "accounts register age");
     // 600s when the worker last looked, 90s ago: 690s now.
-    expect(account?.value).toBe(`690s of ${ACCOUNT_WINDOW}s (600s at the last heartbeat, 90s ago)`);
+    expect(account?.value).toBe("11 min 30 s of 48 h (10 min at the last heartbeat, 1 min 30 s ago)");
     // THE STALE NUMBER IS NEVER SHOWN AS IF IT WERE NOW. This is the pair that
     // diverges (rule 20): with the adjustment dropped, the page reads
-    // "600s of 172800s" — plausible, and wrong by exactly the heartbeat's age.
-    expect(html).not.toContain(`600s of ${ACCOUNT_WINDOW}s`);
+    // "10 min of 48 h" — plausible, and wrong by exactly the heartbeat's age.
+    expect(html).not.toContain("10 min of 48 h");
     // And the heartbeat beside it agrees about how long ago that was.
-    expect(recordRow(html, "worker heartbeat")?.value).toBe("alive — last seen 90s ago");
+    expect(recordRow(html, "worker heartbeat")?.value).toBe("alive — last seen 1 min 30 s ago");
   });
 
   it("judges expiry on the age as of now, not as of the heartbeat — and marks it in amber", () => {
     // 30s inside the window when observed; 60s past it by the time it renders.
-    const account = recordRow(render(ACCOUNT_WINDOW - 30), "account root age");
+    const account = recordRow(render(ACCOUNT_WINDOW - 30), "accounts register age");
     expect(account?.value).toContain("EXPIRED");
-    expect(account?.value).toContain(`${ACCOUNT_WINDOW + 60}s — EXPIRED`);
+    expect(account?.value).toContain("48 h 1 min — EXPIRED, past its 48 h window");
     expect(account?.markup).toContain(AMBER);
   });
 
   it("still says not recorded when the service reported no age", () => {
     const html = render(null);
-    expect(recordRow(html, "account root age")?.value).toBe("not recorded — not reported");
+    expect(recordRow(html, "accounts register age")?.value).toBe("not recorded — not reported");
     expect(html).not.toContain("at the last heartbeat");
   });
 
@@ -250,10 +251,10 @@ describe("the evidence page's root-age clock says when it is true (§6a)", () =>
    * which is an inference the panel cannot make and was wrong whenever a long
    * lap starved the old lap-top pulse. The threshold stays 120 s.
    */
-  it("says STALE, and that no pulse has come, past 120s — never that the worker is not draining — in amber", () => {
+  it("says that no pulse has come past 120s, and for how long — never that the worker is not draining — in amber (R1b: the founder's sentence)", () => {
     const html = render(600, new Date(HEARTBEAT.getTime() + 200_000));
     const heartbeat = recordRow(html, "worker heartbeat");
-    expect(heartbeat?.value).toBe("STALE — last seen 200s ago. No pulse from the worker — is `chain-gateway serve` running?");
+    expect(heartbeat?.value).toBe("no pulse for 3 min 20 s — is chain-gateway serve running?");
     expect(heartbeat?.markup).toContain(AMBER);
     expect(html).not.toContain("not draining");
   });
@@ -358,19 +359,20 @@ describe("the burst's evidence names the rows a correction superseded", () => {
    * column, the first observation leading its cell, the correction beneath it.
    */
   describe("the cell leads with the act's first observation, the correction second (9(a))", () => {
+    // R1b (stop 1; addendum 1, E): the evidence page's rows take the clock with seconds — §2a rule 6 as amended.
     it("says first observed, then corrected, when a row was superseded", () => {
-      expect(render(1).firstObserved).toBe("2026-09-10T14:05:06Z corrected 2026-09-18T20:14:21Z · 1 earlier row superseded");
+      expect(render(1).firstObserved).toBe("10 Sep 2026, 14:05:06 UTC corrected 18 Sep 2026, 20:14:21 UTC · 1 earlier row superseded");
     });
 
     it("says first observed alone when nothing was superseded — the two clocks are one", () => {
       const { html, firstObserved } = render(0, CORRECTED);
-      expect(firstObserved).toBe("2026-09-18T20:14:21Z");
+      expect(firstObserved).toBe("18 Sep 2026, 20:14:21 UTC");
       expect(html).not.toContain("corrected");
     });
 
     it("never leads with the correction's clock, and never says block time", () => {
       const { html, firstObserved } = render(1);
-      expect(firstObserved, "the 18th must not lead the cell").not.toMatch(/^2026-09-18/);
+      expect(firstObserved, "the 18th must not lead the cell").not.toMatch(/^18 Sep 2026/);
       expect(html).not.toContain("block time");
     });
   });

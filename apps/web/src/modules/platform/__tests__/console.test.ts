@@ -41,9 +41,11 @@ import {
   getOrCreateUserFromOidc,
   landingFor,
   landingOf,
+  listJobs,
   listOperators,
   listStanding,
   readConsoleHome,
+  readOperator,
   resolveConsole,
   resolveDesk,
 } from "@/modules/platform";
@@ -468,8 +470,8 @@ describe("R1a, stop 4 — the console's reads: the operators and the home", () =
       tenantId: TENANT.one,
       name: NAME.one,
       owners: [{ name: DISPLAY.olu, email: EMAIL.olu }],
-      madeBy: null,
-      madeAt: null,
+      // R1b (stop 4): no TenantCreated — before the console.
+      created: { kind: "none" },
       assets: 2,
       marketplaces: 1,
       // Olu (owner), Kim (member), May (a live seat) — never Rex, whose seat is revoked.
@@ -481,8 +483,8 @@ describe("R1a, stop 4 — the console's reads: the operators and the home", () =
     expect(two).toMatchObject({
       tenantId: TENANT.two,
       owners: [{ name: DISPLAY.tia, email: EMAIL.tia }],
-      madeBy: { name: DISPLAY.sam, email: EMAIL.sam },
-      madeAt: new Date(TWO_MADE_AT),
+      // R1b (stop 4; addendum 1, K): the console's event — its payload carries the slug — by Sam.
+      created: { kind: "console", by: { name: DISPLAY.sam, email: EMAIL.sam } },
       assets: 1,
       onChain: 0,
       marketplaces: 0,
@@ -496,7 +498,7 @@ describe("R1a, stop 4 — the console's reads: the operators and the home", () =
     const { rows } = await owner.query(
       `select (select count(*) from tenants)::int as operators, (select count(*) from platform_seats where revoked_at is null)::int as seats`,
     );
-    expect(home).toEqual({ operators: rows[0].operators, platformSeats: rows[0].seats });
+    expect(home).toMatchObject({ operators: rows[0].operators, platformSeats: rows[0].seats });
   });
 
   it("refuses both reads to a person with no live seat, in the one sentence", async () => {
@@ -586,9 +588,9 @@ describe("R1a, stop 4 — createOperator: one transaction, its TenantCreated ins
     ]);
     // The owner signs in with this address and lands on its desk.
     expect(await landingFor(result.ownerUserId)).toBe("/o/r1a-console-three/desk");
-    // And the console reads who made it, and when.
+    // And the console reads who created it — the console's door, by its payload (R1b, stop 4).
     const listed = (await listOperators(PERSON.sam)).find((row) => row.tenantId === result.tenantId);
-    expect(listed?.madeBy).toEqual({ name: DISPLAY.sam, email: EMAIL.sam });
+    expect(listed?.created).toEqual({ kind: "console", by: { name: DISPLAY.sam, email: EMAIL.sam } });
   });
 
   it("finds an owner who already has a user row by address — the row is theirs, nothing duplicated — and a person may own two operators", async () => {
@@ -668,5 +670,113 @@ describe("SPEC-0001 A1, A3, A17 — the user row, the bootstrap, the context, wi
   it("A3 · a user with no membership has no standing at all", async () => {
     const { userId } = await getOrCreateUserFromOidc(identity("a3-none"));
     expect(await listStanding(userId)).toEqual({ operators: [], venues: [], platform: false });
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * R1b — THE CONSOLE'S READS GROW (the order's stops 3–6; addendum 1, I, K):
+ * who created each operator, told by its event's payload; the platform card's
+ * sums, the people distinct; an operator's own page; the jobs, named by their
+ * operator.
+ *
+ * TWO MORE OPERATORS, THIS DESCRIBE'S OWN: Three, created at sign-in by May,
+ * who still owns it — and May holds a live mediator seat at One, so the
+ * platform's people count her ONCE; Four, created at sign-in by Nia, who owns
+ * nothing — no owner at all — and the newest of every operator by its clock.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("R1b — the console's reads: who created each operator, the platform card's sums, an operator's own page, the jobs", () => {
+  const THREE = id("0001", "03");
+  const FOUR = id("0001", "04");
+  // Never `r1a-console-three`: R1a's createOperator tests make that one (its slug_taken case).
+  const SLUG_R1B = { three: "r1a-console-r1b-three", four: "r1a-console-r1b-four" };
+
+  beforeAll(async () => {
+    await owner.query(
+      `insert into tenants (id, name, slug, created_at) values ($1, 'R1a Console Three Ltd', $2, $3), ($4, 'R1a Console Four Ltd', $5, now() + interval '1 minute')`,
+      [THREE, SLUG_R1B.three, at(120), FOUR, SLUG_R1B.four],
+    );
+    await owner.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, 'owner')`, [THREE, PERSON.may]);
+    // SIGN-IN'S EVENTS — the payload the old branch wrote: the name, and nothing else.
+    await owner.query(
+      `insert into events (tenant_id, stream, type, payload, actor_user_id, reference, created_at) values
+         ($1, $2, 'TenantCreated', '{"name":"R1a Console Three Ltd"}', $3, $4, $5),
+         ($6, $7, 'TenantCreated', '{"name":"R1a Console Four Ltd"}', $8, $9, now())`,
+      [THREE, `tenant:${THREE}`, PERSON.may, `tenant.created:${THREE}`, at(120), FOUR, `tenant:${FOUR}`, PERSON.nia, `tenant.created:${FOUR}`],
+    );
+  });
+
+  it("who created each operator, by the event's payload — none, the console's, sign-in's by an owner still, sign-in's by somebody who owns nothing now (addendum 1, K)", async () => {
+    const rows = await listOperators(PERSON.sam);
+    const created = (tenantId: string) => rows.find((row) => row.tenantId === tenantId)?.created;
+    expect(created(TENANT.one)).toEqual({ kind: "none" });
+    expect(created(TENANT.two)).toEqual({ kind: "console", by: { name: DISPLAY.sam, email: EMAIL.sam } });
+    expect(created(THREE)).toEqual({ kind: "sign-in", by: { name: null, email: EMAIL.may }, byOwner: true });
+    expect(created(FOUR)).toEqual({ kind: "sign-in", by: { name: null, email: EMAIL.nia }, byOwner: false });
+    expect(rows.find((row) => row.tenantId === FOUR)?.owners, "no owner").toEqual([]);
+  });
+
+  it("the platform card's sums — the operators' rows summed in the request; on chain by the interlock; the people DISTINCT across operators; the newest operator by its clock (addendum 1, I)", async () => {
+    const [home, rows] = await Promise.all([readConsoleHome(PERSON.sam), listOperators(PERSON.sam)]);
+    const sum = (pick: (row: (typeof rows)[number]) => number) => rows.reduce((total, row) => total + pick(row), 0);
+    const { rows: counted } = await owner.query(
+      `select (select count(*) from platform_seats where revoked_at is null)::int as seats,
+              (select count(distinct user_id) from (select user_id from memberships union all select user_id from seats where revoked_at is null) people)::int as people`,
+    );
+    expect(home).toEqual({
+      operators: rows.length,
+      operatorsOnChain: rows.filter((row) => row.onChain > 0).length,
+      assets: sum((row) => row.assets),
+      onChain: sum((row) => row.onChain),
+      marketplaces: sum((row) => row.marketplaces),
+      people: counted[0].people,
+      platformSeats: counted[0].seats,
+      lastCreated: rows.find((row) => row.tenantId === FOUR),
+    });
+    // MAY IS ONE PERSON: a live seat at One and the owner of Three — the sum would count her twice.
+    expect(home.people, "distinct, never a sum").toBeLessThan(sum((row) => row.people));
+  });
+
+  it("an operator's own page — its row, its assets with their supply, denomination and chain half, its marketplace, its people with their memberships and live seats, its jobs newest first; nothing of Two's (rule 16)", async () => {
+    const page = await readOperator(PERSON.sam, SLUG.one);
+    expect(page?.row).toMatchObject({ tenantId: TENANT.one, slug: SLUG.one, name: NAME.one, owners: [{ name: DISPLAY.olu, email: EMAIL.olu }] });
+    expect(page?.assets.map((asset) => [asset.name, asset.totalSupply, asset.currency])).toEqual([
+      ["R1a Console Ordinaries A", 1000n, "GBP"],
+      ["R1a Console Ordinaries B", 1000n, "GBP"],
+    ]);
+    const half = page?.assets.find((asset) => asset.id === ASSET.oneA)?.chain;
+    if (UNDER_GATE) expect(half).toEqual({ onChainAssetId: ON_CHAIN_SPANS.console.from + 1, code: `ZZ${ON_CHAIN_SPANS.console.from + 1}`, burstState: "complete" });
+    else expect(half).toBeNull();
+    expect(page?.assets.find((asset) => asset.id === ASSET.oneB)?.chain).toBeNull();
+    expect(page?.marketplaces).toEqual([{ id: MARKET, name: "R1a Console One Market", slug: "r1a-console-one-market" }]);
+    // The owner, the member, the seat — never Rex, whose seat is revoked; never Tia, who is Two's.
+    expect(page?.people.map((p) => [p.person.email, p.membership, p.seats])).toEqual([
+      [EMAIL.olu, "owner", []],
+      [EMAIL.kim, "member", []],
+      [EMAIL.may, null, [{ assetName: "R1a Console Ordinaries A", role: "mediator" }]],
+    ]);
+    expect(page?.jobs.map((job) => job.domainRef)).toEqual(["r1a-console:running", "r1a-console:queued", "r1a-console:retrying", "r1a-console:hand", "r1a-console:done"]);
+    expect(page?.jobs.find((job) => job.domainRef === "r1a-console:hand")?.standing).toBe("awaiting");
+    // A supply is a bigint (ADR-0011 §4): written as text for the search.
+    expect(JSON.stringify(page, (_, value) => (typeof value === "bigint" ? value.toString() : value))).not.toContain(NAME.two);
+  });
+
+  it("an operator's page for a slug nobody holds is null — and the person with no seat is refused before anything is read", async () => {
+    expect(await readOperator(PERSON.sam, "r1a-console-nobody")).toBeNull();
+    expect(await readOperator(PERSON.sam, "Not A Slug")).toBeNull();
+    await expect(readOperator(PERSON.olu, SLUG.one)).rejects.toBeInstanceOf(ConsoleRefusal);
+  });
+
+  it("the jobs, named by their operator — by operator, by standing, a page; every operator offered to the filter; refused to a person with no seat", async () => {
+    const one = await listJobs(PERSON.sam, { operatorSlug: SLUG.one, page: 1 });
+    expect(one.total).toBe(5);
+    expect(new Set(one.rows.map((job) => JSON.stringify(job.operator)))).toEqual(new Set([JSON.stringify({ name: NAME.one, slug: SLUG.one })]));
+    expect((await listJobs(PERSON.sam, { operatorSlug: SLUG.two, page: 1 })).rows.map((job) => job.domainRef)).toEqual(["r1a-console:two-queued", "r1a-console:two-done"]);
+    // An operator nobody holds matches nothing — never every job.
+    expect(await listJobs(PERSON.sam, { operatorSlug: "r1a-console-nobody", page: 1 })).toMatchObject({ rows: [], total: 0 });
+    const awaiting = await listJobs(PERSON.sam, { operatorSlug: SLUG.one, standing: "awaiting", page: 1 });
+    expect(awaiting.rows.map((job) => job.domainRef)).toEqual(["r1a-console:hand"]);
+    expect(one.operators).toContainEqual({ name: NAME.one, slug: SLUG.one });
+    expect(one.operators).toContainEqual({ name: NAME.two, slug: SLUG.two });
+    await expect(listJobs(PERSON.olu, { page: 1 })).rejects.toBeInstanceOf(ConsoleRefusal);
   });
 });

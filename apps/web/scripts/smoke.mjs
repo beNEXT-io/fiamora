@@ -555,15 +555,57 @@ try {
     [otherName, otherSlugMade, otherEmail],
   ]) {
     const made = await submitForm(await readNewOperator(), staff, { name, slug: slugMade, ownerEmail: owner, note: "the smoke's operator" }, newOperatorUrl);
-    assert(made.location.endsWith(`/console/operators?made=${slugMade}`), `New operator redirected to ${made.location || "(nothing)"}, not the operators page`);
-    const madeHtml = await (await fetch(`${ORIGIN}/console/operators?made=${slugMade}`, { headers: { cookie: staff } })).text();
+    // R1b (stop 7; addendum 1, O): the code follows the act — `?created=`, and the banner says *Operator created*.
+    assert(made.location.endsWith(`/console/operators?created=${slugMade}`), `New operator redirected to ${made.location || "(nothing)"}, not the operators page`);
+    const madeHtml = await (await fetch(`${ORIGIN}/console/operators?created=${slugMade}`, { headers: { cookie: staff } })).text();
     assertActionsUnbound(madeHtml, "/console/operators");
-    assert(says(madeHtml, name) && says(madeHtml, owner) && madeHtml.includes('role="status"'), `the operators page did not say ${name} was made, for ${owner}`);
+    assert(
+      says(madeHtml, `Operator created — ${name}; ${owner} signs in with this address and lands on its desk.`) && madeHtml.includes('role="status"'),
+      `the operators page did not say ${name} was created, for ${owner}`,
+    );
   }
   // A SLUG SOMEONE HOLDS is the database's answer, said on the form, nothing made.
   const slugHeld = await submitForm(await readNewOperator(), staff, { name: "Smoke Squatter", slug: tenantSlug, ownerEmail: strangerEmail, note: "" }, newOperatorUrl);
   assert(slugHeld.location.endsWith(`${newOperatorUrl}?msg=operator_slug_taken`), `a taken slug redirected to ${slugHeld.location || "(nothing)"}`);
   log(`the console made the run's two operators through its form — ${tenantSlug}, ${otherSlugMade} — and refused a taken slug by name`);
+
+  // R1b (stop 10): THE CONSOLE'S REGISTERS, READ AS THE STAFF READ THEM — nothing written. The Operators register
+  // newest first, with the run's two in it and the one created second above the first, its clock column headed
+  // *Created* and the sort it opens on (stop 7); the owner's operator page in the console, saying who created it, with
+  // no way into its desk (P-4); the jobs page, and the run's operator, which has none, filtered to its own.
+  {
+    const read = async (url) => {
+      const response = await fetch(`${ORIGIN}${url}`, { headers: { cookie: staff }, redirect: "manual" });
+      assert(response.status === 200, `${url} returned ${response.status} to the staff`);
+      const html = await response.text();
+      assertActionsUnbound(html, url);
+      return html;
+    };
+    const registerUrl = "/console/operators";
+    const register = markupOf(await read(registerUrl));
+    const [newer, older] = [register.indexOf(`>${otherName}</a>`), register.indexOf(`>${operatorName}</a>`)];
+    assert(newer !== -1 && older !== -1, `${registerUrl} does not list the run's two operators, ${otherName} and ${operatorName}`);
+    assert(newer < older, `${registerUrl} is not newest first: ${otherName}, created second, stands below ${operatorName}`);
+    assert(
+      /<th [^>]*aria-sort="descending"[^>]*><a [^>]*>Created<\/a>/.test(register) && !register.includes(">Made</a>"),
+      `${registerUrl}: the heading it opens sorted on, descending, is not Created`,
+    );
+    const operatorUrl = `/console/operators/${encodeURIComponent(tenantSlug)}`;
+    const operatorPage = await read(operatorUrl);
+    assert(says(operatorPage, `>${operatorName}</h1>`), `${operatorUrl} is not headed ${operatorName}`);
+    assert(says(operatorPage, email), `${operatorUrl} does not name its owner, ${email}`);
+    assert(says(operatorPage, `UTC · by ${staffEmail}`), `${operatorUrl} does not say the run's staff created it`);
+    assert(!says(operatorPage, 'href="/o/'), `${operatorUrl} links into an operator's own pages — the console reads an operator, it never enters one`);
+    const jobsUrl = "/console/jobs";
+    const jobs = await read(jobsUrl);
+    assert(
+      says(jobs, ">awaiting a mediator</a>") && says(jobs, ">failures, last 24 h</a>"),
+      `${jobsUrl} does not offer its standings and the failures of the last 24 hours as links`,
+    );
+    const ownJobsUrl = `${jobsUrl}?operator=${encodeURIComponent(tenantSlug)}`;
+    assert(says(await read(ownJobsUrl), ">No jobs.</p>"), `${ownJobsUrl}: the run's operator, which has no job, is not said to have none`);
+    log("the console's registers read: the run's two newest first under Created, the owner's operator page with no way into its desk, the jobs page");
+  }
 
   // The staff sign out; the operator's owner signs in.
   const staffOut = await fetch(`${ORIGIN}/api/auth/sign-out`, { method: "POST", headers: { cookie: staff }, redirect: "manual" });

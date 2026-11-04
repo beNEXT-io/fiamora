@@ -1,53 +1,187 @@
 /**
- * THE CONSOLE'S WORDS (SPEC-0005 R1a, stop 5; addendum 1, G) — its one home:
- * the sections and the profile block's two lines, the home's cards, the
- * Operators page's columns and cells, the New operator form, its refusals and
- * the banner. Every sentence here is in `words-table.test.ts`, by name.
+ * THE CONSOLE'S WORDS (SPEC-0005 R1a, stop 5; addendum 1, G; R1b) — its one
+ * home: the sections and the profile block's two lines, the home's three
+ * cards, the Operators register's columns, filters and cells, an operator's
+ * page, the jobs page, the New operator form, its refusals and the banner.
+ * Every sentence here is in `words-table.test.ts`, by name.
  *
  * THE GATEWAY'S WORDS ARE THE DESK'S, READ, NEVER COPIED (rule 9): a card is
- * `serviceFindings` and the evidence page's own rows — the version pair, the
- * heartbeat, the watcher, the replica root — from `o/_components/words.ts`.
- * None of an operator's words: the console reads an operator, it never
- * enters one.
+ * the evidence page's own rows — the version pair, the heartbeat, the watcher,
+ * the registers and their ages — from `o/_components/words.ts`. None of an
+ * operator's words: the console reads an operator, it never enters one.
+ *
+ * CREATED AND UPDATED — THE FOUNDER'S RULE, 3 NOVEMBER (R1b, stop 7): a
+ * record's clock columns are *Created* and *Updated*, never *Made* or
+ * *Modified*; an act's own verb — granted, revoked, published, recorded —
+ * stays where the act is the thing. The act here is *Create the operator*, so
+ * its banner, its refusals and its address code (`?created=`) say so too.
+ * The charter's §2a carries the rule.
  */
 import type { GatewayInstance, QueueAcross } from "@/modules/chain";
-import type { OperatorRefusalCode, OperatorRow } from "@/modules/platform";
-import { ON_CHAIN_WORDS, type ToneLine, clock, durationWords, num, serviceFindings, versionPairRow, workerRows } from "@/app/o/_components/words";
+import type { ConsoleHome, OperatorCreation, OperatorRefusalCode, OperatorRow } from "@/modules/platform";
+import {
+  ON_CHAIN_WORDS,
+  type StackedCell,
+  type ToneRow,
+  clock,
+  clockSeconds,
+  exactDuration,
+  num,
+  secondsSince,
+  versionPairRow,
+  workerRows,
+} from "@/app/o/_components/words";
+
+/**
+ * THE CONSOLE'S ADDRESSES, ONE HOME (SPEC-0005 R1b; rule 9): the menu, the
+ * cards' links and the forms' way back read them here. Spelled once, so a
+ * page never writes a console address inline — `no-html-link-for-pages`
+ * reads a literal `/console/operators` as `/console/operators/[slug]`, whose
+ * dynamic segment it lets match nothing at all.
+ */
+export const CONSOLE_PATHS = {
+  home: "/console",
+  operators: "/console/operators",
+  newOperator: "/console/operators/new",
+  operatorsFile: "/console/operators.csv",
+  jobs: "/console/jobs",
+} as const;
+
+/** An operator's own page in the console — never its desk (P-4). */
+export const consoleOperatorPath = (slug: string): string => `${CONSOLE_PATHS.operators}/${encodeURIComponent(slug)}`;
 
 export const CONSOLE_WORDS = {
-  /** The menu's one section, and its two words. */
+  /** The menu's one section, and its three words. */
   section: "Console",
   home: "Home",
   operators: "Operators",
+  jobs: "Jobs",
   newOperator: "New operator",
   /** The profile block: the line above the name, and the role beneath it (addendum 1, G). */
   platform: "The platform",
   role: "platform seat",
-  /** The home's four cards. */
+  /** The home's three cards (R1b, stops 1–3). */
   gateway: "The gateway",
   queue: "The queue",
-  operatorsCard: "Operators",
-  platformSeats: "Platform seats",
-  /** The Made cell of an operator no `TenantCreated` names. */
-  beforeConsole: "before the console",
+  platformCard: "The platform",
   /** The gateway card where no worker has ever reported — the Desk's head, read. */
   noInstance: ON_CHAIN_WORDS.noWorker,
 } as const;
 
-/** The queue's five numbers, in their order (stop 4). */
+/** THE QUEUE CARD (R1b, stop 2; ruling 3): each row's label and what it says, as the founder drew them. */
 export const QUEUE_WORDS = {
   queued: "queued",
+  queuedSays: "waiting for the gateway",
   running: "running",
-  failedRetrying: "failed, a retry scheduled",
-  failedForHand: "failed, for a person's hand",
-  oldest: "the oldest queued",
-  none: "nothing queued",
+  runningSays: "being processed now",
+  failed: "failed",
+  failedSays: "will be retried automatically",
+  awaiting: "awaiting a mediator",
+  awaitingSays: "the gateway is waiting for a person's decision",
+  oldest: "oldest queued",
+  nothingQueued: "nothing queued",
+  failures: "failures, last 24 h",
+  failuresSays: "jobs that failed at least once, retried or not",
+  seeTheJobs: "see the jobs",
 } as const;
 
-/** The Operators page's columns, in their order. */
-export const OPERATOR_COLUMNS = ["Operator", "Owner", "Made", "Assets", "Marketplaces", "People", "Open jobs"] as const;
+/** THE PLATFORM CARD (R1b, stop 3): each row's label and what it says. */
+export const PLATFORM_WORDS = {
+  operators: "operators",
+  assets: "assets",
+  marketplaces: "marketplaces",
+  people: "people",
+  peopleSays: "holding a membership or a seat at an operator",
+  platformSeats: "platform seats",
+  live: "live",
+  lastCreated: "last operator created",
+  noneYet: "none yet",
+} as const;
 
-/** The New operator form. */
+/** WHO CREATED AN OPERATOR (R1b, stop 4; addendum 1, K): the by-line's fixed words. */
+export const CREATED_WORDS = {
+  beforeConsole: "before the console",
+  byItsOwner: "by its owner, at sign-in",
+  atSignIn: "at sign-in",
+  unknown: "an unknown person",
+} as const;
+
+/** The Operators register's columns, in their order (R1b, stop 4) — *Created*, never *Made* (stop 7). */
+export const OPERATOR_COLUMNS = ["Operator", "Owner", "Created", "Assets", "On chain", "Marketplaces", "People", "Jobs"] as const;
+
+/** THE OPERATORS REGISTER'S CONTROLS AND LINES (R1b, stop 4), as the founder drew them. */
+export const REGISTER_WORDS = {
+  search: "Search",
+  searchPlaceholder: "search by name, slug or owner",
+  show: "Show:",
+  filters: { all: "all", "with-people": "with people", "with-assets": "with assets", "without-owner": "without an owner" },
+  noOwner: "no owner",
+  csv: "CSV",
+  earlier: "earlier",
+  later: "later",
+} as const;
+
+/** AN OPERATOR'S OWN PAGE (R1b, stop 5): its key table, its four sections, its sentences. */
+export const OPERATOR_PAGE_WORDS = {
+  keys: { name: "name", slug: "slug", created: "created", owners: "owner", people: "people", openJobs: "open jobs" },
+  assets: "Assets",
+  marketplaces: "Marketplaces",
+  people: "People",
+  jobs: "Jobs",
+  /** The chain half in three columns (R1b, the founder at the walk): its id, its code, how far its tokenisation has come. */
+  assetColumns: ["Asset", "Supply", "Currency", "Chain id", "Code", "Tokenisation"],
+  marketplaceColumns: ["Marketplace", "Slug"],
+  peopleColumns: ["Person", "Membership", "Seats"],
+  /** The Assets table's muted line, under it: no issuer has a console read until R1c's 0066 (the founder at the walk). */
+  issuersGap: "issuers not shown yet",
+  /**
+   * TOKENISATION, from the chain row's `burst_state` (the founder at the walk): his five words for the burst's
+   * steps, and *not started* — where there is no chain row, and where one stands at `pending`, nothing yet begun.
+   */
+  tokenisation: {
+    pending: "not started",
+    registering: "registering",
+    creating: "creating accounts",
+    minting: "minting",
+    complete: "complete",
+    failed: "failed",
+  },
+  notStarted: "not started",
+  noAssets: "No assets.",
+  noMarketplaces: "No marketplaces.",
+  noPeople: "No people.",
+  noJobs: "No jobs.",
+  /** Beside the cut where an operator has more jobs than the page shows: the way to every one of them. */
+  allJobs: "all of them on the jobs page",
+  noOperator: "No operator has that address.",
+} as const;
+
+/** THE JOBS PAGE (R1b, stop 6; addendum 1, G, N): its filters, its columns, a job's standing in words. */
+export const JOBS_WORDS = {
+  title: "Jobs",
+  state: "State:",
+  kind: "Kind:",
+  operator: "Operator:",
+  everyKind: "every kind",
+  everyOperator: "every operator",
+  filter: "Filter",
+  standings: {
+    all: "all",
+    queued: "queued",
+    running: "running",
+    failed: "failed, a retry scheduled",
+    awaiting: "awaiting a mediator",
+    done: "done",
+    decided: "stepped aside — decided",
+  },
+  failures24h: "failures, last 24 h",
+  columns: ["Operator", "Kind", "Reference", "State", "Attempts", "Last attempt", "Next attempt", "Error", "Created"],
+  none: "No jobs.",
+  earlier: "earlier",
+  later: "later",
+} as const;
+
+/** The New operator form (R1b, stop 7: the act is *Create*). */
 export const OPERATOR_FORM = {
   title: "New operator",
   name: "Name",
@@ -55,21 +189,21 @@ export const OPERATOR_FORM = {
   slugHint: "lower-case letters, digits and hyphens — the operator's address, /o/<slug>",
   ownerEmail: "Owner's address",
   note: "Note",
-  submit: "Make the operator",
+  submit: "Create the operator",
   cancel: "Cancel",
 } as const;
 
-/** The form page's sentence for each `?msg=` the action redirects with — one a refusal code, and the fault's. */
+/** The form page's sentence for each `?msg=` the action redirects with — one a refusal code, and the fault's. The verb follows the act (R1b, stop 7; addendum 1, O). */
 export const CONSOLE_MESSAGES = {
-  operator_name_required: "A name is required — at most 120 characters; nothing was made.",
-  operator_slug_invalid: "The slug is lower-case letters, digits and hyphens, beginning and ending with a letter or a digit; nothing was made.",
-  // The review pass: a form posted twice meets its own first post here, so the sentence points at the list
-  // rather than saying nothing was made — the first post may have made it.
-  operator_slug_taken: "That slug is taken — the Operators page shows who holds it; nothing new was made.",
-  operator_email_invalid: "The owner's address is not an e-mail address; nothing was made.",
-  operator_note_too_long: "The note is at most 200 characters; nothing was made.",
+  operator_name_required: "A name is required — at most 120 characters; nothing was created.",
+  operator_slug_invalid: "The slug is lower-case letters, digits and hyphens, beginning and ending with a letter or a digit; nothing was created.",
+  // The review pass (R1a): a form posted twice meets its own first post here, so the sentence points at the list
+  // rather than saying nothing was created — the first post may have created it.
+  operator_slug_taken: "That slug is taken — the Operators page shows who holds it; nothing new was created.",
+  operator_email_invalid: "The owner's address is not an e-mail address; nothing was created.",
+  operator_note_too_long: "The note is at most 200 characters; nothing was created.",
   // One transaction (R-1): a failure wrote nothing, so the sentence may say so.
-  operator_failed: "The operator was not made — nothing was written; try again.",
+  operator_failed: "The operator was not created — nothing was written; try again.",
 } as const satisfies Record<`operator_${OperatorRefusalCode}` | "operator_failed", string>;
 export type ConsoleMessage = keyof typeof CONSOLE_MESSAGES;
 
@@ -78,9 +212,9 @@ export function consoleMessageOf(value: string | string[] | undefined): ConsoleM
   return typeof value === "string" && Object.hasOwn(CONSOLE_MESSAGES, value) ? (value as ConsoleMessage) : null;
 }
 
-/** The Operators page's banner after a make (stop 5). */
-export function operatorMadeBanner(name: string, ownerEmail: string): string {
-  return `Operator made — ${name}; ${ownerEmail} signs in with this address and lands on its desk.`;
+/** The Operators register's banner after a create (R1b, stop 7): *created*, the act's own verb. */
+export function operatorCreatedBanner(name: string, ownerEmail: string): string {
+  return `Operator created — ${name}; ${ownerEmail} signs in with this address and lands on its desk.`;
 }
 
 /** A person as the console names them: the display name, else the address. */
@@ -88,36 +222,159 @@ export function personWords(person: { name: string | null; email: string }): str
   return person.name ?? person.email;
 }
 
-/** The Made cell: *made by ⟨person⟩ · ⟨clock⟩*, or *before the console* where no `TenantCreated` names one. */
-export function madeCell(row: Pick<OperatorRow, "madeBy" | "madeAt">): string {
-  if (row.madeBy === null || row.madeAt === null) return CONSOLE_WORDS.beforeConsole;
-  return `made by ${personWords(row.madeBy)} · ${clock(row.madeAt)}`;
+/**
+ * THE CREATED BY-LINE (R1b, stop 4; addendum 1, K): four forms, by the event's
+ * payload — the console's door `by ⟨actor⟩`; sign-in's `by its owner, at
+ * sign-in` while the actor still owns it, `by ⟨actor⟩, at sign-in` once they
+ * no longer do; no event `before the console`. An actor in no `users` row is
+ * said so, never guessed.
+ */
+export function createdBy(created: OperatorCreation): string {
+  if (created.kind === "none") return CREATED_WORDS.beforeConsole;
+  const actor = created.by === null ? CREATED_WORDS.unknown : personWords(created.by);
+  if (created.kind === "console") return `by ${actor}`;
+  return created.byOwner ? CREATED_WORDS.byItsOwner : `by ${actor}, ${CREATED_WORDS.atSignIn}`;
 }
 
-/** The Assets cell: the count, and how many are on chain where any is. */
-export function assetsCell(row: Pick<OperatorRow, "assets" | "onChain">): string {
-  return row.onChain > 0 ? `${num(row.assets)} · ${num(row.onChain)} on chain` : num(row.assets);
+/**
+ * The by-line as the CSV writes it (addendum 1, M): the address, never the
+ * display name — `ops@fiamora.demo`, `its owner, at sign-in`, `⟨address⟩, at
+ * sign-in`, `before the console`.
+ */
+export function createdByForFile(created: OperatorCreation): string {
+  if (created.kind === "none") return CREATED_WORDS.beforeConsole;
+  const actor = created.by === null ? CREATED_WORDS.unknown : created.by.email;
+  if (created.kind === "console") return actor;
+  return created.byOwner ? CREATED_WORDS.byItsOwner.replace(/^by /, "") : `${actor}, ${CREATED_WORDS.atSignIn}`;
 }
 
-/** One gateway card, finished on the server: the instance, what needs a person (amber), and the rows. */
+/**
+ * The register's Created cell (addendum 1, L): the clock on one line — the
+ * register's clock, without seconds, never wrapped (the founder at the walk)
+ * — and who beneath it, muted, which may; *before the console* alone where no
+ * event names anyone.
+ */
+export function createdCell(row: Pick<OperatorRow, "created" | "createdAt">): StackedCell {
+  if (row.created.kind === "none") return { lines: [], beneath: [CREATED_WORDS.beforeConsole] };
+  return { lines: [clock(row.createdAt)], beneath: [createdBy(row.created)], oneLine: true };
+}
+
+/** A part of a reference as the jobs tables show it: its first eight characters, and `…` where more was cut. */
+const firstEight = (part: string): string => (part.length > 8 ? `${part.slice(0, 8)}…` : part);
+
+/**
+ * A JOB'S REFERENCE, SHORT (the founder at the walk): its first eight
+ * characters with an ellipsis — and a mediation's `⟨settlement⟩:⟨verdict⟩`
+ * each half's first eight, so both halves stay told apart. The whole
+ * reference is the cell's hover title.
+ */
+export function shortReference(kind: string, reference: string): string {
+  const colon = reference.indexOf(":");
+  if (kind === "mediate" && colon !== -1) return `${firstEight(reference.slice(0, colon))}:${firstEight(reference.slice(colon + 1))}`;
+  return firstEight(reference);
+}
+
+/** An asset's Tokenisation cell: the chain row's `burst_state` in the founder's words — *not started* where there is no row. */
+export function tokenisationWords(burstState: string | null): string {
+  if (burstState === null) return OPERATOR_PAGE_WORDS.notStarted;
+  const words: Record<string, string> = OPERATOR_PAGE_WORDS.tokenisation;
+  return Object.hasOwn(words, burstState) ? (words[burstState] as string) : burstState;
+}
+
+/** The platform card's last row: `⟨name⟩ · ⟨the by-line⟩ · ⟨the clock with seconds⟩`; none yet where there is none. */
+export function lastCreatedWords(row: Pick<OperatorRow, "name" | "created" | "createdAt"> | null): string {
+  if (row === null) return PLATFORM_WORDS.noneYet;
+  return `${row.name} · ${createdBy(row.created)} · ${clockSeconds(row.createdAt)}`;
+}
+
+/** One gateway card, finished on the server: the instance and its rows. */
 export interface GatewayCard {
   instance: string;
-  findings: string[];
-  rows: ({ key: string } & ToneLine)[];
+  rows: ToneRow[];
 }
 
-/** THE GATEWAY'S CARD FOR ONE INSTANCE (stop 5): the Desk's findings, then the evidence page's own rows — read, not copied. */
+/**
+ * THE GATEWAY'S CARD FOR ONE INSTANCE (R1b, stop 1; addendum 1, B): the
+ * evidence page's own rows — read, not copied — and nothing above them: each
+ * finding is amber in its own row, said once. The Desk's findings
+ * (`serviceFindings`) stay the Desk's aside and its one line.
+ */
 export function gatewayCard(instance: GatewayInstance, now: Date): GatewayCard {
-  return { instance: instance.instance, findings: serviceFindings(instance, now), rows: [versionPairRow(instance), ...workerRows(instance, now)] };
+  return { instance: instance.instance, rows: [versionPairRow(instance), ...workerRows(instance, now)] };
 }
 
-/** The queue's five numbers as rows, in their order: the oldest queued in the Desk's duration words, or *nothing queued*. */
-export function queueRows(queue: QueueAcross): (readonly [string, string])[] {
+/**
+ * A CARD'S ROW, AS THE FOUNDER DREW THEM (R1b, stops 2 and 3): the label, the
+ * number — tabular and bold, `—` where the row is not a count — and what it
+ * says, muted; amber where a person is needed, the number with it; a link
+ * after the words where the row has one.
+ */
+export interface CardRow {
+  label: string;
+  number: string;
+  amber: boolean;
+  says: string;
+  link: { text: string; href: string } | null;
+}
+
+/** A card row with nothing amber and no link. */
+const row = (label: string, number: string, says: string): CardRow => ({ label, number, amber: false, says, link: null });
+
+/**
+ * The soonest retry, from now: `next in 4 min 50 s`, or `next due now` once its clock has passed (addendum 1, H) —
+ * or is less than a second away, which a duration in whole seconds would say as `next in 0 s` (the review).
+ */
+function nextRetryWords(next: Date, now: Date): string {
+  const wait = secondsSince(now, next);
+  return wait === 0 ? "next due now" : `next in ${exactDuration(wait)}`;
+}
+
+/**
+ * THE QUEUE CARD'S SIX ROWS (R1b, stop 2; ruling 3; addendum 1, F, G, H), as
+ * the founder drew them: queued, running, failed — amber with its next retry
+ * where any is failing — awaiting a mediator (the cases still with a person),
+ * the oldest queued's age and clock, and the failures of the last 24 hours
+ * with the way to exactly their list.
+ */
+export function queueCard(queue: QueueAcross, now: Date): CardRow[] {
+  const failing = queue.failed > 0;
   return [
-    [QUEUE_WORDS.queued, num(queue.queued)],
-    [QUEUE_WORDS.running, num(queue.running)],
-    [QUEUE_WORDS.failedRetrying, num(queue.failedRetrying)],
-    [QUEUE_WORDS.failedForHand, num(queue.failedForHand)],
-    [QUEUE_WORDS.oldest, queue.oldestQueuedAgeSeconds === null ? QUEUE_WORDS.none : durationWords(queue.oldestQueuedAgeSeconds * 1000)],
+    row(QUEUE_WORDS.queued, num(queue.queued), QUEUE_WORDS.queuedSays),
+    row(QUEUE_WORDS.running, num(queue.running), QUEUE_WORDS.runningSays),
+    {
+      label: QUEUE_WORDS.failed,
+      number: num(queue.failed),
+      amber: failing,
+      says: failing && queue.nextRetryAt ? `${QUEUE_WORDS.failedSays} — ${nextRetryWords(queue.nextRetryAt, now)}` : QUEUE_WORDS.failedSays,
+      link: null,
+    },
+    row(QUEUE_WORDS.awaiting, num(queue.awaitingMediator), QUEUE_WORDS.awaitingSays),
+    row(
+      QUEUE_WORDS.oldest,
+      "—",
+      queue.oldestQueuedAt === null
+        ? QUEUE_WORDS.nothingQueued
+        : `${exactDuration(secondsSince(queue.oldestQueuedAt, now))} ago, at ${clockSeconds(queue.oldestQueuedAt)}`,
+    ),
+    {
+      ...row(QUEUE_WORDS.failures, num(queue.failuresLast24h), QUEUE_WORDS.failuresSays),
+      // THE LIST IS THE NUMBER'S (addendum 1, G): the jobs page's fourth filter, the one predicate.
+      link: queue.failuresLast24h > 0 ? { text: QUEUE_WORDS.seeTheJobs, href: `${CONSOLE_PATHS.jobs}?failures=24h` } : null,
+    },
+  ];
+}
+
+/**
+ * THE PLATFORM CARD'S SIX ROWS (R1b, stop 3; addendum 1, I), as the founder
+ * drew them — no *Seats* link: the seats' pages are R1c's (ruling 2).
+ */
+export function platformCard(home: ConsoleHome): CardRow[] {
+  return [
+    row(PLATFORM_WORDS.operators, num(home.operators), `${num(home.operatorsOnChain)} with something on chain`),
+    row(PLATFORM_WORDS.assets, num(home.assets), `${num(home.onChain)} on chain`),
+    row(PLATFORM_WORDS.marketplaces, num(home.marketplaces), ""),
+    row(PLATFORM_WORDS.people, num(home.people), PLATFORM_WORDS.peopleSays),
+    row(PLATFORM_WORDS.platformSeats, num(home.platformSeats), PLATFORM_WORDS.live),
+    row(PLATFORM_WORDS.lastCreated, "—", lastCreatedWords(home.lastCreated)),
   ];
 }
