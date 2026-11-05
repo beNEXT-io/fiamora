@@ -28,5 +28,14 @@ export default defineConfig({
     // The substrate tests share one database; running files in parallel would
     // let one file's seed data race another's isolation assertions.
     fileParallelism: false,
+    // R-20 — MEASURED AND MITIGATED, NOT CLOSED (gate chore 4, stop 4). A test
+    // that passes alone and on a rerun has timed out once in a whole gate, at
+    // vitest's default 5 s, in most chores of the milestone — never in Postgres
+    // (R1a's instrument), never twice in a row. Fifteen seconds lets such a run
+    // finish; the reporter beside the default one names, after every run, each
+    // test over 2,500 ms with its file and the file that ran before it, so the
+    // slowness stays visible instead of being absorbed by the larger limit.
+    testTimeout: 15_000,
+    reporters: ["default", "./scripts/_slow-tests-reporter.mjs"],
   },
 });
