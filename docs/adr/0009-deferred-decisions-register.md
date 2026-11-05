@@ -175,6 +175,12 @@ Deliberately deferred from the target architecture, with their triggers:
     CI, whose runner cannot hold the smoke's walk. It runs on the walked head,
     among the Builder's three smokes before each PR body. `cookie.test.ts` still
     runs on every PR, but it proves the helpers, not what a running server sends.
+    *Amended 2026-11-05 (gate chore 5, SPEC-0005 R-61):* `pnpm smoke:https` is
+    back in CI's `build-test`, on every push, on the organisation's 16 GB runner
+    (`ubuntu-24.04-16gb`), and still among the Builder's three smokes on the
+    walked head. And the discovery run below has been weekly (Monday 03:17 UTC)
+    and never on a pull request since 19 August 2026 (#65, #67) — not *nightly
+    and on PRs touching auth, cookies or the routes that set them*, as it reads.
   - **Discovery** — *Apple* changes the policy and the branch stops being
     justified. Moves on Safari's release cadence, not ours, so it runs nightly
     and on PRs touching auth, cookies or the routes that set them.

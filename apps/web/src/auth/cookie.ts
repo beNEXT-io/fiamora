@@ -36,8 +36,8 @@ import { authEnv } from "./env";
  * workaround for a prefix quirk; it is the only way to have a session on
  * http at all in that engine.
  *
- * `pnpm smoke:webkit` re-measures this NIGHTLY, and on any PR touching auth,
- * cookies or the routes that set them (`.github/workflows/webkit.yml`) — so the
+ * `pnpm smoke:webkit` re-measures this weekly (Monday 03:17 UTC), and on demand
+ * from `workflow_dispatch` (`.github/workflows/webkit.yml`) — so the
  * claim cannot quietly rot into folklore. It moved off every-push because
  * installing WebKit's system libraries cost up to five minutes a run while the
  * measurement itself can only change when Apple ships, not when we do.

@@ -12,8 +12,9 @@ the MVP is done when the whole script runs live without hand-waving.
 - [x] **2. Creates a branded marketplace** — name, slug, logo, colours.
       Opens the investor portal on its own URL and it *looks like theirs*.
       *(SPEC-0001, PRs #16–#17. `pnpm smoke` drives beats 1 and 2 end to end,
-      including the anonymous fetch of `/m/<slug>` — in CI on every push until
-      gate chore 4, and since then on the walked head (R-61).)*
+      including the anonymous fetch of `/m/<slug>` — in CI on every push, on the
+      16 GB runner since gate chore 5 (gate chore 4 had moved it out, R-61), and
+      on the walked head.)*
 - [x] **3. Builds an offering** — registers the issuing legal entity and the
       asset it has issued, then offers part of that asset: name, tokens
       offered from the asset's supply, price (entered in pounds, stored in
@@ -23,8 +24,9 @@ the MVP is done when the whole script runs live without hand-waving.
       asset × marketplace × terms, so the token count is an allocation from a
       supply rather than a number invented per offering. `pnpm smoke` drives
       beats 1–3 end to end — entity, asset, ruleset, offering, publish — and
-      asserts the public page shows none of it (ADR-0013); on every push until
-      gate chore 4, on the walked head since (R-61).)*
+      asserts the public page shows none of it (ADR-0013); in CI on every push,
+      on the 16 GB runner since gate chore 5 (gate chore 4 had moved it out,
+      R-61), and on the walked head.)*
       *(**Optional flourish**, recorded for the demo and not required for the
       beat: publish a second offering of the SAME asset under a different
       ruleset. Two tranches, two investor classes, one screen — the clearest
