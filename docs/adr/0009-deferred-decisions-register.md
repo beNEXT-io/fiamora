@@ -171,6 +171,10 @@ Deliberately deferred from the target architecture, with their triggers:
   - **Regression** — *our* code stops issuing the hardened cookie. A property of
     what the server sends, so it now runs on every PR via `pnpm smoke:https` and
     `auth/__tests__/cookie.test.ts`, for all three cookies, in seconds.
+    *Amended 2026-11-05 (gate chore 4, SPEC-0005 R-61):* `pnpm smoke:https` left
+    CI, whose runner cannot hold the smoke's walk. It runs on the walked head,
+    among the Builder's three smokes before each PR body. `cookie.test.ts` still
+    runs on every PR, but it proves the helpers, not what a running server sends.
   - **Discovery** — *Apple* changes the policy and the branch stops being
     justified. Moves on Safari's release cadence, not ours, so it runs nightly
     and on PRs touching auth, cookies or the routes that set them.

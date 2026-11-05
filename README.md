@@ -95,8 +95,10 @@ install webkit`.
 
 `pnpm smoke` is the one to run before believing anything works: it boots the
 app, signs in, creates a marketplace, walks the whole issuance chain through
-the real forms, publishes, and asserts the public page leaks none of it. CI
-runs it on every push.
+the real forms, publishes, and asserts the public page leaks none of it. It
+is not in CI: since gate chore 4 its runner cannot hold the walk (R-61). It
+runs on the walked head instead — the Builder's three smokes before each PR
+body, and the founder's `pnpm smoke` at each walk.
 
 ### Environment
 
