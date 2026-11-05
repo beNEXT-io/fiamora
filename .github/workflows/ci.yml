@@ -300,10 +300,12 @@ jobs:
       # (R-61): the standard runner, about 7 GB, could not hold the walk — 4.5 GB
       # of heap and 6.5 GB resident, growing about 24 MB a second. Gate chore 5
       # put them back on the organisation's 16 GB runner, `ubuntu-24.04-16gb`
-      # (`runs-on` above), where the smoke's 12,288 MB pin is honoured. That
-      # runner is billed per minute from the first, and the organisation's
-      # Actions budget is its ceiling. `changes` and `chain-gateway` stay on the
-      # standard runner on purpose: neither needs the memory.
+      # (`runs-on` above), where the smoke's 12,288 MB pin is honoured. Its image
+      # is set in the organisation's runner settings, not by that label: pinned
+      # to Ubuntu 24.04 there on 5 November, after two runs booted 26.04 (R-12).
+      # It is billed per minute from the first, the Actions budget its ceiling.
+      # `changes` and `chain-gateway` stay on the standard runner on purpose:
+      # neither needs the memory.
       # Boots the app and drives one real sign-in over HTTP. Everything above
       # this line was green while `pnpm dev` was broken for several PRs, while
       # the stub issued credentials no route could redeem, and while the session
