@@ -365,21 +365,36 @@ let output = "";
  */
 const issuedCookies = new Set();
 /**
- * THE DEV SERVER'S HEAP, PINNED (desk chore 4, after CI run 40122686833).
- * `next dev` sizes its server's V8 heap at half the machine's memory unless
- * NODE_OPTIONS names one (`cli/next-dev.js`), and after every request it
- * restarts itself once the used heap passes 80% of that limit
- * (`server/lib/start-server.js`): the request after it then fails as *fetch
- * failed*. The smoke compiles every page it walks into one dev server, and
- * with the tree's pages it crossed that line on CI's runner, near its end.
- * On this 32 GB Mac the limit is 16 GB and could never be reached, so the
- * local run could not see it (rule 21's shape: the same steps, a different
- * machine). Measured here: the server peaked at 2,580 MB under a 3,584 MB
- * limit and passed; under 2,560 MB it reached 0.79, restarted, and failed
- * exactly as CI did. One limit on every machine, about twice that peak — a
- * caller's own limit in NODE_OPTIONS is kept.
+ * THE DEV SERVER'S HEAP, PINNED (desk chore 4, after CI run 40122686833;
+ * raised to 12,288 MB by gate chore 4, R-61). `next dev` sizes its server's V8
+ * heap at half the machine's memory unless NODE_OPTIONS names one
+ * (`cli/next-dev.js`), and after every request it restarts itself once the
+ * used heap passes 80% of that limit (`server/lib/start-server.js` 234): the
+ * request after it then fails as *fetch failed*. The smoke compiles every page
+ * it walks into one dev server, so its heap grows with the walk.
+ *
+ * Desk chore 4 measured a peak of 2,580 MB and pinned 6,144 MB, about twice
+ * that. GATE CHORE 4 MEASURED IT AGAIN, on 4 November 2026: a cold `.next`,
+ * the scratch replayed, and v8's `used_heap_size` read once a second — the
+ * figure Next's own check reads.
+ * - The whole walk peaked at 4,533 MB of heap and 6.5 GB resident, in 189 s,
+ *   growing about 24 MB a second of walk.
+ * - Under the 6,144 MB pin that peak was 89% of the restart line (5,069 MB).
+ * - Under a 3,584 MB cap, a runner of about 7 GB, the server restarted at
+ *   125 s.
+ * - Neither Turbopack, nor Next's memory settings, nor the walk split across
+ *   two servers brought it under 60% of that line (the chore's reading).
+ *
+ * So the pin is 12,288 MB. The restart line sits near 10 GB, with today's walk
+ * at under half of it: the chore's 60% of headroom, with a third to spare. On
+ * a 32 GB machine the pin is a ceiling, not an allocation. A machine with less
+ * than 16 GB of memory should not run the whole smoke unpinned: the ceiling is
+ * more than it can back, and under a limit it can back the server restarts as
+ * R-61 measured. CI's runner is that machine, which is why the smokes run on
+ * the walked head rather than in CI. A caller's own limit in NODE_OPTIONS is
+ * kept.
  */
-const DEV_SERVER_HEAP_MB = 6144;
+const DEV_SERVER_HEAP_MB = 12288;
 const devServerNodeOptions = (given = "") =>
   /--max[-_]old[-_]space[-_]size/.test(given) ? given : `${given} --max-old-space-size=${DEV_SERVER_HEAP_MB}`.trim();
 
