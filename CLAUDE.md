@@ -158,9 +158,10 @@ than that is a script.
    **Every walk begins with the founder's own `pnpm smoke` on the scratch,
    green**, as its first read-back. The five names go on the shell as
    `services/chain/README.md`'s *Gating against a scratch database* gives them:
-   `CHAIN_GATE_DATABASE=fiamora_scratch` and the four URLs. Since gate chore 4
-   the smokes are not in CI, because its runner cannot hold the walk (R-61). So
-   that smoke, and the Builder's three smokes before each PR body, both on the
+   `CHAIN_GATE_DATABASE=fiamora_scratch` and the four URLs. Since gate chore 4,
+   `pnpm smoke` and `pnpm smoke:https` are not in CI, because its runner cannot
+   hold the walk (R-61). So that smoke, and the Builder's three smokes (`pnpm
+   smoke`, `smoke:https`, `smoke:webkit`) before each PR body, both on the
    walked head, are the per-change proof.
 5. Decisions get ADRs (`/adr`). Deferred is a status, not a deletion —
    see ADR-0009 for the deferred register and extraction triggers.

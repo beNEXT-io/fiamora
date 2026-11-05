@@ -44,10 +44,12 @@ name: webkit
 #
 # The pre-merge proof is unaffected by the cadence. REGRESSION — our code stops
 # issuing the hardened cookie — is a property of what the server sends.
-# `auth/__tests__/cookie.test.ts` proves it on every CI run. `pnpm smoke:https`
-# proves it on the walked head, among the Builder's three smokes before each PR
-# body: gate chore 4 moved the smokes out of CI's `build-test`, whose runner
-# cannot hold the walk (R-61). `pnpm smoke:webkit` stays in `pnpm chain` —
+# `auth/__tests__/cookie.test.ts` proves, on every CI run, that the cookie
+# helpers issue the hardened form. What a running server actually sends is
+# proved by `pnpm smoke:https` on the walked head, among the Builder's three
+# smokes before each PR body: gate chore 4 moved the smokes out of CI's
+# `build-test`, whose runner cannot hold the walk (R-61). `pnpm smoke:webkit`
+# stays in `pnpm chain` —
 # the local pre-PR chain CLAUDE.md now defines — so the engine-level proof is
 # still taken before a PR is raised, on a laptop, where the wait is the author's
 # own. A PR that changes cookie machinery can still fire this from

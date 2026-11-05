@@ -36,6 +36,14 @@ export default defineConfig({
     // test over 2,500 ms with its file and the file that ran before it, so the
     // slowness stays visible instead of being absorbed by the larger limit.
     testTimeout: 15_000,
-    reporters: ["default", "./scripts/_slow-tests-reporter.mjs"],
+    // Naming any reporter switches vitest's defaults off — and on CI one of
+    // them is `github-actions`, which turns a failing test into an annotation
+    // on the pull request's diff (vitest adds it only when none are configured).
+    // So it is named here too, on CI only, as vitest would have added it.
+    reporters: [
+      "default",
+      ...(process.env.GITHUB_ACTIONS === "true" ? ["github-actions"] : []),
+      "./scripts/_slow-tests-reporter.mjs",
+    ],
   },
 });

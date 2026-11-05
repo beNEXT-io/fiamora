@@ -6,17 +6,18 @@ import SlowTestsReporter, { SLOW_TEST_MS, slowTestLines } from "../_slow-tests-r
  *
  * R-20 is a test that passes alone and on a rerun and times out once in a
  * whole gate, after many different neighbours. The reporter prints, after
- * every run, each test over 2,500 ms with its
- * duration, its file and the file that ran before it (the suite runs files one
- * at a time, `fileParallelism: false`), so the next sighting arrives with its
- * neighbour named instead of reconstructed.
+ * every run, each test over 2,500 ms with its duration, its file and the file
+ * that ran before it (the suite runs files one at a time,
+ * `fileParallelism: false`), so the next sighting arrives with its neighbour
+ * named instead of reconstructed.
  *
  * Planted, not observed: a real run's durations are what R-20 is about, so a
  * test that read one would pass or fail on the machine's afternoon. The plant
- * holds the two edges — exactly the threshold (not over it) and one
- * millisecond past it — and a start order the run's end does not hand back,
- * because "the file before" must be the file that RAN before, not the one
- * listed before.
+ * holds the edges — exactly the threshold, a fraction past it (not over it,
+ * as printed), and a whole millisecond past it — a queue order the run's end
+ * does not hand back, a file that failed to collect, and a second run in the
+ * same reporter, because "the file before" must be the file that RAN before,
+ * in THIS run.
  */
 
 const ROOT = "/repo/apps/web";
@@ -34,9 +35,25 @@ const plantedModule = (file, tests) => ({
   },
 });
 
+/**
+ * The module as vitest QUEUES it: the same id, a different object — the
+ * reporter must key on the id, as vitest's queued and collected modules are
+ * not one object.
+ */
+const queuedAs = (m) => ({ moduleId: m.moduleId });
+
 const FIRST = plantedModule("src/a.test.ts", [plantedTest("a > quick", 120), plantedTest("a > first slow", 9_000)]);
 const SECOND = plantedModule("src/b.test.ts", [plantedTest("b > at the line", SLOW_TEST_MS), plantedTest("b > just over", SLOW_TEST_MS + 1)]);
 const THIRD = plantedModule("scripts/__tests__/c.test.mjs", [plantedTest("c > skipped"), plantedTest("c > slow too", 15_000)]);
+/** A file that failed to collect: no tests, never started — but queued in its place. */
+const BROKEN = plantedModule("src/broken.test.ts", []);
+
+/** A reporter that writes to a list, initialised as vitest initialises it. */
+function reporterInto(lines) {
+  const reporter = new SlowTestsReporter({ write: (line) => lines.push(line) });
+  reporter.onInit({ config: { root: ROOT } });
+  return reporter;
+}
 
 describe("the slow-test reporter", () => {
   it("names each test over the line with its duration, its file and the file that ran before it", () => {
@@ -55,19 +72,25 @@ describe("the slow-test reporter", () => {
     ]);
   });
 
-  it("says none when nothing is over the line — a test exactly at it is not over it", () => {
-    const plain = [{ file: `${ROOT}/src/b.test.ts`, tests: [{ name: "b > at the line", duration: SLOW_TEST_MS }] }];
+  it("says none when nothing is over the line — exactly at it, or a fraction past it as printed, is not over it", () => {
+    const plain = [
+      {
+        file: `${ROOT}/src/b.test.ts`,
+        tests: [
+          { name: "b > at the line", duration: SLOW_TEST_MS },
+          { name: "b > a fraction past", duration: SLOW_TEST_MS + 0.4 },
+        ],
+      },
+    ];
     expect(slowTestLines(plain, { root: ROOT })).toEqual(["slow tests — over 2,500 ms (R-20): none"]);
   });
 
-  it("orders the files as they STARTED, not as the run's end lists them", () => {
+  it("orders the files as they were QUEUED, keyed by file, not as the run's end lists them", () => {
     const lines = [];
-    const reporter = new SlowTestsReporter({ write: (line) => lines.push(line) });
-    reporter.onInit({ config: { root: ROOT } });
-    // Started: THIRD, then FIRST, then SECOND — handed back at the end as FIRST, SECOND, THIRD.
-    reporter.onTestModuleStart(THIRD);
-    reporter.onTestModuleStart(FIRST);
-    reporter.onTestModuleStart(SECOND);
+    const reporter = reporterInto(lines);
+    reporter.onTestRunStart();
+    // Queued: THIRD, then FIRST, then SECOND — handed back at the end as FIRST, SECOND, THIRD.
+    for (const m of [THIRD, FIRST, SECOND]) reporter.onTestModuleQueued(queuedAs(m));
     reporter.onTestRunEnd([FIRST, SECOND, THIRD]);
     expect(lines).toEqual([
       "slow tests — over 2,500 ms (R-20): 3",
@@ -80,11 +103,46 @@ describe("the slow-test reporter", () => {
     ]);
   });
 
-  it("still reports a module the run ended with but never saw start, after those it did", () => {
+  it("keeps a file that failed to collect in its place, so the file after it is said to follow it", () => {
     const lines = [];
-    const reporter = new SlowTestsReporter({ write: (line) => lines.push(line) });
-    reporter.onInit({ config: { root: ROOT } });
-    reporter.onTestModuleStart(SECOND);
+    const reporter = reporterInto(lines);
+    reporter.onTestRunStart();
+    for (const m of [FIRST, BROKEN, SECOND]) reporter.onTestModuleQueued(queuedAs(m));
+    reporter.onTestRunEnd([FIRST, SECOND, BROKEN]);
+    expect(lines).toEqual([
+      "slow tests — over 2,500 ms (R-20): 2",
+      "  9,000 ms  a > first slow",
+      "            in src/a.test.ts, the run's first file",
+      "  2,501 ms  b > just over",
+      "            in src/b.test.ts, after src/broken.test.ts",
+    ]);
+  });
+
+  it("reports a second run in its own order — a watch rerun does not inherit the first run's", () => {
+    const lines = [];
+    const reporter = reporterInto(lines);
+    reporter.onTestRunStart();
+    for (const m of [FIRST, SECOND]) reporter.onTestModuleQueued(queuedAs(m));
+    reporter.onTestRunEnd([FIRST, SECOND]);
+    lines.length = 0;
+    // The same two files again, queued the other way round this time.
+    reporter.onTestRunStart();
+    for (const m of [SECOND, FIRST]) reporter.onTestModuleQueued(queuedAs(m));
+    reporter.onTestRunEnd([FIRST, SECOND]);
+    expect(lines).toEqual([
+      "slow tests — over 2,500 ms (R-20): 2",
+      "  2,501 ms  b > just over",
+      "            in src/b.test.ts, the run's first file",
+      "  9,000 ms  a > first slow",
+      "            in src/a.test.ts, after src/b.test.ts",
+    ]);
+  });
+
+  it("still reports a module the run ended with but never saw queued, after those it did", () => {
+    const lines = [];
+    const reporter = reporterInto(lines);
+    reporter.onTestRunStart();
+    reporter.onTestModuleQueued(queuedAs(SECOND));
     reporter.onTestRunEnd([FIRST, SECOND]);
     expect(lines).toEqual([
       "slow tests — over 2,500 ms (R-20): 2",

@@ -380,19 +380,23 @@ const issuedCookies = new Set();
  * - The whole walk peaked at 4,533 MB of heap and 6.5 GB resident, in 189 s,
  *   growing about 24 MB a second of walk.
  * - Under the 6,144 MB pin that peak was 89% of the restart line (5,069 MB).
- * - Under a 3,584 MB cap, a runner of about 7 GB, the server restarted at
- *   125 s.
- * - Neither Turbopack, nor Next's memory settings, nor the walk split across
- *   two servers brought it under 60% of that line (the chore's reading).
+ *   CI ran at that pin (`ci.yml` names no NODE_OPTIONS), on a runner of about
+ *   7 GB, and still restarted.
+ * - Under a 3,584 MB cap, about half of such a runner, the server restarted
+ *   at 125 s.
+ * - Next's memory settings and the walk split across two servers each still
+ *   restarted. Turbopack failed the sign-in page's first action before memory
+ *   was asked (R-62). (The chore's reading.)
  *
  * So the pin is 12,288 MB. The restart line sits near 10 GB, with today's walk
- * at under half of it: the chore's 60% of headroom, with a third to spare. On
- * a 32 GB machine the pin is a ceiling, not an allocation. A machine with less
- * than 16 GB of memory should not run the whole smoke unpinned: the ceiling is
- * more than it can back, and under a limit it can back the server restarts as
- * R-61 measured. CI's runner is that machine, which is why the smokes run on
- * the walked head rather than in CI. A caller's own limit in NODE_OPTIONS is
- * kept.
+ * at under half of it: within the chore's line of 60% of the restart line,
+ * with a third to spare. On a 32 GB machine the pin is a ceiling, not an
+ * allocation. A machine with less than 16 GB of memory should not run the
+ * whole smoke unpinned — on this pin, with no limit of its own in
+ * NODE_OPTIONS — because the ceiling is more than it can back; and under a
+ * limit it can back, the server restarts as R-61 measured. CI's runner is that
+ * machine, which is why the smokes run on the walked head rather than in CI.
+ * A caller's own limit in NODE_OPTIONS is kept.
  */
 const DEV_SERVER_HEAP_MB = 12288;
 const devServerNodeOptions = (given = "") =>
