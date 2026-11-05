@@ -401,6 +401,18 @@ const issuedCookies = new Set();
 const DEV_SERVER_HEAP_MB = 12288;
 const devServerNodeOptions = (given = "") =>
   /--max[-_]old[-_]space[-_]size/.test(given) ? given : `${given} --max-old-space-size=${DEV_SERVER_HEAP_MB}`.trim();
+const serverNodeOptions = devServerNodeOptions(process.env.NODE_OPTIONS);
+/**
+ * THE BOOT LINE NAMES THE LIMIT (gate chore 5, R-61): the heap limit handed to
+ * the server, read from the very value its spawn below is given, and whose it
+ * was — the caller's NODE_OPTIONS when the harness left them as they came, the
+ * harness's pin when it appended one.
+ */
+const heapLimitSaid = () => {
+  const mb = [...serverNodeOptions.matchAll(/--max[-_]old[-_]space[-_]size[= ](\d+)/g)].at(-1)?.[1];
+  const whose = serverNodeOptions === (process.env.NODE_OPTIONS ?? "") ? "the caller's NODE_OPTIONS" : "the harness's pin";
+  return `heap limit ${mb === undefined ? "?" : BigInt(mb).toLocaleString("en-GB")} MB (${whose})`;
+};
 
 const server = spawn(
   "pnpm",
@@ -417,7 +429,7 @@ const server = spawn(
       AUTH_URL: ORIGIN,
       AUTH_PROVIDER: "stub",
       AUTH_SESSION_RENEW_AFTER_SECONDS: "0",
-      NODE_OPTIONS: devServerNodeOptions(process.env.NODE_OPTIONS),
+      NODE_OPTIONS: serverNodeOptions,
     },
     stdio: ["ignore", "pipe", "pipe"],
   },
@@ -439,7 +451,7 @@ process.on("exit", shutdown);
 process.on("SIGINT", () => process.exit(130));
 
 try {
-  log(`booting \`next ${MODE}${HTTPS ? " --experimental-https" : ""}\` on ${ORIGIN}`);
+  log(`booting \`next ${MODE}${HTTPS ? " --experimental-https" : ""}\` on ${ORIGIN} · ${heapLimitSaid()}`);
   await waitForBoot();
 
   // 1. The sign-in page renders at all. Catches compile failures that only

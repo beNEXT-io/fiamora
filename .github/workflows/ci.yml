@@ -222,7 +222,7 @@ jobs:
     # PINNED (gate chore 1, R-12): `ubuntu-latest` becomes Ubuntu 26.04 on 19
     # October 2026. Re-proving on 26.04 is a later, deliberate step, not a
     # surprise on a Monday.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-16gb
     # RLS cannot be exercised against a mock, and cannot be exercised as a
     # superuser either (ADR-0010) — so the substrate tests need a real database
     # and a real least-privilege role.
@@ -296,20 +296,23 @@ jobs:
       # what typecheck cannot: prerender failures, server/client boundary
       # violations, invalid route or metadata exports.
       - run: pnpm build
-      # THE SMOKES MOVED TO THE WALKED HEAD (gate chore 4, R-61) — moved, not
-      # removed. `pnpm smoke` boots the app and drives the whole product through
-      # one `next dev` server; everything above this line was green while
-      # `pnpm dev` was broken for several PRs, while the stub issued credentials
-      # no route could redeem, and while the session cookie was unstorable in
-      # Safari — none of which a check that never starts a server can see.
-      # `pnpm smoke:https` is the same walk over TLS, the cookie form that ships.
-      # Both were steps here until this runner, about 7 GB, could no longer hold
-      # the walk. From R1a on, the smoke here met `next dev`'s own restart:
-      # *approaching the used memory threshold, restarting*, then the smoke's
-      # next request failed. Nothing under test failed in any of those runs.
-      # Measured on 4 November, the whole walk takes about 4.5 GB of heap and
-      # 6.5 GB resident, growing about 24 MB a second of walk. So the proof runs
-      # where a change is walked, on the walked head: the Builder's three smokes
-      # before each PR body, and the founder's `pnpm smoke` on the scratch at
-      # each walk. `pnpm chain` keeps all three. The smokes return here on a
-      # runner that can hold the walk. See apps/web/scripts/smoke.mjs.
+      # THE SMOKES, BACK (gate chore 5). Gate chore 4 took these two steps out
+      # (R-61): the standard runner, about 7 GB, could not hold the walk — 4.5 GB
+      # of heap and 6.5 GB resident, growing about 24 MB a second. Gate chore 5
+      # put them back on the organisation's 16 GB runner, `ubuntu-24.04-16gb`
+      # (`runs-on` above), where the smoke's 12,288 MB pin is honoured. That
+      # runner is billed per minute from the first, and the organisation's
+      # Actions budget is its ceiling. `changes` and `chain-gateway` stay on the
+      # standard runner on purpose: neither needs the memory.
+      # Boots the app and drives one real sign-in over HTTP. Everything above
+      # this line was green while `pnpm dev` was broken for several PRs, while
+      # the stub issued credentials no route could redeem, and while the session
+      # cookie was unstorable in Safari — none of which a check that never
+      # starts a server can see. See apps/web/scripts/smoke.mjs.
+      - run: pnpm smoke
+      # The same run over TLS. Over http the app deliberately drops `Secure` and
+      # the `__Host-` prefix, so without this the cookie form that actually
+      # ships is the one form CI never sees. It costs a second boot and no
+      # browser: what needs an engine is whether the cookie is STORED, and that
+      # is what webkit.yml still proves.
+      - run: pnpm smoke:https
