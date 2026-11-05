@@ -394,9 +394,12 @@ const issuedCookies = new Set();
  * allocation. A machine with less than 16 GB of memory should not run the
  * whole smoke unpinned — on this pin, with no limit of its own in
  * NODE_OPTIONS — because the ceiling is more than it can back; and under a
- * limit it can back, the server restarts as R-61 measured. CI's runner is that
- * machine, which is why the smokes run on the walked head rather than in CI.
- * A caller's own limit in NODE_OPTIONS is kept.
+ * limit it can back, the server restarts as R-61 measured. CI's standard
+ * runner, about 7 GB, was that machine, which is why gate chore 4 moved the
+ * smokes out of CI; since gate chore 5 `build-test` runs on
+ * `ubuntu-24.04-16gb`, where the pin is honoured. A caller's own limit in
+ * NODE_OPTIONS is kept, and the boot line says which limit applied:
+ * `heap limit 12,288 MB (the harness's pin)`, or the caller's own N MB.
  */
 const DEV_SERVER_HEAP_MB = 12288;
 const devServerNodeOptions = (given = "") =>
