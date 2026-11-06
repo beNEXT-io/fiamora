@@ -6,7 +6,7 @@ import { listOperatorInvitations } from "@/modules/platform";
 import { Table } from "@/app/o/_components/table";
 import { consoleAt } from "../_components/console-reads";
 import { invitationsView } from "../_components/views";
-import { CONSOLE_MESSAGES, CONSOLE_PATHS, CONSOLE_WORDS, INVITATIONS_WORDS, consoleMessageOf } from "../_components/words";
+import { CONSOLE_MESSAGES, CONSOLE_PATHS, CONSOLE_WORDS, INVITATIONS_WORDS, consoleMessageOf, invitationMaskLine } from "../_components/words";
 
 /**
  * THE OPERATOR INVITATIONS (SPEC-0005 R1c, stop 4) — every one, by its state:
@@ -52,7 +52,7 @@ export default async function ConsoleInvitationsPage({
       ) : null}
       {view.mask ? (
         <p className="text-sm">
-          {INVITATIONS_WORDS.mask} {view.mask.owner} {INVITATIONS_WORDS.maskTail}{" "}
+          {invitationMaskLine(view.mask.owner)}{" "}
           <a href={view.mask.href} className={LINK}>
             {INVITATIONS_WORDS.showLink}
           </a>

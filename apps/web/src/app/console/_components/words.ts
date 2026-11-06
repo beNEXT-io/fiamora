@@ -330,6 +330,13 @@ export const INVITATIONS_WORDS = {
   linkGone: "This link was shown once. Create a new invitation to show another.",
 } as const;
 
+/**
+ * THE MASK'S LINE, ONE STRING (the seat's `seatLinkMask` shape): `The link, for ⟨owner⟩ — shown once:`. Composed here
+ * rather than in the page's JSX, where three adjacent pieces of text become three nodes and the sentence is never
+ * whole in the markup a reader's search — or the smoke's — meets.
+ */
+export const invitationMaskLine = (owner: string): string => `${INVITATIONS_WORDS.mask} ${owner} ${INVITATIONS_WORDS.maskTail}`;
+
 /** The operators page's line where invitations are pending: `1 invitation pending`, `2 invitations pending`. */
 export const pendingInvitationsLine = (n: number): string => `${count(n, INVITATIONS_WORDS.pendingNoun)} ${INVITATIONS_WORDS.pendingTail}`;
 

@@ -53,6 +53,7 @@ import {
   CUSTODY_WORDS,
   INVITATIONS_WORDS,
   SEATS_WORDS,
+  invitationMaskLine,
   messageHref,
   pendingInvitationsLine,
   registeredCount,
@@ -3221,6 +3222,8 @@ describe("R1a — the console's sentences, by name", () => {
     });
     expect(pendingInvitationsLine(1)).toBe("1 invitation pending");
     expect(pendingInvitationsLine(2)).toBe("2 invitations pending");
+    // The mask's line, one string — the seat's `seatLinkMask` shape (commit 5: the smoke reads it whole).
+    expect(invitationMaskLine("owner@example.com")).toBe("The link, for owner@example.com — shown once:");
   });
 
   it("the desk's two ways in: the profile block's Console row, and the chooser's third list with its one row", () => {

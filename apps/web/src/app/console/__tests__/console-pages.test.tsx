@@ -608,7 +608,7 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     expect(seen).toContain("R1b Pages Market");
     expect(seen).toContain("issuer on R1b Pages Ordinaries");
     // A job's SUBJECT short, the whole reference in its hover title, a link to the jobs about it (R1c, stop 1 (a)).
-    expect(html).toContain('<a href="/console/jobs?subject=r1a-pages-r1b" title="r1a-pages-r1b:failing" class="whitespace-nowrap underline underline-offset-4">r1a-page…</a>');
+    expect(html).toContain('<a href="/console/jobs?subject=r1a-pages-r1b" title="r1a-pages-r1b:failing" class="underline underline-offset-4">r1a-page…</a>');
     expect(anchors(html).filter(([href]) => href.startsWith("/o")), "the console reads an operator, it never enters one").toEqual([]);
   });
 
@@ -625,7 +625,7 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     // EACH ROW'S REFERENCE, WHOLE, FROM ITS SUBJECT'S HOVER TITLE — the cell shows the subject short (R1c), and the
     // planted ids share their first eight characters, so the short form alone could not tell the rows apart.
     const refs = (html: string) =>
-      [...html.matchAll(/ title="([^"]+)" class="whitespace-nowrap underline/g)]
+      [...html.matchAll(/ title="([^"]+)" class="underline underline-offset-4"/g)]
         .map((match) => match[1] ?? "")
         .filter((title) => title.startsWith(SETTLE.held) || title.startsWith(SETTLE.decided) || title.startsWith("r1a-pages-r1b:"));
     expect(refs(mine)).toEqual([
@@ -650,15 +650,16 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     for (const column of JOBS_WORDS.columns) expect(seen, column).toContain(column);
     expect(seen).not.toContain("Next attempt");
     expect(seen).not.toContain("Reference");
-    // THE STATE, ITS RETRY FOLDED IN: the failing job's clock, to the second, on one line.
-    expect(mine).toMatch(/<span class="whitespace-nowrap">failed — retry at \d{2}:\d{2}:\d{2} UTC<\/span>/);
+    // THE STATE, ITS RETRY FOLDED IN: the failing job's clock, to the second, on one line — the words before it free to
+    // wrap, so the eight columns fit 1280 px (r1c-01 measures the fit; a page test cannot).
+    expect(mine).toMatch(/<span>failed — retry at <span class="whitespace-nowrap">\d{2}:\d{2}:\d{2} UTC<\/span><\/span>/);
     // BOTH YIELDS AWAIT A MEDIATOR: this page's plant is jobs alone — no settlement, no hand — so neither is decided;
     // a yield read by the hands is proved at the seam on real ones (`reads.test.ts`, R1c).
     expect(seen).toContain(JOBS_WORDS.standings.awaiting);
     expect(seen).not.toContain(JOBS_WORDS.standings.decided);
     expect(seen).toContain(JOBS_WORDS.standings.failed);
     expect(seen).toContain("NodeUnreachable");
-    expect(mine).toMatch(/<span class="text-neutral-600">waiting — the investor&#x27;s account is not provisioned yet<\/span>/);
+    expect(mine).toMatch(/<span class="\[overflow-wrap:anywhere\] text-neutral-600">waiting — the investor&#x27;s account is not provisioned yet<\/span>/);
     expect(anchors(mine)).toContainEqual([`/console/operators/${SLUG_R1B.owned}`, NAME_R1B.owned]);
     expect(anchors(mine).filter(([href]) => href.startsWith("/o")), "the console never enters an operator").toEqual([]);
 

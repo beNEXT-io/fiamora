@@ -681,6 +681,12 @@ export class ChainSeam {
    * rolls the transaction back when its callback throws — so an act that
    * refuses after this call, inside the same callback, takes the hand with it.
    *
+   * A TRANSACTION HANDLE IS NOT A REMOTE CALL'S SHAPE (`modules/README.md`
+   * rule 3), so this bends it, as the ledger's `recordEventIn` does; both are
+   * on ADR-0009's deferred register (R1c). At the chain module's extraction
+   * (ADR-0002, ADR-0007) the hand becomes an outbox row the desk's act writes
+   * in its own transaction, drained into the Rust service as `chain_jobs` is.
+   *
    * IN ORDER:
    *   1. THE SETTLEMENT'S LOCK, the first statement, held to the act's commit:
    *      `pg_advisory_xact_lock` on the settlement id's text. The interpreter

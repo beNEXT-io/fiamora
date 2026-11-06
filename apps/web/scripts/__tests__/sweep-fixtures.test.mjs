@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
 import { SWEPT_TABLES, sweepFixtures } from "../sweep-fixtures.mjs";
 
@@ -121,6 +121,63 @@ describe("sweepFixtures", () => {
       expect(process.exitCode).toBe(1);
     } finally {
       await owner.query(`delete from platform_seats where user_id = $1`, [stranded[0].id]);
+    }
+  });
+
+  it("R1c (stop 6) — a seat goes by its HOLDER alone: one held by another person, granted or revoked by a run's person, is never deleted — the check counts it by name and the run is red", async () => {
+    // PLANTED OUTSIDE THE DELETE (#56): both holders are nobody the run made — outside both patterns — and only the
+    // granter and the revoker are the run's. Before R1c this sweep deleted both seats and reported itself clean.
+    const { rows: people } = await owner.query(`insert into users (email) values ($1), ($2), ($3) returning id`, [
+      `${PREFIX}-granter@example.com`,
+      "sweep-held-by-another@example.org",
+      "sweep-revoked-from-another@example.org",
+    ]);
+    const [granter, holder, revoked] = people.map((row) => row.id);
+    await owner.query(`insert into platform_seats (user_id, granted_by, note) values ($1, $2, 'granted by a run')`, [holder, granter]);
+    await owner.query(
+      `insert into platform_seats (user_id, note, revoked_at, revoked_by, revoke_note) values ($1, 'revoked by a run', now(), $2, 'the sweep test')`,
+      [revoked, granter],
+    );
+    const said = [];
+    const error = vi.spyOn(console, "error").mockImplementation((line) => {
+      said.push(String(line));
+    });
+    try {
+      await expect(sweep()).resolves.toBe(false);
+      expect(process.exitCode).toBe(1);
+      expect(said.join("\n")).toContain("2 platform seats held by another person, granted or revoked by a run's person");
+      // Never deleted — and the person they name is spared with them, so the users delete never met their foreign key.
+      expect((await owner.query(`select count(*)::int as n from platform_seats where user_id = any($1::uuid[])`, [[holder, revoked]])).rows[0].n).toBe(2);
+      expect((await owner.query(`select count(*)::int as n from users where id = $1`, [granter])).rows[0].n).toBe(1);
+    } finally {
+      error.mockRestore();
+      await owner.query(`delete from platform_seats where user_id = any($1::uuid[])`, [[holder, revoked]]);
+      await owner.query(`delete from users where id = any($1::uuid[])`, [[holder, revoked]]);
+    }
+  });
+
+  it("R1c (stop 4) — sweeps a run's operator invitations, by its addresses and by its people, before the tenants and people they name; and FAILS on one whose owner the delete cannot match but the check can", async () => {
+    const insert = `insert into operator_invitations (name, slug, owner_email, token_hash, expires_at, invited_by, state, withdrawn_at, withdrawn_by, withdraw_note)
+                    values ($1, $2, $3, $4, now() + interval '7 days', $5, $6, $7, $8, $9)`;
+    const hash = (digit) => digit.repeat(64);
+    const { rows: staff } = await owner.query(`insert into users (email) values ($1) returning id`, [`${PREFIX}-inviter@example.com`]);
+    const { rows: outsider } = await owner.query(`insert into users (email) values ('sweep-outside-issuer@example.org') returning id`);
+    try {
+      // BY ITS PEOPLE: owned by nobody the run made, issued and withdrawn by the run's person.
+      await owner.query(insert, ["Sweep Outside Owner", "sweep-outside-owner", "sweep-outside-owner@example.org", hash("a"), staff[0].id, "withdrawn", new Date(), staff[0].id, "the sweep test"]);
+      // BY ITS ADDRESS: issued by nobody the run made, owned by the run's address.
+      await owner.query(insert, [`${PREFIX} Owned`, `${PREFIX}-owned`, `${PREFIX}-owner@example.com`, hash("b"), outsider[0].id, "pending", null, null, null]);
+      await expect(sweep()).resolves.toBe(true);
+      expect((await owner.query(`select count(*)::int as n from operator_invitations where token_hash = any($1::text[])`, [[hash("a"), hash("b")]])).rows[0].n).toBe(0);
+
+      // PLANTED OUTSIDE THE DELETE (#56): `.invalid` — the check's address, not the delete's; a label neither sees.
+      await owner.query(insert, ["Stranded", "stranded-invitation", `${PREFIX}-owner@example.invalid`, hash("c"), outsider[0].id, "pending", null, null, null]);
+      await expect(sweep()).resolves.toBe(false);
+      expect(process.exitCode).toBe(1);
+      expect((await owner.query(`select count(*)::int as n from operator_invitations where token_hash = $1`, [hash("c")])).rows[0].n, "the row survives").toBe(1);
+    } finally {
+      await owner.query(`delete from operator_invitations where token_hash = any($1::text[])`, [[hash("a"), hash("b"), hash("c")]]);
+      await owner.query(`delete from users where id = $1`, [outsider[0].id]);
     }
   });
 

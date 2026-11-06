@@ -226,6 +226,17 @@ const SEAT = {
   address: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}seat_address: "([^"]+)",$/m),
   ownerOnly: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}seat_owner_only: "([^"]+)",$/m),
 };
+/** The operator invitation's words (R1c, stop 4), read from their homes: the console's, and the chooser's answers. */
+const INVITE = {
+  mask: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}mask: "([^"]+)",$/m),
+  maskTail: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}maskTail: "([^"]+)",$/m),
+  linkGone: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}linkGone: "([^"]+)",$/m),
+  created: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}operator_invitation_created: "([^"]+)",$/m),
+  withdrawn: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}operator_invitation_withdrawn: "([^"]+)",$/m),
+  throughInvitation: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}throughInvitation: "([^"]+)",$/m),
+  linkAccepted: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}operator_link_accepted: "([^"]+)",$/m),
+  linkWithdrawn: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}operator_link_withdrawn: "([^"]+)",$/m),
+};
 /**
  * W4'S WORDS — the duties policy's card, its banner, the warning and the refusal — read from their home (rule 30),
  * the composed lines put together from the pieces the words file composes them from.
@@ -644,9 +655,174 @@ try {
     log("the console's registers read: the run's two newest first under Created, the owner's operator page with no way into its desk, the jobs page");
   }
 
+  // R1c (stop 4): THE SECOND OPENING — AN OPERATOR MADE THROUGH AN INVITATION, the console's second door (0066's
+  // `operator_invitation_admits`). The staff invite one from the console's own form; the invitations page shows the
+  // link's mask and never its token; the link's route answers once. Then, the staff signed out, its owner signs in
+  // through the link and lands on the desk the redeem made; and the staff, back, find it listed through an invitation.
+  // The run's third address owns it, so the sweep's `smoke%@example.com` takes the invitation, the operator and the
+  // person, and the staff's own address the invitations they issued and withdrew.
+  const invitedName = `Smoke invited ${runId}`;
+  const invitedSlug = `smoke-invited-${run}`;
+  const invitedEmail = `smoke-invited-${run}@example.com`;
+  const inviteUrl = "/console/operators/invite";
+  const consoleInvitationsUrl = "/console/invitations";
+  /** A console page as the staff read it, its forms unbound. */
+  const consoleAs = async (url, jar) => {
+    const response = await fetch(`${ORIGIN}${url}`, { headers: { cookie: jar }, redirect: "manual" });
+    assert(response.status === 200, `${url} returned ${response.status} to the staff`);
+    const html = await response.text();
+    assertActionsUnbound(html, url);
+    return html;
+  };
+  /** The token an operator link cookie carries — encoded on the wire, as Next writes every cookie value; read decoded. */
+  const operatorTokenOf = (setCookie) => {
+    const jar = (setCookie ?? "").split(";")[0];
+    return decodeURIComponent(jar.slice(jar.indexOf("=") + 1)).split(":")[1] ?? "";
+  };
+  /** The operator hop a visit to the link stores, as the jar a browser would send on. */
+  const operatorHopFor = async (token) =>
+    (cookieNamed((await fetch(`${ORIGIN}/o/join/operator?invite=${token}`, { redirect: "manual" })).headers.getSetCookie(), "fiamora_operator_hop") ?? "").split(";")[0];
+  let invitedToken = "";
+  {
+    assert(markupOf(await consoleAs("/console/operators", staff)).includes(`href="${inviteUrl}"`), `/console/operators offers no way to ${inviteUrl}`);
+    const issued = await submitForm(
+      await consoleAs(inviteUrl, staff),
+      staff,
+      { name: invitedName, slug: invitedSlug, ownerEmail: invitedEmail, note: "the smoke's invitation" },
+      inviteUrl,
+    );
+    assert(issued.location.endsWith(`${consoleInvitationsUrl}?msg=operator_invitation_created`), `Create the invitation redirected to ${issued.location || "(nothing)"}`);
+    const linkSet = cookieNamed(issued.cookies, "fiamora_operator_link");
+    assert(linkSet !== undefined, "creating an operator invitation set no link cookie");
+    assertCookieShape(linkSet, "fiamora_operator_link");
+    const linkJar = linkSet.split(";")[0];
+    invitedToken = operatorTokenOf(linkSet);
+    assert(/^[A-Za-z0-9_-]{43}$/.test(invitedToken), "the operator link cookie carries no token of the mint's shape");
+
+    const masked = await consoleAs(`${consoleInvitationsUrl}?msg=operator_invitation_created`, `${staff}; ${linkJar}`);
+    assert(says(masked, INVITE.created) && masked.includes('role="status"'), `${consoleInvitationsUrl} did not say the invitation was created`);
+    assert(says(masked, `${INVITE.mask} ${invitedEmail} ${INVITE.maskTail}`), `${consoleInvitationsUrl} shows no mask for the minted link`);
+    assert(masked.includes('href="/console/operator-link"'), `${consoleInvitationsUrl} offers no way to the link's route`);
+    {
+      // [source: P43] THE SOURCE AS THE PAGE MEANS IT (rule 19): markup and payload re-joined, Next's dev-only
+      // cookie-jar rows carved out as for the seat's link — so a token rendered into markup or serialised as a prop
+      // still fails. And the carve-out must not have eaten the mask, or the negative is vacuous.
+      const source = pageSource(masked, MODE);
+      assert(source.includes(`${INVITE.mask} ${invitedEmail}`), "the dev cookie-jar carve-out removed more than cookie rows on the invitations page");
+      assert(!source.includes(invitedToken), `${consoleInvitationsUrl} carries the operator invitation's token in its source — the mask leaks (P43)`);
+    }
+    log("the staff invite an operator from the console's form; the invitations page shows the link's mask and never its token (R1c)");
+
+    const shown = await fetch(`${ORIGIN}/console/operator-link`, { headers: { cookie: `${staff}; ${linkJar}` }, redirect: "manual" });
+    const shownBody = await shown.text();
+    assert(
+      shown.status === 200 && says(shownBody, invitedEmail) && says(shownBody, `/o/join/operator?invite=${invitedToken}`),
+      "/console/operator-link did not answer with the owner's address and the link",
+    );
+    assert(shown.headers.get("cache-control") === "no-store", "/console/operator-link may be cached");
+    assert(/Max-Age=0/i.test(cookieNamed(shown.headers.getSetCookie(), "fiamora_operator_link") ?? ""), "/console/operator-link did not clear the link cookie in the same response");
+    // Asked again: the route's own page, built by hand — no payload, its markup is the whole of it.
+    const again = await (await fetch(`${ORIGIN}/console/operator-link`, { headers: { cookie: staff } })).text();
+    assert(says(again, INVITE.linkGone) && !says(again, invitedToken), "/console/operator-link answered twice");
+    log("/console/operator-link answers once — the owner's address and the link — and clears its cookie; asked again, it says so (R1c)");
+  }
+
   // The staff sign out; the operator's owner signs in.
   const staffOut = await fetch(`${ORIGIN}/api/auth/sign-out`, { method: "POST", headers: { cookie: staff }, redirect: "manual" });
   assert(staffOut.status === 303, `the staff's sign-out returned ${staffOut.status}, expected 303`);
+
+  // R1c (stop 4): THE INVITEE, COLD, THROUGH THE LINK — the hop stored, the redeem sending them to sign in marked
+  // `operator`, and sign-in's completion deciding the redeem in ONE HOP (gate chore 3, R-36): the operator made by
+  // `createOperator`'s own maker in one transaction, its desk the landing, the hop spent beside the session.
+  let invitedSession = "";
+  {
+    const joined = await fetch(`${ORIGIN}/o/join/operator?invite=${invitedToken}`, { redirect: "manual" });
+    assert(joined.status === 303 && (joined.headers.get("location") ?? "").endsWith("/o/join/operator/redeem"), "/o/join/operator did not send the visitor to the redeem");
+    const hopSet = cookieNamed(joined.headers.getSetCookie(), "fiamora_operator_hop");
+    assert(hopSet !== undefined, "/o/join/operator set no operator hop");
+    assertCookieShape(hopSet, "fiamora_operator_hop");
+    const hopJar = hopSet.split(";")[0];
+    const toSignIn = await fetch(`${ORIGIN}/o/join/operator/redeem`, { headers: { cookie: hopJar }, redirect: "manual" });
+    assert((toSignIn.headers.get("location") ?? "").endsWith("/sign-in?flow=operator"), "the redeem did not send a visitor with no session to sign in for the operator");
+
+    const tenantsBefore = await countRows("tenants", "true");
+    const operatorSignIn = await (await fetch(`${ORIGIN}/sign-in?flow=operator`)).text();
+    assertActionsUnbound(operatorSignIn, "/sign-in?flow=operator");
+    assertFlowMarkerPresent(operatorSignIn, "/sign-in?flow=operator");
+    const cursor = output.length;
+    // No `flow` field passed: it comes from the page's own hidden input.
+    const asked = await submitForm(operatorSignIn, hopJar, { email: invitedEmail });
+    assert(asked.location.includes("flow=operator"), `the operator's marker was dropped between the two forms: ${asked.location}`);
+    const pending = cookieNamed(asked.cookies, "fiamora_pending").split(";")[0];
+    const code = await waitForCode(cursor);
+    const codePage = await (await fetch(`${ORIGIN}${asked.location}`, { headers: { cookie: `${pending}; ${hopJar}` } })).text();
+    assertFlowMarkerPresent(codePage, asked.location);
+    const done = await submitForm(codePage, `${pending}; ${hopJar}`, { code });
+    const landed = /^(?:https?:\/\/[^/]+)?\/o\/([^/?#]+)\/desk$/.exec(done.location);
+    assert(landed !== null && decodeURIComponent(landed[1]) === invitedSlug, `the invitee's sign-in ended at ${done.location || "(nothing)"}, not /o/${invitedSlug}/desk`);
+    invitedSession = cookieNamed(done.cookies, "fiamora_session").split(";")[0];
+    assert(/Max-Age=0/i.test(cookieNamed(done.cookies, "fiamora_operator_hop") ?? ""), "the invitee's sign-in did not spend the hop");
+    assert((await countRows("tenants", "true")) === tenantsBefore + 1, "the redeem did not make exactly one operator");
+    const invitedDeskUrl = `/o/${encodeURIComponent(invitedSlug)}/desk`;
+    const invitedDesk = await fetch(`${ORIGIN}${invitedDeskUrl}`, { headers: { cookie: invitedSession }, redirect: "manual" });
+    assert(invitedDesk.status === 200, `${invitedDeskUrl} returned ${invitedDesk.status} to its owner`);
+    const invitedDeskHtml = await invitedDesk.text();
+    assertActionsUnbound(invitedDeskHtml, invitedDeskUrl);
+    assert(says(invitedDeskHtml, `>${invitedName}<`), `${invitedDeskUrl} did not name its operator, ${invitedName}`);
+    log(`the invitee signs in through the link, marked for the operator; the redeem makes it and they land on its desk: ${invitedDeskUrl} (R1c)`);
+
+    // THE LINK OPENED AGAIN, answered by its state on the chooser — nothing made.
+    const twice = await fetch(`${ORIGIN}/o/join/operator/redeem`, { headers: { cookie: `${invitedSession}; ${await operatorHopFor(invitedToken)}` }, redirect: "manual" });
+    assert((twice.headers.get("location") ?? "").endsWith("/o?msg=operator_link_accepted"), "the operator link opened again was not answered by its state");
+    const usedSaid = await (await fetch(`${ORIGIN}/o?msg=operator_link_accepted`, { headers: { cookie: invitedSession } })).text();
+    assert(says(usedSaid, INVITE.linkAccepted), "the chooser did not say the operator invitation was already used");
+    assert((await countRows("tenants", "true")) === tenantsBefore + 1, "the operator link opened again made a second operator");
+    log("the operator link opened again is answered by its state on the chooser — nothing made (R1c)");
+  }
+
+  // R1c (stop 4): BACK ON THE CONSOLE — the operator listed through an invitation, its author the staff; a second
+  // invitation withdrawn from its own page with a reason, and its link, opened after, refused by its state.
+  {
+    const back = await signInAs(staffEmail);
+    assert(/^(?:https?:\/\/[^/]+)?\/console$/.test(back.location), `the staff's second sign-in redirected to ${back.location || "(nothing)"} instead of /console`);
+    const staffBack = back.cookie;
+    const listedUrl = `/console/operators?q=${encodeURIComponent(invitedSlug)}`;
+    const listed = await consoleAs(listedUrl, staffBack);
+    assert(says(listed, `>${invitedName}</a>`), `${listedUrl} does not list ${invitedName}`);
+    assert(says(listed, `by ${staffEmail}, ${INVITE.throughInvitation}`), `${listedUrl} does not say ${invitedName} was created by ${staffEmail}, ${INVITE.throughInvitation}`);
+    log(`the operators page lists ${invitedName} by ${staffEmail}, ${INVITE.throughInvitation} (R1c)`);
+
+    const secondSlug = `smoke-invited-two-${run}`;
+    const secondEmail = `smoke-invited-two-${run}@example.com`;
+    const second = await submitForm(
+      await consoleAs(inviteUrl, staffBack),
+      staffBack,
+      { name: `Smoke invited two ${runId}`, slug: secondSlug, ownerEmail: secondEmail, note: "" },
+      inviteUrl,
+    );
+    assert(second.location.endsWith(`${consoleInvitationsUrl}?msg=operator_invitation_created`), `the second invitation redirected to ${second.location || "(nothing)"}`);
+    const secondToken = operatorTokenOf(cookieNamed(second.cookies, "fiamora_operator_link"));
+    const row = markupOf(await consoleAs(consoleInvitationsUrl, staffBack))
+      .split("<tr")
+      .find((tr) => tr.includes(`>${secondSlug}<`) && /\/withdraw"/.test(tr));
+    assert(row, `${consoleInvitationsUrl} offers no Withdraw on ${secondSlug}'s row`);
+    const withdrawUrl = /href="(\/console\/invitations\/[0-9a-f-]{36}\/withdraw)"/.exec(row)?.[1];
+    assert(withdrawUrl, `${secondSlug}'s row on ${consoleInvitationsUrl} carries no withdraw page's address`);
+    const withdrawPage = await consoleAs(withdrawUrl, staffBack);
+    assert(says(withdrawPage, secondEmail), `${withdrawUrl} does not name the invitation's owner, ${secondEmail}`);
+    const withdrawn = await submitForm(withdrawPage, staffBack, { reason: "sent to the wrong firm" }, withdrawUrl);
+    assert(withdrawn.location.endsWith(`${consoleInvitationsUrl}?msg=operator_invitation_withdrawn`), `withdrawing redirected to ${withdrawn.location || "(nothing)"}`);
+    assert(says(await consoleAs(`${consoleInvitationsUrl}?msg=operator_invitation_withdrawn`, staffBack), INVITE.withdrawn), `${consoleInvitationsUrl} did not say the invitation was withdrawn`);
+    const tenantsBefore = await countRows("tenants", "true");
+    const late = await fetch(`${ORIGIN}/o/join/operator/redeem`, { headers: { cookie: `${invitedSession}; ${await operatorHopFor(secondToken)}` }, redirect: "manual" });
+    assert((late.headers.get("location") ?? "").endsWith("/o?msg=operator_link_withdrawn"), "a withdrawn operator invitation's link was not answered as withdrawn");
+    const lateSaid = await (await fetch(`${ORIGIN}/o?msg=operator_link_withdrawn`, { headers: { cookie: invitedSession } })).text();
+    assert(says(lateSaid, INVITE.linkWithdrawn), "the chooser did not say the operator invitation was withdrawn");
+    assert((await countRows("tenants", "true")) === tenantsBefore, "a withdrawn operator invitation's link made an operator");
+    log("a second invitation withdrawn from its own page with a reason; its link, opened after, refused by its state — nothing made (R1c)");
+    const backOut = await fetch(`${ORIGIN}/api/auth/sign-out`, { method: "POST", headers: { cookie: staffBack }, redirect: "manual" });
+    assert(backOut.status === 303, `the staff's second sign-out returned ${backOut.status}, expected 303`);
+  }
 
   // THE OWNER'S LANDING (R1a; 478's shape): the desk of the operator the
   // console made for this address — by its slug, not a mailbox's.
