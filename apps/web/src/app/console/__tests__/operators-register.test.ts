@@ -300,7 +300,7 @@ describe("R1b — the review's two cuts and one filter, said where they are made
     const halford = { counts: { ...NONE, jobs: 68, done: 68, subjects: 14, doneSubjects: 14, lastAt: at("2026-11-02T15:33:02.000Z") }, oldest: null };
     const view = operatorPageView(page(halford));
     expect("line" in view.jobs && spoken(view.jobs.line)).toBe("68 jobs on 14 subjects, none open · the last at 2 Nov 2026, 15:33:02 UTC");
-    expect("line" in view.jobs && view.jobs.link).toEqual({ text: "see the jobs", href: "/console/jobs?operator=halford-demo" });
+    expect("line" in view.jobs && view.jobs.link).toEqual({ text: "see the jobs", href: "/console/jobs?operator=halford-demo&view=subjects" });
     expect(view.keys).toContainEqual(["open jobs", "0"]);
     // Two open, and the key says two — the card's count, never the register row's copy.
     const busy = operatorPageView(page({ counts: { ...halford.counts, open: 2, queued: 1, failing: 1 }, oldest: null }));

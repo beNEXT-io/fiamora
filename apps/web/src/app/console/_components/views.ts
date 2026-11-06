@@ -664,7 +664,12 @@ export function operatorPageView(page: OperatorPage): OperatorPageView {
     jobs:
       page.jobs.counts.jobs === 0
         ? { empty: OPERATOR_PAGE_WORDS.noJobs }
-        : { line: operatorJobsLine(page.jobs), link: { text: QUEUE_WORDS.seeTheJobs, href: jobsHref({ operator: row.slug }) } },
+        : {
+            line: operatorJobsLine(page.jobs),
+            // ADDENDUM 2, A: the card opens on the operator's SUBJECTS — what its sentence counts — never on the attention view,
+            // which for a quiet operator says only *Nothing needs attention.*; that view stays a click away in the Show row.
+            link: { text: QUEUE_WORDS.seeTheJobs, href: jobsHref({ operator: row.slug, view: "subjects" }) },
+          },
   };
 }
 

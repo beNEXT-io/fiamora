@@ -662,7 +662,7 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     // ITS JOBS IN ONE SENTENCE AND A LINK (console chore 1, stop 4): five jobs on three subjects, two open — the failing
     // tokenise and the waiting settle — the held case said apart, amber; the way to them on the jobs page. No table.
     expect(html).toMatch(/5 jobs on 3 subjects, 2 open · <span class="text-amber-800">\d awaiting a mediator since \d/);
-    expect(anchors(html)).toContainEqual([`/console/jobs?operator=${SLUG_R1B.owned}`, "see the jobs"]);
+    expect(anchors(html), "addendum 2, A: the card opens on the operator's subjects").toContainEqual([`/console/jobs?operator=${SLUG_R1B.owned}&view=subjects`, "see the jobs"]);
     expect(seen, "the jobs table is gone").not.toContain("Last attempt");
     expect(seen[seen.indexOf("open jobs") + 1], "the open jobs key, the card's count").toBe("2");
     expect(anchors(html).filter(([href]) => href.startsWith("/o")), "the console reads an operator, it never enters one").toEqual([]);
