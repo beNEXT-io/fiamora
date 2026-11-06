@@ -181,7 +181,7 @@ const operators = (query: Query = {}) => render(() => ConsoleOperatorsPage({ sea
 const operatorPage = (slug: string) => render(() => ConsoleOperatorPage({ params: Promise.resolve({ slug }) }));
 const jobs = (query: Query = {}) => render(() => ConsoleJobsPage({ searchParams: Promise.resolve(query) }));
 const newOperator = (query: Query = {}) => render(() => NewOperatorPage({ searchParams: Promise.resolve(query) }));
-const custody = () => render(() => ConsoleCustodyPage());
+const custody = (query: Query = {}) => render(() => ConsoleCustodyPage({ searchParams: Promise.resolve(query) }));
 const shellAround = (children: ReactNode) => render(() => ConsoleShell({ children }));
 
 /** Posts the New operator form's fields as a browser would, and returns where the action sent it. */
@@ -278,17 +278,22 @@ describe("R1a — the console's pages, for a person who holds a live platform se
     expect(block).toContain('action="/api/auth/sign-out"');
   });
 
-  it("custody: the tier-0 label and the one sentence above it all, then every operator — its name, its slug the way to its page in the console — and each of its three sections, said empty where it is (R1c, stop 2)", async () => {
+  it("custody as one register (console chore 1, stop 5): the sentence first, the key line and the one sentence, the search, the five filters with their counts — an operator that holds nothing no row (R1c, stop 2; ruling 3.4)", async () => {
     as("sam", "/console/custody");
     const html = await custody();
     const seen = words(html);
     expect(html).toMatch(new RegExp(`<h1[^>]*>${CUSTODY_WORDS.title}</h1>`));
+    // THE SENTENCE FIRST — counted over every operator in the database the suite shares, so read by its shape.
+    const first = seen[seen.indexOf(CUSTODY_WORDS.title) + 1] ?? "";
+    expect(first.startsWith(`${CUSTODY_WORDS.noAccount};`) || / accounts? the platform holds keys for — \d+ registered on chain, $/.test(first), first).toBe(true);
+    expect(seen.join(" ")).toMatch(/the platform's seat on (no|\d+) assets?\. \d+ of \d+ operators? hold anything\./);
     expect(html).toContain(`<code>${CUSTODY_WORDS.tier0Label}</code>`);
     expect(seen).toContain(CUSTODY_WORDS.sentence);
-    for (const name of [NAME.one, NAME.two]) expect(seen, name).toContain(name);
-    expect(anchors(html)).toContainEqual([`/console/operators/${SLUG.one}`, SLUG.one]);
-    // This file's operators hold no account and no seat: each section its one sentence.
-    for (const empty of [CUSTODY_WORDS.noIssuers, CUSTODY_WORDS.noInvestors, CUSTODY_WORDS.noSeats]) expect(seen, empty).toContain(empty);
+    expect(html).toContain(`placeholder="${CUSTODY_WORDS.searchPlaceholder}"`);
+    for (const filter of Object.values(CUSTODY_WORDS.filters)) expect(seen, filter).toContain(filter);
+    // This file's operators hold no account and no seat: none of them is a row.
+    for (const slug of [SLUG.one, SLUG.two]) expect(anchors(html).map(([href]) => href), slug).not.toContain(`/console/operators/${slug}`);
+    expect(await custody({ q: "r1a-pages" })).toContain("nothing matches &quot;r1a-pages&quot;");
     expect(anchors(html).filter(([href]) => href.startsWith("/o")), "the console reads an operator, it never enters one").toEqual([]);
   });
 

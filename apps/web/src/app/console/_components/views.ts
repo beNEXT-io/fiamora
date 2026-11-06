@@ -23,6 +23,7 @@ import type {
 import { truncate } from "@/app/o/_components/shared";
 import { type HiddenField, type StackedCell, type ToneLine, clock, clockSeconds, count, day, num } from "@/app/o/_components/words";
 import { REGISTER_SIZES, type RegisterSize, pageNumberOf, pageOf, queryOf, queryValue as one, sizeOf } from "@/app/o/_components/register";
+import { CUSTODY_SHOWS, type CustodyRow, type CustodyState, custodyCounts, custodyHref, custodyListing, custodyRows } from "./custody";
 import {
   OPERATOR_SHOWS,
   OPERATOR_SORTS,
@@ -53,9 +54,9 @@ import {
   jobsOnSettlements,
   jobsSentence,
   operatorCreatedBanner,
+  custodySentence,
   operatorJobsLine,
   personWords,
-  registeredCount,
   subjectSentence,
   subjectText,
   tokenisationWords,
@@ -669,7 +670,7 @@ export function operatorPageView(page: OperatorPage): OperatorPageView {
   };
 }
 
-/* ─── CUSTODY (R1c, stop 2) ──────────────────────────────────────────────────── */
+/* ─── CUSTODY (R1c, stop 2; console chore 1, stop 5) ─────────────────────────── */
 
 /** A key as the Holders register draws one: short on the page, the whole as its hover title. */
 export interface KeyCell {
@@ -677,89 +678,106 @@ export interface KeyCell {
   title: string;
 }
 
-/** A Registered cell: the chain's clock, to the second — or *not registered*, muted. */
-export type RegisteredCell = { text: string } | { muted: string };
+/** A Registered cell: the chain's clock, a date over a time — *not registered*, amber — or the seat's roles. */
+export type RegisteredCell = { clock: StackedCell } | { amber: string } | { text: string };
 
-/** CUSTODY, FINISHED: the tier-0 label and the sentence above it all, then each operator's three sections. */
+/** One row of the register as it draws. */
+export interface CustodyRowView {
+  key: string;
+  operator: { text: string; href: string };
+  kind: string;
+  /** The holder, and beneath it what qualifies it — *known only by key* for an investor. */
+  holder: StackedCell;
+  /** The key short, the whole on hover; its `key-of` label beneath, short, the whole on hover. */
+  account: { key: KeyCell; label: KeyCell };
+  registered: RegisteredCell;
+}
+
+/** CUSTODY, FINISHED (console chore 1, stop 5): the sentence; the key line and the one sentence; the search, the filters, the table and the cut. */
 export interface CustodyView {
-  tier0: { line: string; label: string };
-  sentence: string;
-  operators:
-    | {
-        key: string;
-        name: string;
-        /** Its slug, the link to its page in the console. */
-        slug: string;
-        href: string;
-        issuers: { count: string; rows: { key: string; entity: string; account: KeyCell; label: string; registered: RegisteredCell }[] } | { empty: string };
-        investors: { count: string; rows: { key: string; account: KeyCell; label: string; registered: RegisteredCell }[] } | { empty: string };
-        seats: { rows: { key: string; asset: string; chainId: string; roles: string; seatKey: KeyCell }[] } | { empty: string };
-      }[]
-    | { empty: string };
+  sentence: ToneLine[];
+  tier0: { line: string; label: string; key: KeyCell | null };
+  note: string;
+  search: { q: string; hidden: readonly HiddenField[] };
+  filters: CountedLink[];
+  table: { rows: CustodyRowView[] } | { empty: string };
+  cut: CutView | null;
 }
 
 const keyCell = (hex: string): KeyCell => ({ text: truncate(hex), title: hex });
-const registeredCell = (at: Date | null): RegisteredCell => (at === null ? { muted: CUSTODY_WORDS.notRegistered } : { text: clockSeconds(at) });
+/** A `key-of` label, short: a long id after its slash cut to its first eight and last four — `issuer/071d3e6d…0f78`; the Tier-0 label whole. */
+const labelCell = (label: string): KeyCell => {
+  const slash = label.indexOf("/");
+  const tail = label.slice(slash + 1);
+  return { text: tail.length > 24 ? `${label.slice(0, slash + 1)}${tail.slice(0, 8)}…${tail.slice(-4)}` : label, title: label };
+};
 const rolesOf = (seat: { isMediator: boolean; isAuditor: boolean }): string =>
   seat.isMediator && seat.isAuditor ? CUSTODY_WORDS.roles.both : seat.isMediator ? CUSTODY_WORDS.roles.mediator : CUSTODY_WORDS.roles.auditor;
 
+/** A row's Holder: the entity; *participation ⟨first eight⟩* over *known only by key*; the asset's name · #⟨chain id⟩. */
+function holderCell(row: CustodyRow): StackedCell {
+  switch (row.kind) {
+    case "issuer":
+      return { lines: [row.holder ?? "—"], beneath: [] };
+    case "investor":
+      return { lines: [`${CUSTODY_WORDS.participation} ${row.holder === null ? "—" : truncateId(row.holder)}`], beneath: [CUSTODY_WORDS.knownByKey] };
+    case "seat":
+      return { lines: [`${row.holder ?? "—"}${row.chainId === null ? "" : ` · #${row.chainId}`}`], beneath: [] };
+  }
+}
+const truncateId = (id: string): string => (id.length > 8 ? `${id.slice(0, 8)}…` : id);
+
 /**
- * THE CUSTODY PAGE'S VIEW. Each account section says how many are registered
- * and how many are not, counted from its own rows; every operator is listed,
- * its slug a link to its page in the console, never its desk (P-4).
+ * THE CUSTODY PAGE'S VIEW (console chore 1, stop 5; ruling 3.4; P4): the
+ * sentence counted from the whole register; the key line with the seat's own
+ * key beside the label; the search and the five filters with their counts over
+ * the whole register; a page of the listing in the one order; the cut with the
+ * size choice. An operator's name a link to its page in the console (P-4).
  */
-export function custodyView(custody: ConsoleCustody): CustodyView {
-  const counted = <T extends { registeredAt: Date | null }>(rows: readonly T[]) =>
-    registeredCount(rows.filter((row) => row.registeredAt !== null).length, rows.filter((row) => row.registeredAt === null).length);
+export function custodyView(custody: ConsoleCustody, state: CustodyState): CustodyView {
+  const rows = custodyRows(custody, CUSTODY_WORDS.tier0Label);
+  const counts = custodyCounts(rows);
+  const listing = custodyListing(rows, state);
+  const cut = pageOf(listing, state.page, state.size);
+  const accounts = rows.filter((row) => row.kind !== "seat");
+  const seatKey = rows.find((row) => row.kind === "seat")?.key ?? null;
+  const kept = { q: state.q, show: state.show };
   return {
-    tier0: { line: CUSTODY_WORDS.tier0, label: CUSTODY_WORDS.tier0Label },
-    sentence: CUSTODY_WORDS.sentence,
-    operators:
-      custody.operators.length === 0
-        ? { empty: CUSTODY_WORDS.noOperators }
-        : custody.operators.map((operator) => ({
-            key: operator.tenantId,
-            name: operator.name,
-            slug: operator.slug,
-            href: consoleOperatorPath(operator.slug),
-            issuers:
-              operator.issuers.length === 0
-                ? { empty: CUSTODY_WORDS.noIssuers }
-                : {
-                    count: counted(operator.issuers),
-                    rows: operator.issuers.map((row) => ({
-                      key: row.label,
-                      entity: row.entity ?? "—",
-                      account: keyCell(row.accountKey),
-                      label: row.label,
-                      registered: registeredCell(row.registeredAt),
-                    })),
-                  },
-            investors:
-              operator.investors.length === 0
-                ? { empty: CUSTODY_WORDS.noInvestors }
-                : {
-                    count: counted(operator.investors),
-                    rows: operator.investors.map((row) => ({
-                      key: row.label,
-                      account: keyCell(row.accountKey),
-                      label: row.label,
-                      registered: registeredCell(row.registeredAt),
-                    })),
-                  },
-            seats:
-              operator.platformSeats.length === 0
-                ? { empty: CUSTODY_WORDS.noSeats }
-                : {
-                    rows: operator.platformSeats.map((seat, i) => ({
-                      key: `${seat.encryptionKey}:${i}`,
-                      asset: seat.asset ?? "—",
-                      chainId: seat.onChainAssetId === null ? "—" : `#${seat.onChainAssetId}`,
-                      roles: rolesOf(seat),
-                      seatKey: keyCell(seat.encryptionKey),
-                    })),
-                  },
-          })),
+    sentence: custodySentence({
+      registered: accounts.filter((row) => row.registeredAt !== null).length,
+      notRegistered: accounts.filter((row) => row.registeredAt === null).length,
+      seats: counts.seats,
+      holding: new Set(rows.map((row) => row.operator.tenantId)).size,
+      operators: custody.operators.length,
+    }),
+    tier0: { line: CUSTODY_WORDS.tier0, label: CUSTODY_WORDS.tier0Label, key: seatKey === null ? null : keyCell(seatKey) },
+    note: CUSTODY_WORDS.sentence,
+    search: { q: state.q, hidden: [...(state.show === "all" ? [] : [["show", state.show] as const]), ...(state.size === REGISTER_SIZES[0] ? [] : [["size", String(state.size)] as const])] },
+    filters: CUSTODY_SHOWS.map((show) => ({
+      text: CUSTODY_WORDS.filters[show],
+      count: num(counts[show]),
+      href: custodyHref({ q: state.q, show, size: state.size }),
+      current: state.show === show,
+    })),
+    table:
+      cut.total === 0
+        ? { empty: custody.operators.length === 0 ? CUSTODY_WORDS.noOperators : state.q !== "" ? `nothing matches "${state.q}"` : CUSTODY_WORDS.nothingHeld }
+        : {
+            rows: cut.rows.map((row) => ({
+              key: `${row.kind}:${row.key}:${row.operator.tenantId}:${row.chainId ?? ""}`,
+              operator: { text: row.operator.name, href: consoleOperatorPath(row.operator.slug) },
+              kind: CUSTODY_WORDS.kinds[row.kind],
+              holder: holderCell(row),
+              account: { key: keyCell(row.key), label: labelCell(row.label) },
+              registered:
+                row.roles !== null
+                  ? { text: rolesOf(row.roles) }
+                  : row.registeredAt === null
+                    ? { amber: CUSTODY_WORDS.notRegistered }
+                    : { clock: { lines: [day(row.registeredAt), `${row.registeredAt.toISOString().slice(11, 19)} UTC`], beneath: [], oneLine: true } },
+            })),
+          },
+    cut: cutView("rows", cut, state.size, (at) => custodyHref({ ...kept, size: at.size, ...(at.page !== undefined ? { page: at.page } : {}) })),
   };
 }
 

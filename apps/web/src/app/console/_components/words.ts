@@ -270,10 +270,11 @@ export const JOBS_WORDS = {
 } as const;
 
 /**
- * CUSTODY (R1c, stop 2; the brief's 2.3): what the platform holds, per
- * operator — the tier-0 label and the one sentence above it all, then each
- * operator's issuer accounts and investor accounts, registered and not, and
- * the assets under the platform's seat. A key in the Holders register's form:
+ * CUSTODY (R1c, stop 2; console chore 1, stop 5; ruling 3.4): ONE REGISTER of
+ * what the platform holds — a row per issuer account, investor account and
+ * the platform's own seat on an asset; the operators that hold nothing are
+ * not rows, the sentence counts them. The tier-0 label and the one sentence
+ * above it all, as R1c wrote them. A key in the Holders register's form:
  * short, the whole on hover.
  */
 export const CUSTODY_WORDS = {
@@ -282,22 +283,40 @@ export const CUSTODY_WORDS = {
   tier0Label: "platform/tier0-mediator-auditor",
   tier0: "The platform's key:",
   sentence: "The keys are derived from one seed the gateway holds and the app never sees — key-of names a public key by label, from the host.",
-  issuers: "Issuer accounts",
-  investors: "Investor accounts",
-  platformSeats: "Assets under the platform's seat",
-  issuerColumns: ["Issuer", "Account", "Label", "Registered"],
-  investorColumns: ["Account", "Label", "Registered"],
-  seatColumns: ["Asset", "Chain id", "Seat 0", "Key"],
+  columns: ["Operator", "Kind", "Holder", "Key", "Registered"],
+  kinds: { issuer: "issuer account", investor: "investor account", seat: "the platform's seat" },
+  /** The filters, with their counts over the whole register. */
+  filters: { all: "all", "not-registered": "not registered", issuers: "issuer accounts", investors: "investor accounts", seats: "the platform's seat" },
+  searchPlaceholder: "search by operator, holder or key",
+  /** An investor account's Holder: the participation, known to the platform only by its key. */
+  participation: "participation",
+  knownByKey: "known only by key",
   notRegistered: "not registered",
   roles: { both: "mediator and auditor", mediator: "mediator", auditor: "auditor" },
-  noIssuers: "No issuer accounts.",
-  noInvestors: "No investor accounts.",
-  noSeats: "No asset under the platform's seat.",
+  noAccount: "No account yet",
+  nothingHeld: "Nothing held yet.",
   noOperators: "No operators.",
 } as const;
 
-/** An account section's count line, counted from its rows: `2 registered · 1 not registered`. */
-export const registeredCount = (registered: number, not: number): string => `${num(registered)} registered · ${num(not)} ${CUSTODY_WORDS.notRegistered}`;
+/**
+ * CUSTODY'S SENTENCE (console chore 1, stop 5), counted from the register's
+ * rows in the request: *8 accounts the platform holds keys for — 7 registered
+ * on chain, 1 not registered; the platform's seat on 5 assets. 4 of 14
+ * operators hold anything.* — *not registered* amber where any is; *No
+ * account yet* where none is.
+ */
+export function custodySentence(stats: { registered: number; notRegistered: number; seats: number; holding: number; operators: number }): ToneLine[] {
+  const accounts = stats.registered + stats.notRegistered;
+  const spans: ToneLine[] =
+    accounts === 0
+      ? [{ text: CUSTODY_WORDS.noAccount, tone: "plain" }]
+      : [
+          { text: `${count(accounts, "account")} the platform holds keys for — ${num(stats.registered)} registered on chain, `, tone: "plain" },
+          { text: `${num(stats.notRegistered)} ${CUSTODY_WORDS.notRegistered}`, tone: stats.notRegistered > 0 ? "amber" : "plain" },
+        ];
+  spans.push({ text: `; the platform's seat on ${count(stats.seats, "asset")}. ${num(stats.holding)} of ${count(stats.operators, "operator")} hold anything.`, tone: "plain" });
+  return spans;
+}
 
 /**
  * THE PLATFORM SEATS (R1c, stop 3; the brief's 2.1, 2.3): the register of

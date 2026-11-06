@@ -620,8 +620,8 @@ export interface CustodyOperator {
   slug: string;
   /** Each legal entity's issuer account — the entity by name (0066's read on `legal_entities`), its key and label, when registered. */
   issuers: { entity: string | null; accountKey: string; label: string; registeredAt: Date | null }[];
-  /** Each participation's investor account — its key and label, when registered. */
-  investors: { accountKey: string; label: string; registeredAt: Date | null }[];
+  /** Each participation's investor account — the participation's id (console chore 1: the Holder), its key and label, when registered. */
+  investors: { participation: string; accountKey: string; label: string; registeredAt: Date | null }[];
   /** Each asset under the platform's seat — the asset by name, its chain id, seat 0's roles and key. */
   platformSeats: { asset: string | null; onChainAssetId: number | null; isMediator: boolean; isAuditor: boolean; encryptionKey: string }[];
 }
@@ -662,7 +662,7 @@ export async function readCustody(viewerUserId: string): Promise<ConsoleCustody>
         .map((row) => ({ entity: entity.get(row.legalEntityId) ?? null, accountKey: row.accountKey, label: row.label, registeredAt: row.registeredAt })),
       investors: custody.investors
         .filter((row) => row.tenantId === tenant.id)
-        .map((row) => ({ accountKey: row.accountKey, label: row.label, registeredAt: row.registeredAt })),
+        .map((row) => ({ participation: row.participationId, accountKey: row.accountKey, label: row.label, registeredAt: row.registeredAt })),
       platformSeats: custody.platformSeats
         .filter((row) => row.tenantId === tenant.id)
         .map((row) => ({

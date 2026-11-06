@@ -60,7 +60,7 @@ import {
   refusedBy,
   messageHref,
   pendingInvitationsLine,
-  registeredCount,
+  custodySentence,
   CREATED_WORDS,
   JOBS_WORDS,
   OPERATOR_COLUMNS,
@@ -3136,27 +3136,33 @@ describe("R1a — the console's sentences, by name", () => {
     });
   });
 
-  it("custody's words (R1c, stop 2): the tier-0 label and its sentence, the three sections and their columns, a count, the empties", () => {
+  it("custody's words (R1c, stop 2; console chore 1, stop 5): the tier-0 label and its sentence, one register's columns, its kinds and filters, the empties", () => {
     expect(CUSTODY_WORDS).toEqual({
       title: "Custody",
       tier0Label: "platform/tier0-mediator-auditor",
       tier0: "The platform's key:",
       sentence: "The keys are derived from one seed the gateway holds and the app never sees — key-of names a public key by label, from the host.",
-      issuers: "Issuer accounts",
-      investors: "Investor accounts",
-      platformSeats: "Assets under the platform's seat",
-      issuerColumns: ["Issuer", "Account", "Label", "Registered"],
-      investorColumns: ["Account", "Label", "Registered"],
-      seatColumns: ["Asset", "Chain id", "Seat 0", "Key"],
+      columns: ["Operator", "Kind", "Holder", "Key", "Registered"],
+      kinds: { issuer: "issuer account", investor: "investor account", seat: "the platform's seat" },
+      filters: { all: "all", "not-registered": "not registered", issuers: "issuer accounts", investors: "investor accounts", seats: "the platform's seat" },
+      searchPlaceholder: "search by operator, holder or key",
+      participation: "participation",
+      knownByKey: "known only by key",
       notRegistered: "not registered",
       roles: { both: "mediator and auditor", mediator: "mediator", auditor: "auditor" },
-      noIssuers: "No issuer accounts.",
-      noInvestors: "No investor accounts.",
-      noSeats: "No asset under the platform's seat.",
+      noAccount: "No account yet",
+      nothingHeld: "Nothing held yet.",
       noOperators: "No operators.",
     });
-    expect(registeredCount(2, 1)).toBe("2 registered · 1 not registered");
-    expect(registeredCount(1_000, 0)).toBe("1,000 registered · 0 not registered");
+  });
+
+  it("custody's sentence (console chore 1, stop 5): his database's, as the order quotes it — *not registered* amber where any is", () => {
+    const his = custodySentence({ registered: 7, notRegistered: 1, seats: 5, holding: 4, operators: 14 });
+    expect(his.map((span) => span.text).join("")).toBe(
+      "8 accounts the platform holds keys for — 7 registered on chain, 1 not registered; the platform's seat on 5 assets. 4 of 14 operators hold anything.",
+    );
+    expect(his.find((span) => span.text === "1 not registered")?.tone).toBe("amber");
+    expect(custodySentence({ registered: 2, notRegistered: 0, seats: 1, holding: 1, operators: 1 }).find((span) => span.text === "0 not registered")?.tone).toBe("plain");
   });
 
   it("the platform seats' words (R1c, stop 3): the register, its six columns, the bootstrap, *your seat*, and the two forms", () => {
