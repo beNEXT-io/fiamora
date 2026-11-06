@@ -43,6 +43,7 @@ import {
   landingOf,
   listJobs,
   listOperators,
+  listPlatformSeats,
   listStanding,
   readConsoleHome,
   readOperator,
@@ -77,6 +78,8 @@ const DISPLAY = { olu: "Olu A.", tia: "Tia B.", sam: "Sam F.", kim: "Kim C." } a
 const ENTITY = { one: id("0003", "01"), two: id("0003", "02") };
 const ASSET = { oneA: id("0004", "01"), oneB: id("0004", "02"), twoA: id("0004", "03") };
 const MARKET = id("0005", "01");
+/** The held case's settlement, planted under the gate (addendum 1, A). */
+const HELD = id("0006", "01");
 const TENANTS = Object.values(TENANT);
 const PEOPLE = Object.values(PERSON);
 
@@ -96,7 +99,19 @@ async function tenantsOfThisFile(): Promise<string[]> {
 
 async function sweep(): Promise<void> {
   const all = await tenantsOfThisFile();
-  for (const table of ["events", "chain_jobs", "chain_assets", "seats", "marketplaces", "asset_policies", "assets", "legal_entities", "memberships"]) {
+  for (const table of [
+    "events",
+    "chain_mediation_hands",
+    "chain_jobs",
+    "chain_settlements",
+    "chain_assets",
+    "seats",
+    "marketplaces",
+    "asset_policies",
+    "assets",
+    "legal_entities",
+    "memberships",
+  ]) {
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [all]);
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [all]);
@@ -217,6 +232,25 @@ beforeAll(async () => {
   );
   // One asset on chain, under the gate only (R-6): One's A. One's B and Two's A stay off chain.
   if (UNDER_GATE) await plantChainHalf(owner, { tenantId: TENANT.one, assetId: ASSET.oneA, onChainAssetId: ON_CHAIN_SPANS.console.from + 1 });
+  // THE YIELD ON A REAL SETTLEMENT (addendum 1, A), under the gate, where One's A has its chain half: pending, May's
+  // hold on it — a person who has taken the case up and not decided — and the job keyed on it, as both writers key one.
+  if (UNDER_GATE) {
+    const { rows: chain } = await owner.query<{ id: string }>(`select id from chain_assets where tenant_id = $1 and asset_id = $2`, [TENANT.one, ASSET.oneA]);
+    await owner.query(`insert into chain_settlements (id, tenant_id, origin, chain_asset_id, domain_state) values ($1, $2, 'external', $3, 'pending')`, [
+      HELD,
+      TENANT.one,
+      chain[0]!.id,
+    ]);
+    const { rows: mediator } = await owner.query<{ id: string }>(`select id from seats where tenant_id = $1 and user_id = $2 and role = 'mediator' and revoked_at is null`, [
+      TENANT.one,
+      PERSON.may,
+    ]);
+    await owner.query(
+      `insert into chain_mediation_hands (tenant_id, settlement_id, kind, until, seat_id, user_id) values ($1, $2, 'hold', now() + interval '1 day', $3, $4)`,
+      [TENANT.one, HELD, mediator[0]!.id, PERSON.may],
+    );
+    await owner.query(`update chain_jobs set settlement_id = $1 where tenant_id = $2 and domain_ref = 'r1a-console:hand'`, [HELD, TENANT.one]);
+  }
 });
 
 afterAll(async () => {
@@ -506,6 +540,17 @@ describe("R1a, stop 4 — the console's reads: the operators and the home", () =
       await expect(listOperators(PERSON[person]), person).rejects.toBeInstanceOf(ConsoleRefusal);
       await expect(readConsoleHome(PERSON[person]), person).rejects.toBeInstanceOf(ConsoleRefusal);
     }
+  });
+
+  it("R1c (stop 3): the seats' register — LIVE FIRST, NEWEST FIRST, then the revoked; the bootstrap's granter nobody; the reader's own seat marked; and refused to a person with no live seat", async () => {
+    const mine = (await listPlatformSeats(PERSON.sam)).filter((row) => PEOPLE.includes(row.userId));
+    expect(mine.map((row) => [row.person.email, row.grantedBy?.email ?? null, row.revokedBy?.email ?? null, row.yours])).toEqual([
+      [EMAIL.kim, EMAIL.sam, null, false],
+      [EMAIL.sam, null, null, true],
+      [EMAIL.rex, EMAIL.sam, EMAIL.sam, false],
+    ]);
+    expect(mine[2]?.revokeNote).toBe("left the platform team");
+    for (const person of ["olu", "rex"] as const) await expect(listPlatformSeats(PERSON[person]), person).rejects.toBeInstanceOf(ConsoleRefusal);
   });
 });
 

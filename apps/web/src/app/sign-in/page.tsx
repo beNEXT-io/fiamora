@@ -1,7 +1,9 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { readInviteHop } from "@/app/_lib/invite-cookie";
+import { operatorHopCookie, readOperatorHop } from "@/app/_lib/operator-hop-cookie";
 import { readSeatHop, seatHopCookie } from "@/app/_lib/seat-hop-cookie";
+import { operatorRedeemDestination } from "@/app/o/join/_operator-redeem";
 import { seatRedeemDestination } from "@/app/o/join/_redeem";
 import { clearCookie } from "@/auth/cookie";
 import { logServerError } from "@/log";
@@ -41,6 +43,9 @@ const BANNERS = {
   // SPEC-0005 W3: the seat's hop, lost the same way, and answered the same way.
   seat_lost:
     "That seat invitation could not be matched to this sign-in. Open your invitation link again.",
+  // SPEC-0005 R1c (stop 4): an operator invitation's hop, lost the same way, and answered the same way.
+  operator_lost:
+    "That operator invitation could not be matched to this sign-in. Open your invitation link again.",
   failed: "Something went wrong signing you in. Request a new code.",
 } as const;
 
@@ -52,7 +57,7 @@ type BannerCode = keyof typeof BANNERS;
  * enum beside the banner map, which the banner guard would read — rightly —
  * as the two-lists shape.
  */
-const FLOWS = ["invite", "seat"] as const;
+const FLOWS = ["invite", "seat", "operator"] as const;
 type Flow = (typeof FLOWS)[number];
 
 const searchParamsSchema = z.object({
@@ -179,7 +184,7 @@ export default async function SignInPage({
     // TWO MARKERS SINCE W3 — an investor's invitation and a seat's — each
     // carried as the literal it is, the comparison deciding.
     const marked = String(formData.get("flow") ?? "");
-    const carried = marked === "invite" ? "&flow=invite" : marked === "seat" ? "&flow=seat" : "";
+    const carried = marked === "invite" ? "&flow=invite" : marked === "seat" ? "&flow=seat" : marked === "operator" ? "&flow=operator" : "";
     redirect(`/sign-in?sent=1${carried}`);
   }
 
@@ -208,7 +213,9 @@ export default async function SignInPage({
     // spells out: closing over a render value BINDS the action, and Next then
     // omits the `$ACTION_ID_…` field that every form selector depends on.
     const marked = String(formData.get("flow") ?? "");
-    redirect(marked === "invite" ? "/sign-in?flow=invite" : marked === "seat" ? "/sign-in?flow=seat" : "/sign-in");
+    redirect(
+      marked === "invite" ? "/sign-in?flow=invite" : marked === "seat" ? "/sign-in?flow=seat" : marked === "operator" ? "/sign-in?flow=operator" : "/sign-in",
+    );
   }
 
   async function submitCode(formData: FormData) {
@@ -299,6 +306,11 @@ export default async function SignInPage({
     const wantsSeat = marked === "seat";
     const seatToken = wantsSeat ? await readSeatHop() : null;
     if (wantsSeat && !seatToken) redirect("/sign-in?error=seat_lost");
+    // THE OPERATOR INVITATION'S MARKER (SPEC-0005 R1c, stop 4), the seat's shape one level up: with the operator hop
+    // held, the completion decides the redeem below, beside the seat's; with none, `operator_lost`. Read once.
+    const wantsOperator = marked === "operator";
+    const operatorToken = wantsOperator ? await readOperatorHop() : null;
+    if (wantsOperator && !operatorToken) redirect("/sign-in?error=operator_lost");
 
     // Decided inside the `try` because it reads the database, and carried out
     // of it because `redirect()` throws: the one redirect is below the catch.
@@ -312,7 +324,7 @@ export default async function SignInPage({
       // the user row is idempotent whatever their standing.
       ({ userId } = await getOrCreateUserFromOidc(identity));
 
-      if (!wantsInvite && !wantsSeat) {
+      if (!wantsInvite && !wantsSeat && !wantsOperator) {
         // WHERE THE STANDING SAYS, AND NOTHING MADE (R1a, R-27): `landingFor`
         // reads the standing once and answers the chooser for none at all —
         // the stranger, the revoked professional and the invitee whose
@@ -356,6 +368,13 @@ export default async function SignInPage({
     if (seatToken) {
       const destination = await seatRedeemDestination({ token: seatToken, userId, email: identity.email });
       clearCookie(await cookies(), seatHopCookie());
+      redirect(destination);
+    }
+    // AN OPERATOR INVITATION'S INVITEE, decided here in one hop, the seat's way (R1c, stop 4): the redeem makes the
+    // operator — its owner the address that just signed in — and lands on its desk; a refusal, on the chooser.
+    if (operatorToken) {
+      const destination = await operatorRedeemDestination({ token: operatorToken, userId, email: identity.email });
+      clearCookie(await cookies(), operatorHopCookie());
       redirect(destination);
     }
     redirect(hop ? `/m/${encodeURIComponent(hop.slug)}/invest` : landing);

@@ -20,17 +20,19 @@
  * transaction-taking writer (`recordEventIn`). The register's R-1 is that gap
  * closed: the operator and the record of who made it land together or not at
  * all. It never touches another tenant, and it never reaches for the
- * migration role.
+ * migration role. Since 0066 the transaction names its DOOR as well
+ * (`withTenantMade`): the database makes a tenant for the app only through a
+ * platform seat acting or an operator invitation being redeemed (P-3).
  */
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
-import { withTenant, withUser } from "@/db";
-import { assets, marketplaces, memberships, platformSeats, seats, tenants, users } from "@/db/schema";
+import { withTenantMade, withUser } from "@/db";
+import { assets, legalEntities, marketplaces, memberships, operatorInvitations, platformSeats, seats, tenants, users } from "@/db/schema";
 import { ChainSeam } from "@/modules/chain";
 import type { ChainHalfRead, GatewayInstance, JobRead, JobsFilter, QueueAcross } from "@/modules/chain";
 import { type TenantCreation, recordEventIn, tenantCreations } from "@/modules/ledger";
-import { SLUG_PATTERN, isUniqueViolation } from "./shared";
+import { REASON_FLOOR, RESERVED_SLUGS, SLUG_PATTERN, isUniqueViolation } from "./shared";
 
 /** The console's one refusal: one sentence, the same status, whoever asks (the desk's `NO_SEAT_HERE` shape). */
 export const NO_PLATFORM_SEAT = "You hold no platform seat.";
@@ -48,7 +50,7 @@ export class ConsoleRefusal extends Error {
 }
 
 /** Why `createOperator` made nothing — each a key the form page says a sentence for (`operator_<code>`). */
-export const OPERATOR_REFUSALS = ["name_required", "slug_invalid", "slug_taken", "email_invalid", "note_too_long"] as const;
+export const OPERATOR_REFUSALS = ["name_required", "slug_invalid", "slug_reserved", "slug_taken", "slug_invited", "email_invalid", "note_too_long"] as const;
 export type OperatorRefusalCode = (typeof OPERATOR_REFUSALS)[number];
 
 /** A refusal by name: nothing was written. */
@@ -84,6 +86,8 @@ export interface ConsolePerson {
  */
 export type OperatorCreation =
   | { kind: "console"; by: ConsolePerson | null }
+  /** R1c: made through an operator invitation — `by` the platform person who issued it. */
+  | { kind: "invitation"; by: ConsolePerson | null }
   | { kind: "sign-in"; by: ConsolePerson | null; byOwner: boolean }
   | { kind: "none" };
 
@@ -127,16 +131,32 @@ export interface ConsoleHome {
   lastCreated: OperatorRow | null;
 }
 
+/**
+ * A JOB'S SUBJECT, NAMED (SPEC-0005 R1c, stop 1 (a); the reading, F6): an
+ * asset by its name — a `tokenize`'s; a settlement — every kind that serves
+ * one, `settle` once the worker made it; a `settle`'s order before then; a
+ * `provision_investor_account`'s participation. The id is the seam's
+ * `subject`, the jobs page's `?subject=`.
+ */
+export type JobSubject =
+  | { kind: "asset"; id: string; name: string | null }
+  | { kind: "settlement"; id: string }
+  | { kind: "order"; id: string }
+  | { kind: "participation"; id: string };
+
+/** A job as the console's pages draw it: the seam's row, its subject named. */
+export type ConsoleJob = JobRead & { about: JobSubject };
+
 /** An operator's own page (R1b, stop 5): its row, its assets with their chain halves, marketplaces, people and jobs. */
 export interface OperatorPage {
   row: OperatorRow;
-  /** Each asset by name, its supply and denomination, its chain half — no entity's name until R1c's console read on `legal_entities`. */
-  assets: { id: string; name: string; totalSupply: bigint; currency: string; chain: ChainHalfRead | null }[];
+  /** Each asset by name, its issuer's name (R1c: 0066's console read on `legal_entities`), its supply and denomination, its chain half. */
+  assets: { id: string; name: string; issuer: string | null; totalSupply: bigint; currency: string; chain: ChainHalfRead | null }[];
   marketplaces: { id: string; name: string; slug: string }[];
   /** Each person once — their membership's role where they hold one, and every live seat by asset and role. */
   people: { userId: string; person: ConsolePerson; membership: "owner" | "admin" | "member" | null; seats: { assetName: string; role: "issuer" | "mediator" | "auditor" }[] }[];
   /** Its jobs, newest first — the jobs page's rows, read by the seam: the first `CONSOLE_PAGE_SIZE` of them. */
-  jobs: JobRead[];
+  jobs: ConsoleJob[];
   /** How many jobs it has in all — so a page that shows the first hundred says so (the review). */
   jobsTotal: number;
 }
@@ -144,22 +164,26 @@ export interface OperatorPage {
 /** A hundred rows a page — the jobs page's cut, in SQL (R1b, stop 6; addendum 1, N). */
 export const CONSOLE_PAGE_SIZE = 100;
 
-/** What the jobs page asks for (R1b, stop 6; addendum 1, G, N): a standing, a kind, an operator by slug, the 24 hours' failures, a page. */
+/** What the jobs page asks for (R1b, stop 6; addendum 1, G, N; R1c): a standing, a kind, an operator by slug, the 24 hours' failures, a subject, a page. */
 export interface JobsQuery {
   standing?: JobsFilter["standing"];
   kind?: string;
   operatorSlug?: string;
   failures24h?: boolean;
+  /** A subject's id, as the Subject column links it (R1c). */
+  subject?: string;
   page: number;
 }
 
-/** One job with its operator named — null where the operator's row is gone. */
-export type ConsoleJobRow = JobRead & { operator: { name: string; slug: string } | null };
+/** One job with its operator named — null where the operator's row is gone — and its subject. */
+export type ConsoleJobRow = ConsoleJob & { operator: { name: string; slug: string } | null };
 
 /** The jobs page's read: its page of rows, how many matched, the page it is and its size, and every operator for the filter. */
 export interface ConsoleJobs {
   rows: ConsoleJobRow[];
   total: number;
+  /** How many distinct subjects the matched jobs are about — under *awaiting a mediator*, settlements (R1c, stop 1 (d)). */
+  subjects: number;
   page: number;
   /** The cut the read made — `CONSOLE_PAGE_SIZE` — said by the read, so the page's arithmetic never retypes it (rule 9). */
   pageSize: number;
@@ -242,9 +266,10 @@ const MEMBERSHIP_ORDER = ["owner", "admin", "member"] as const;
  * with their chain halves from the seam (`chainHalvesOf`, never `platform`
  * reading `chain_assets`, rule 5); its marketplaces; its people, each once,
  * with their membership's role and every LIVE seat by asset and role; its
- * jobs, the seam's rows. Every read under `withUser` alone through 0065's
- * policies; nothing new admitted. No entity's name: `legal_entities` has no
- * console read until R1c's 0066, and the page says so.
+ * jobs, the seam's rows, each subject named. Every read under `withUser`
+ * alone through 0065's and 0066's policies. THE ISSUER (R1c, stop 1 (c)):
+ * each asset's legal entity's name, through 0066's console read on
+ * `legal_entities` — the founder's column at R1b's walk.
  */
 export async function readOperator(viewerUserId: string, slug: string): Promise<OperatorPage | null> {
   const { userId } = await resolveConsole(viewerUserId);
@@ -255,8 +280,11 @@ export async function readOperator(viewerUserId: string, slug: string): Promise<
   const [detail, halves, jobs] = await Promise.all([
     withUser(userId, async (tx) => ({
       assets: await tx
-        .select({ id: assets.id, name: assets.name, totalSupply: assets.totalSupply, currency: assets.denominationCurrency })
+        .select({ id: assets.id, name: assets.name, issuer: legalEntities.legalName, totalSupply: assets.totalSupply, currency: assets.denominationCurrency })
         .from(assets)
+        // The composite key the asset carries (ADR-0015): an entity of its own tenant. A left join, so an asset whose
+        // entity the read could not see would still be listed — with no issuer — rather than vanish.
+        .leftJoin(legalEntities, and(eq(legalEntities.tenantId, assets.tenantId), eq(legalEntities.id, assets.legalEntityId)))
         .where(eq(assets.tenantId, row.tenantId))
         .orderBy(asc(assets.name), asc(assets.id)),
       marketplaces: await tx
@@ -302,9 +330,46 @@ export async function readOperator(viewerUserId: string, slug: string): Promise<
     assets: detail.assets.map((asset) => ({ ...asset, chain: halves.get(asset.id) ?? null })),
     marketplaces: detail.marketplaces,
     people,
-    jobs: jobs.rows,
+    jobs: await withSubjects(userId, jobs.rows),
     jobsTotal: jobs.total,
   };
+}
+
+/**
+ * EACH JOB'S SUBJECT, NAMED (R1c, stop 1 (a)): the seam says what a job is
+ * about by id; this says what that id is — by the job's kind and whether it
+ * names a settlement — and names a `tokenize`'s asset, read under `withUser`
+ * through 0065's console read on `assets`. `platform` reads its own table;
+ * the chain's stay the seam's (rule 5).
+ */
+async function withSubjects<J extends JobRead>(userId: string, jobs: readonly J[]): Promise<(J & { about: JobSubject })[]> {
+  const assetIds = [...new Set(jobs.filter((job) => job.settlementId === null && job.kind === "tokenize").map((job) => job.subject))].filter((id) =>
+    person.safeParse(id).success,
+  );
+  const named =
+    assetIds.length === 0
+      ? new Map<string, string>()
+      : new Map(
+          (await withUser(userId, (tx) => tx.select({ id: assets.id, name: assets.name }).from(assets).where(inArray(assets.id, assetIds)))).map(
+            (asset) => [asset.id, asset.name] as const,
+          ),
+        );
+  return jobs.map((job) => ({ ...job, about: subjectOf(job, named) }));
+}
+
+function subjectOf(job: JobRead, assetNames: ReadonlyMap<string, string>): JobSubject {
+  if (job.settlementId !== null) return { kind: "settlement", id: job.settlementId };
+  switch (job.kind) {
+    case "tokenize":
+      return { kind: "asset", id: job.subject, name: assetNames.get(job.subject) ?? null };
+    case "settle":
+      return { kind: "order", id: job.subject };
+    case "provision_investor_account":
+      return { kind: "participation", id: job.subject };
+    default:
+      // Every other kind keys on its settlement (`<settlement>` or `<settlement>:<…>`), and fills the column besides.
+      return { kind: "settlement", id: job.subject };
+  }
 }
 
 /**
@@ -323,13 +388,14 @@ export async function listJobs(viewerUserId: string, query: JobsQuery): Promise<
   let tenantId: string | undefined;
   if (query.operatorSlug !== undefined) {
     tenantId = operators.find((operator) => operator.slug === query.operatorSlug)?.id;
-    if (tenantId === undefined) return { rows: [], total: 0, page: 1, pageSize: CONSOLE_PAGE_SIZE, operators: offered };
+    if (tenantId === undefined) return { rows: [], total: 0, subjects: 0, page: 1, pageSize: CONSOLE_PAGE_SIZE, operators: offered };
   }
   const filter: JobsFilter = {
     ...(query.standing ? { standing: query.standing } : {}),
     ...(query.kind ? { kind: query.kind } : {}),
     ...(tenantId ? { tenantId } : {}),
     ...(query.failures24h ? { failures24h: true } : {}),
+    ...(query.subject !== undefined ? { subject: query.subject } : {}),
   };
   const seam = new ChainSeam();
   const read = async (page: number) => seam.jobsAcrossOperators(userId, filter, { limit: CONSOLE_PAGE_SIZE, offset: (page - 1) * CONSOLE_PAGE_SIZE });
@@ -342,12 +408,245 @@ export async function listJobs(viewerUserId: string, query: JobsQuery): Promise<
   }
   const named = new Map(operators.map((operator) => [operator.id, { name: operator.name, slug: operator.slug }] as const));
   return {
-    rows: jobs.rows.map((job) => ({ ...job, operator: named.get(job.tenantId) ?? null })),
+    rows: (await withSubjects(userId, jobs.rows)).map((job) => ({ ...job, operator: named.get(job.tenantId) ?? null })),
     total: jobs.total,
+    subjects: jobs.subjects,
     page,
     pageSize: CONSOLE_PAGE_SIZE,
     operators: offered,
   };
+}
+
+/** One operator's custody as the console's page draws it (R1c, stop 2): its accounts registered and not, and the platform's seat on each asset. */
+export interface CustodyOperator {
+  tenantId: string;
+  name: string;
+  slug: string;
+  /** Each legal entity's issuer account — the entity by name (0066's read on `legal_entities`), its key and label, when registered. */
+  issuers: { entity: string | null; accountKey: string; label: string; registeredAt: Date | null }[];
+  /** Each participation's investor account — its key and label, when registered. */
+  investors: { accountKey: string; label: string; registeredAt: Date | null }[];
+  /** Each asset under the platform's seat — the asset by name, its chain id, seat 0's roles and key. */
+  platformSeats: { asset: string | null; onChainAssetId: number | null; isMediator: boolean; isAuditor: boolean; encryptionKey: string }[];
+}
+
+/** The custody page's read: every operator, in the register's order of name. */
+export interface ConsoleCustody {
+  operators: CustodyOperator[];
+}
+
+/**
+ * CUSTODY, PER OPERATOR (SPEC-0005 R1c, stop 2; the brief's 2.3) — read-only:
+ * the seam's rows (the accounts and seats are the chain module's tables,
+ * rule 5), each operator, entity and asset named here from `platform`'s own,
+ * under `withUser` alone through 0065's and 0066's console reads. Every
+ * number the page shows is counted from these rows in the request that draws
+ * it; nothing is stored twice. Every operator is listed, an operator with
+ * nothing on chain among them.
+ */
+export async function readCustody(viewerUserId: string): Promise<ConsoleCustody> {
+  const { userId } = await resolveConsole(viewerUserId);
+  const [custody, named] = await Promise.all([
+    new ChainSeam().custodyAcrossOperators(userId),
+    withUser(userId, async (tx) => ({
+      tenants: await tx.select({ id: tenants.id, name: tenants.name, slug: tenants.slug }).from(tenants).orderBy(asc(tenants.name), asc(tenants.slug)),
+      entities: await tx.select({ id: legalEntities.id, name: legalEntities.legalName }).from(legalEntities),
+      assets: await tx.select({ id: assets.id, name: assets.name }).from(assets),
+    })),
+  ]);
+  const entity = new Map(named.entities.map((row) => [row.id, row.name] as const));
+  const asset = new Map(named.assets.map((row) => [row.id, row.name] as const));
+  return {
+    operators: named.tenants.map((tenant) => ({
+      tenantId: tenant.id,
+      name: tenant.name,
+      slug: tenant.slug,
+      issuers: custody.issuers
+        .filter((row) => row.tenantId === tenant.id)
+        .map((row) => ({ entity: entity.get(row.legalEntityId) ?? null, accountKey: row.accountKey, label: row.label, registeredAt: row.registeredAt })),
+      investors: custody.investors
+        .filter((row) => row.tenantId === tenant.id)
+        .map((row) => ({ accountKey: row.accountKey, label: row.label, registeredAt: row.registeredAt })),
+      platformSeats: custody.platformSeats
+        .filter((row) => row.tenantId === tenant.id)
+        .map((row) => ({
+          asset: asset.get(row.assetId) ?? null,
+          onChainAssetId: row.onChainAssetId,
+          isMediator: row.isMediator,
+          isAuditor: row.isAuditor,
+          encryptionKey: row.encryptionKey,
+        })),
+    })),
+  };
+}
+
+/* ─── THE PLATFORM SEATS (SPEC-0005 R1c, stop 3; the brief's 2.1) ─────────────── */
+
+/** Why a seat act wrote nothing — each a key the console's pages say a sentence for (`platform_seat_<code>`). */
+export const PLATFORM_SEAT_REFUSALS = ["email_invalid", "reason_too_short", "already_seated", "not_live", "own_seat"] as const;
+export type PlatformSeatRefusalCode = (typeof PLATFORM_SEAT_REFUSALS)[number];
+
+/** A seat act refused by name: nothing was written. */
+export class PlatformSeatRefusal extends Error {
+  readonly name = "PlatformSeatRefusal";
+  readonly code: PlatformSeatRefusalCode;
+  constructor(code: PlatformSeatRefusalCode) {
+    super(`the platform seat act wrote nothing: ${code}`);
+    this.code = code;
+  }
+}
+
+/** One platform seat, as the seats page draws it — its person, its grant, and its revocation where it has one. */
+export interface PlatformSeatRow {
+  seatId: string;
+  userId: string;
+  person: ConsolePerson;
+  /** Who granted it; null for the bootstrap's — `pnpm console:seat`, nobody inside. */
+  grantedBy: ConsolePerson | null;
+  grantedAt: Date;
+  note: string;
+  revokedBy: ConsolePerson | null;
+  revokedAt: Date | null;
+  revokeNote: string | null;
+  /** The reader's own seat — which no page revokes (`own_seat`). */
+  yours: boolean;
+}
+
+/**
+ * EVERY PLATFORM SEAT, LIVE AND REVOKED (R1c, stop 3; the brief's 2.3): the
+ * person, who granted it and when, the note; who revoked it, when, the
+ * reason — LIVE FIRST, NEWEST FIRST, then the revoked, newest revocation
+ * first. Under `withUser` alone through 0065's console read; the people by
+ * name from `users` (global, unpolicied).
+ */
+export async function listPlatformSeats(viewerUserId: string): Promise<PlatformSeatRow[]> {
+  const { userId } = await resolveConsole(viewerUserId);
+  const rows = await withUser(userId, (tx) =>
+    tx
+      .select({
+        seatId: platformSeats.id,
+        userId: platformSeats.userId,
+        grantedBy: platformSeats.grantedBy,
+        grantedAt: platformSeats.grantedAt,
+        note: platformSeats.note,
+        revokedBy: platformSeats.revokedBy,
+        revokedAt: platformSeats.revokedAt,
+        revokeNote: platformSeats.revokeNote,
+      })
+      .from(platformSeats),
+  );
+  const ids = [...new Set(rows.flatMap((row) => [row.userId, row.grantedBy, row.revokedBy]).filter((id): id is string => id !== null))];
+  const people =
+    ids.length === 0
+      ? new Map<string, ConsolePerson>()
+      : new Map(
+          (await withUser(userId, (tx) => tx.select({ id: users.id, name: users.displayName, email: users.email }).from(users).where(inArray(users.id, ids)))).map(
+            (person) => [person.id, { name: person.name, email: person.email }] as const,
+          ),
+        );
+  const nobody: ConsolePerson = { name: null, email: "—" };
+  const of = (id: string | null) => (id === null ? null : (people.get(id) ?? nobody));
+  const clock = (row: (typeof rows)[number]) => (row.revokedAt ?? row.grantedAt).getTime();
+  return rows
+    .sort((a, b) => (a.revokedAt === null) !== (b.revokedAt === null) ? (a.revokedAt === null ? -1 : 1) : clock(b) - clock(a) || (a.seatId < b.seatId ? -1 : 1))
+    .map((row) => ({
+      seatId: row.seatId,
+      userId: row.userId,
+      person: of(row.userId) ?? nobody,
+      grantedBy: of(row.grantedBy),
+      grantedAt: row.grantedAt,
+      note: row.note,
+      revokedBy: of(row.revokedBy),
+      revokedAt: row.revokedAt,
+      revokeNote: row.revokeNote,
+      yours: row.userId === userId,
+    }));
+}
+
+/** A reason past the floor, trimmed — or the act's refusal (R1c: one floor for both acts, `REASON_FLOOR`). */
+function seatReasonOf(reason: string): string {
+  const trimmed = String(reason ?? "").trim();
+  if (trimmed.length < REASON_FLOOR) throw new PlatformSeatRefusal("reason_too_short");
+  return trimmed;
+}
+
+/**
+ * GRANTS A PLATFORM SEAT (R1c, stop 3; the brief's 2.1) — by a person who
+ * holds a live one, to an address, with a reason at the floor. The user row is
+ * made by address where there is none — lower-cased, no identity, as a seat
+ * invitation's acceptance and `pnpm console:seat` make one — then the seat,
+ * in one transaction under `withUser`: 0065's grant policy holds its granter
+ * to the session's person, its clock to the transaction's, and the seat born
+ * live. Refusals by name, each writing nothing: `email_invalid`,
+ * `reason_too_short`, and `already_seated` — the live seat's own unique, the
+ * database's answer. No event: a seat's record is its row; there is no tenant
+ * for an event to belong to (the brief's 2.1).
+ */
+export async function grantPlatformSeat(
+  viewerUserId: string,
+  request: { email: string; reason: string },
+): Promise<{ seatId: string; email: string; userCreated: boolean }> {
+  const { userId: actor } = await resolveConsole(viewerUserId);
+  const email = String(request.email ?? "").trim().toLowerCase();
+  if (!ADDRESS.safeParse(email).success) throw new PlatformSeatRefusal("email_invalid");
+  const note = seatReasonOf(request.reason);
+  try {
+    return await withUser(actor, async (tx) => {
+      const inserted = await tx.insert(users).values({ email }).onConflictDoNothing({ target: users.email }).returning({ id: users.id });
+      const holder = inserted[0]?.id ?? (await tx.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1))[0]?.id;
+      if (!holder) throw new Error(`the user row for ${email} could not be read back`);
+      const [seat] = await tx.insert(platformSeats).values({ userId: holder, grantedBy: actor, note }).returning({ id: platformSeats.id });
+      if (!seat) throw new Error("the platform seat could not be read back");
+      return { seatId: seat.id, email, userCreated: inserted.length === 1 };
+    });
+  } catch (cause) {
+    if (isUniqueViolation(cause, "platform_seats_live_key")) throw new PlatformSeatRefusal("already_seated");
+    throw cause;
+  }
+}
+
+/**
+ * REVOKES A PLATFORM SEAT (R1c, stop 3; the brief's 2.1) — by a person who
+ * holds a live one, with a reason at the floor: who, when, why, written on
+ * the row in one UPDATE under 0065's revoke policy, which reaches a LIVE seat
+ * alone and holds the revoker to the session's person and the clock to the
+ * transaction's. Refusals by name: `reason_too_short`; `not_live` — a seat
+ * revoked already, or an id that names no seat, the same answer; and
+ * `own_seat` — a person may not revoke their own seat from a page: another
+ * person who holds a seat revokes it, so no one ends the last seat by a slip
+ * of their own. The check is the app's, not the database's: two holders
+ * revoking each other at the same instant could still leave none, and then
+ * `pnpm console:seat` grants again from outside (the review pass).
+ */
+export async function revokePlatformSeat(viewerUserId: string, request: { seatId: string; reason: string }): Promise<void> {
+  const { userId: actor } = await resolveConsole(viewerUserId);
+  const seatId = person.safeParse(request.seatId);
+  if (!seatId.success) throw new PlatformSeatRefusal("not_live");
+  const reason = seatReasonOf(request.reason);
+  await withUser(actor, async (tx) => {
+    const [seat] = await tx
+      .select({ userId: platformSeats.userId })
+      .from(platformSeats)
+      .where(and(eq(platformSeats.id, seatId.data), isNull(platformSeats.revokedAt)))
+      .limit(1);
+    if (!seat) throw new PlatformSeatRefusal("not_live");
+    if (seat.userId === actor) throw new PlatformSeatRefusal("own_seat");
+    const revoked = await tx
+      .update(platformSeats)
+      .set({ revokedAt: sql`now()`, revokedBy: actor, revokeNote: reason })
+      .where(and(eq(platformSeats.id, seatId.data), isNull(platformSeats.revokedAt)))
+      .returning({ id: platformSeats.id });
+    if (revoked.length !== 1) throw new PlatformSeatRefusal("not_live");
+  });
+}
+
+/** One platform seat by its id, for its revoke page — or null where no seat has it. */
+export async function readPlatformSeat(viewerUserId: string, seatId: string): Promise<PlatformSeatRow | null> {
+  if (!person.safeParse(seatId).success) {
+    await resolveConsole(viewerUserId);
+    return null;
+  }
+  return (await listPlatformSeats(viewerUserId)).find((row) => row.seatId === seatId) ?? null;
 }
 
 /** THE HOME'S GATEWAY: each continuous worker, ordered by instance, and the queue across every operator — the card's six rows' facts. */
@@ -448,6 +747,7 @@ async function operatorsRead(userId: string): Promise<{ rows: OperatorRow[]; peo
 function createdOf(creation: TenantCreation | null, by: ConsolePerson | null, ownerIds: readonly string[]): OperatorCreation {
   if (creation === null) return { kind: "none" };
   if (creation.origin === "console") return { kind: "console", by };
+  if (creation.origin === "invitation") return { kind: "invitation", by };
   return { kind: "sign-in", by, byOwner: creation.actorUserId !== null && ownerIds.includes(creation.actorUserId) };
 }
 
@@ -472,42 +772,104 @@ const ADDRESS = z.string().email();
  *
  * THE SEAT IS ASKED FIRST, in a transaction of its own — the desk's shape
  * (`resolveDesk`, then the act under `withTenant`): a seat revoked between the
- * two is the window every desk act has.
+ * two is the window every desk act has — and since 0066 the database asks
+ * again, at the insert: the transaction opens THE SEAT DOOR
+ * (`withTenantMade`'s `app.user_id`), so a seat revoked in that window is
+ * refused by `tenants_made_from_the_console` itself.
  */
 export async function createOperator(
   request: { name: string; slug: string; ownerEmail: string; note?: string | null },
   actorUserId: string,
 ): Promise<OperatorMade> {
   const { userId: actor } = await resolveConsole(actorUserId);
-  const name = String(request.name ?? "").trim();
-  if (name.length < 1 || name.length > 120) throw new OperatorRefusal("name_required");
-  const slug = String(request.slug ?? "");
-  if (!SLUG_PATTERN.test(slug)) throw new OperatorRefusal("slug_invalid");
-  const ownerEmail = String(request.ownerEmail ?? "").trim().toLowerCase();
-  if (!ADDRESS.safeParse(ownerEmail).success) throw new OperatorRefusal("email_invalid");
-  const note = String(request.note ?? "").trim();
-  if (note.length > 200) throw new OperatorRefusal("note_too_long");
-
+  const fields = operatorFieldsOf(request);
   const tenantId = randomUUID();
   try {
-    return await withTenant(tenantId, async (tx) => {
-      const inserted = await tx.insert(users).values({ email: ownerEmail }).onConflictDoNothing({ target: users.email }).returning({ id: users.id });
-      const ownerUserId = inserted[0]?.id ?? (await tx.select({ id: users.id }).from(users).where(eq(users.email, ownerEmail)).limit(1))[0]?.id;
-      if (!ownerUserId) throw new Error(`the owner's user row for ${ownerEmail} could not be read back`);
-      await tx.insert(tenants).values({ id: tenantId, name, slug });
-      await tx.insert(memberships).values({ tenantId, userId: ownerUserId, role: "owner" });
-      await recordEventIn(tx, {
-        tenantId,
-        stream: `tenant:${tenantId}`,
-        type: "TenantCreated",
-        payload: { name, slug, ownerEmail, note: note === "" ? null : note },
-        actorUserId: actor,
-        reference: `tenant.created:${tenantId}`,
-      });
-      return { tenantId, name, slug, ownerUserId, ownerEmail, ownerCreated: inserted.length === 1 };
+    return await withTenantMade(tenantId, { by: "seat", userId: actor }, async (tx) => {
+      // A SLUG A PENDING INVITATION HOLDS (addendum 1, G): refused here, the invitations page named — made now, the
+      // invitee's link would fail `slug_taken`. One in date only: an expired pending row holds nothing (ruling 3). Read
+      // under the seat door's `app.user_id`, which 0066's console read admits.
+      const [invited] = await tx
+        .select({ id: operatorInvitations.id })
+        .from(operatorInvitations)
+        .where(and(eq(operatorInvitations.slug, fields.slug), eq(operatorInvitations.state, "pending"), sql`${operatorInvitations.expiresAt} > now()`))
+        .limit(1);
+      if (invited) throw new OperatorRefusal("slug_invited");
+      return writeOperator(tx, tenantId, fields, actor);
     });
   } catch (cause) {
     if (isUniqueViolation(cause, "tenants_slug_unique")) throw new OperatorRefusal("slug_taken");
     throw cause;
   }
+}
+
+/** An operator's four fields as the console takes them — trimmed, the address lower-cased, each judged by `operatorFieldsOf`. */
+export interface OperatorFields {
+  name: string;
+  slug: string;
+  ownerEmail: string;
+  /** Trimmed; `""` where none was given — the event records it as null. */
+  note: string;
+}
+
+/**
+ * THE NEW OPERATOR FORM'S RULES, ONCE (SPEC-0005 R1c, stop 4: the invitation's
+ * four fields "validated as `createOperator` validates them"). Refusals by
+ * name, each before anything is read or written: a name trimmed to 1–120
+ * characters, a slug by `SLUG_PATTERN` (validated, never parsed) and not one
+ * the routes reserve (`RESERVED_SLUGS`, stop 8: `slug_reserved`), the owner's
+ * address, a note of at most 200 after trimming.
+ */
+export function operatorFieldsOf(request: { name: string; slug: string; ownerEmail: string; note?: string | null }): OperatorFields {
+  const name = String(request.name ?? "").trim();
+  if (name.length < 1 || name.length > 120) throw new OperatorRefusal("name_required");
+  const slug = String(request.slug ?? "");
+  if (!SLUG_PATTERN.test(slug)) throw new OperatorRefusal("slug_invalid");
+  if (RESERVED_SLUGS.includes(slug)) throw new OperatorRefusal("slug_reserved");
+  const ownerEmail = String(request.ownerEmail ?? "").trim().toLowerCase();
+  if (!ADDRESS.safeParse(ownerEmail).success) throw new OperatorRefusal("email_invalid");
+  const note = String(request.note ?? "").trim();
+  if (note.length > 200) throw new OperatorRefusal("note_too_long");
+  return { name, slug, ownerEmail, note };
+}
+
+/** The executor `withTenantMade` hands its callback. */
+type MadeTx = Parameters<Parameters<typeof withTenantMade>[2]>[0];
+
+/**
+ * THE ONE MAKER OF AN OPERATOR (SPEC-0005 R1c, stop 4: "one maker, two
+ * callers, each naming its door") — `createOperator` through the seat door,
+ * the invitation's redeem through the invitation door; the door is the
+ * caller's transaction's, this writes the same four rows either way, in this
+ * order: the owner's user row BY ADDRESS if there is none — lower-cased, no
+ * identity (sign-in matches by address and records no subject on a row that
+ * exists, addendum 1, J) — the tenant, the owner membership, and the
+ * `TenantCreated` (stream `tenant:<id>`, actor the platform person,
+ * reference `tenant.created:<id>`, payload the name, the slug, the owner's
+ * address and the note — and, through an invitation, its id). It reads
+ * nothing but `users` (`withTenantMade`'s limit). A fault anywhere leaves none
+ * of them (`console-atomic.test.ts`).
+ */
+export async function writeOperator(
+  tx: MadeTx,
+  tenantId: string,
+  fields: OperatorFields,
+  actor: string,
+  through: { invitationId: string } | null = null,
+): Promise<OperatorMade> {
+  const { name, slug, ownerEmail, note } = fields;
+  const inserted = await tx.insert(users).values({ email: ownerEmail }).onConflictDoNothing({ target: users.email }).returning({ id: users.id });
+  const ownerUserId = inserted[0]?.id ?? (await tx.select({ id: users.id }).from(users).where(eq(users.email, ownerEmail)).limit(1))[0]?.id;
+  if (!ownerUserId) throw new Error(`the owner's user row for ${ownerEmail} could not be read back`);
+  await tx.insert(tenants).values({ id: tenantId, name, slug });
+  await tx.insert(memberships).values({ tenantId, userId: ownerUserId, role: "owner" });
+  await recordEventIn(tx, {
+    tenantId,
+    stream: `tenant:${tenantId}`,
+    type: "TenantCreated",
+    payload: { name, slug, ownerEmail, note: note === "" ? null : note, ...(through ? { invitationId: through.invitationId } : {}) },
+    actorUserId: actor,
+    reference: `tenant.created:${tenantId}`,
+  });
+  return { tenantId, name, slug, ownerUserId, ownerEmail, ownerCreated: inserted.length === 1 };
 }

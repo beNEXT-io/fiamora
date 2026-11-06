@@ -85,6 +85,15 @@ export const SWEPT_TABLES = [
 ];
 
 /**
+ * A leftover count's words where its column's name cannot say it — Postgres
+ * cuts an identifier at 63 bytes, so the sentence lives here, not in the alias.
+ */
+const LEFT_WORDS = {
+  foreign_platform_seats: "platform seats held by another person, granted or revoked by a run's person",
+  foreign_operator_invitations: "operator invitations issued or withdrawn by a run's person",
+};
+
+/**
  * @param {object} options
  * @param {string|undefined} options.url          MIGRATION_DATABASE_URL; absent → skip
  * @param {string} options.deleteEmailLike        narrow: what a run creates
@@ -150,6 +159,16 @@ export async function sweepFixtures({ url, deleteEmailLike, checkEmailLike, chec
     for (const table of SWEPT_TABLES) {
       await run(`delete from ${table} where tenant_id = any($1::uuid[])`, [tenantIds]);
     }
+    // AN OPERATOR INVITATION BEFORE THE TENANT IT BECAME AND THE PEOPLE IT
+    // NAMES (R1c, 0066): no tenant column — it names a tenant only once
+    // accepted (`accepted_tenant_id`), and three people besides its owner's
+    // address (who issued, withdrew or accepted it). DELETED BY ITS OWNER'S
+    // ADDRESS ALONE — the seats' doctrine (stop 6), ruled for invitations too
+    // (addendum 1, H; the reading's F9): one owned by another address that a
+    // run's person issued or withdrew is a run's staff inviting a real
+    // address, a fault in the run. It is never deleted; the check below counts
+    // it by name, and the people it names are spared with it.
+    await run(`delete from operator_invitations where owner_email like $1`, [deleteEmailLike]);
     await run(`delete from memberships where user_id in (${mine})`, [deleteEmailLike]);
     // Only tenants nobody else still belongs to.
     await run(
@@ -157,14 +176,27 @@ export async function sweepFixtures({ url, deleteEmailLike, checkEmailLike, chec
         where id = any($1::uuid[]) and id not in (select tenant_id from memberships)`,
       [tenantIds],
     );
-    // A PLATFORM SEAT BEFORE ITS PEOPLE (R1a, 0065): a run seats its staff by
-    // SQL, and a seat names a user three ways — its person, its granter, its
-    // revoker — outliving none of them. No tenant column: it goes by user.
+    // A PLATFORM SEAT BEFORE ITS PERSON (R1a, 0065) — AND BY ITS HOLDER ALONE
+    // (R1c, stop 6). A seat names a user three ways: its person, its granter,
+    // its revoker. Until R1c this deleted a seat whose granter or revoker was a
+    // run's person even when its holder was not, which is a real person's seat
+    // gone because a run once touched it. Now a seat held by someone else is
+    // never deleted: if a run's person granted or revoked it, that is a fault
+    // in the run, not in the sweep. The check below counts it and the run is
+    // red. The person it names stays with it (their row is spared below), so
+    // the users delete cannot abort on the seat's foreign key and hide the
+    // finding behind an error about users.
+    await run(`delete from platform_seats where user_id in (${mine})`, [deleteEmailLike]);
     await run(
-      `delete from platform_seats where user_id in (${mine}) or granted_by in (${mine}) or revoked_by in (${mine})`,
+      `delete from users u
+        where u.email like $1
+          and not exists (select 1 from platform_seats p where p.granted_by = u.id or p.revoked_by = u.id)
+          and not exists (
+            select 1 from operator_invitations i
+             where i.invited_by = u.id or i.withdrawn_by = u.id or i.accepted_by = u.id
+          )`,
       [deleteEmailLike],
     );
-    await run(`delete from users where email like $1`, [deleteEmailLike]);
 
     const { rows } = await client.query(
       `select
@@ -172,7 +204,15 @@ export async function sweepFixtures({ url, deleteEmailLike, checkEmailLike, chec
          (select count(*) from tenants
            where name like $2 or slug like $2)::int as tenants,
          (select count(*) from platform_seats p join users u on u.id = p.user_id
-           where u.email like $1)::int as platform_seats`,
+           where u.email like $1)::int as platform_seats,
+         (select count(*) from platform_seats p
+           where p.granted_by in (select id from users where email like $1)
+              or p.revoked_by in (select id from users where email like $1))::int as foreign_platform_seats,
+         (select count(*) from operator_invitations
+           where owner_email like $1 or name like $2 or slug like $2)::int as operator_invitations,
+         (select count(*) from operator_invitations i
+           where i.invited_by in (select id from users where email like $1)
+              or i.withdrawn_by in (select id from users where email like $1))::int as foreign_operator_invitations`,
       [checkEmailLike, checkLabelLike],
     );
     const left = Object.entries(rows[0]).filter(([, n]) => n > 0);
@@ -184,7 +224,7 @@ export async function sweepFixtures({ url, deleteEmailLike, checkEmailLike, chec
       // agreeing with itself.
       console.error(
         `\n✗ FIXTURE SWEEP FAILED: swept ${swept}, but ${left
-          .map(([t, n]) => `${n} ${t}`)
+          .map(([t, n]) => `${n} ${LEFT_WORDS[t] ?? t}`)
           .join(", ")} remain\n`,
       );
       process.exitCode = 1;

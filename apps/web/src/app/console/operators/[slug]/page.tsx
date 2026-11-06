@@ -12,15 +12,12 @@ import { OPERATOR_PAGE_WORDS } from "../../_components/words";
 /**
  * AN OPERATOR'S OWN PAGE IN THE CONSOLE (SPEC-0005 R1b, stop 5; ruling 5;
  * addendum 1, I; P-4) — read-only, in the console's shell: the register's row
- * as a key table, then the operator's assets with their supply, denomination
- * and chain half — its chain id, its code and its tokenisation, a column each
- * (the founder at the walk) — its marketplaces, its people with their roles
- * and seats, and its jobs. NO LINK INTO `/o/[slug]`: the console reads an
- * operator, it never enters one.
- *
- * THE ISSUERS' GAP, SAID: an asset's issuer has no console read until R1c's
- * 0066, so the Assets card carries one muted line saying so — *issuers not
- * shown yet* — never an issuer's name.
+ * as a key table, then the operator's assets with their ISSUER — the legal
+ * entity's name, through 0066's console read (R1c, stop 1 (c)) — supply,
+ * denomination and chain half — its chain id, its code and its tokenisation,
+ * a column each (the founder at the walk) — its marketplaces, its people with
+ * their roles and seats, and its jobs. NO LINK INTO `/o/[slug]`: the console
+ * reads an operator, it never enters one.
  *
  * A slug nobody holds — or no live platform seat — is the 404, whose own
  * not-found says which sentence to whom.
@@ -46,11 +43,10 @@ export default async function ConsoleOperatorPage({ params }: { params: Promise<
           <p className="text-neutral-600">{view.assets.empty}</p>
         ) : (
           <Table
-            cols={OPERATOR_PAGE_WORDS.assetColumns.map((label, i) => ({ label, ...(i === 1 ? { numeric: true } : {}) }))}
+            cols={OPERATOR_PAGE_WORDS.assetColumns.map((label) => ({ label, ...(label === "Supply" ? { numeric: true } : {}) }))}
             rows={view.assets.rows.map((row) => ({ key: row.key, cells: row.cells }))}
           />
         )}
-        <p className="text-sm text-neutral-600">{OPERATOR_PAGE_WORDS.issuersGap}</p>
       </Card>
       <Card title={OPERATOR_PAGE_WORDS.marketplaces}>
         {"empty" in view.marketplaces ? (

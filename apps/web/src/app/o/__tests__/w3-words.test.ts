@@ -119,7 +119,9 @@ describe("W3 (i) — the words: one home, read from it, typed nowhere else", () 
       ...Object.keys(INBOX_WORDS).map((key) => `INBOX_WORDS.${key}`),
       ...Object.keys(DESK_WORDS).map((key) => `DESK_WORDS.${key}`),
       ...Object.keys(SEAT_WORDS)
-        .filter((key) => !key.startsWith("seat_"))
+        // The `?msg=` keys are read by the key a redirect carries, below — the seat's, and since R1c an operator
+        // invitation's redeem keys (`operator_link_…`), which the chooser reads the same way.
+        .filter((key) => !key.startsWith("seat_") && !key.startsWith("operator_link_"))
         .map((key) => `SEAT_WORDS.${key}`),
       "AUDIT_WORDS.notShownYet",
       // DESK CHORE 9: the Holders tab's, read by name as the other tables' are.

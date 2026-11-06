@@ -44,12 +44,22 @@ import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVe
 import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, AuditHolderParty, AuditRefusalRow, AuditView, ExceptionRow, ExceptionStatus } from "@/modules/platform";
 import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, tabsFor } from "@/modules/platform";
 // R1a: the console's one refusal and its form's refusals, by name.
-import { NO_PLATFORM_SEAT, OPERATOR_REFUSALS } from "@/modules/platform";
+import { NO_PLATFORM_SEAT, OPERATOR_INVITATION_REFUSALS, OPERATOR_REDEEM_REFUSALS, OPERATOR_REFUSALS, PLATFORM_SEAT_REFUSALS } from "@/modules/platform";
 import type { QueueAcross } from "@/modules/chain";
 import type { ConsoleHome, OperatorRow } from "@/modules/platform";
 import {
   CONSOLE_MESSAGES,
   CONSOLE_WORDS,
+  CUSTODY_WORDS,
+  INVITATIONS_WORDS,
+  INVITE_OPERATOR_REFUSED,
+  NEW_OPERATOR_REFUSED,
+  SEATS_WORDS,
+  invitationMaskLine,
+  refusedBy,
+  messageHref,
+  pendingInvitationsLine,
+  registeredCount,
   CREATED_WORDS,
   JOBS_WORDS,
   OPERATOR_COLUMNS,
@@ -67,6 +77,8 @@ import {
   platformCard,
   queueCard,
   shortReference,
+  subjectText,
+  jobsOnSettlements,
   tokenisationWords,
 } from "@/app/console/_components/words";
 import { BANNERS, truncate } from "../_components/shared";
@@ -3057,25 +3069,61 @@ describe("R1a — the console's sentences, by name", () => {
     expect(CONSOLE_MESSAGES).toEqual({
       operator_name_required: "A name is required — at most 120 characters; nothing was created.",
       operator_slug_invalid: "The slug is lower-case letters, digits and hyphens, beginning and ending with a letter or a digit; nothing was created.",
+      operator_slug_reserved: "That slug is one the platform's own pages use — choose another; nothing was created.",
       operator_slug_taken: "That slug is taken — the Operators page shows who holds it; nothing new was created.",
+      operator_slug_invited: "A pending invitation holds that slug — the Invitations page shows it; withdraw it there or choose another; nothing was created.",
       operator_email_invalid: "The owner's address is not an e-mail address; nothing was created.",
       operator_note_too_long: "The note is at most 200 characters; nothing was created.",
       // One transaction (R-1): a failure wrote nothing, so the sentence may say so.
       operator_failed: "The operator was not created — nothing was written; try again.",
+      // R1c (stop 3): the platform seats' two acts.
+      platform_seat_email_invalid: "The address is not an e-mail address; no seat was granted.",
+      platform_seat_reason_too_short: "A reason is required — at least ten characters; nothing was written.",
+      platform_seat_already_seated: "That address already holds a live platform seat; no second seat was granted.",
+      platform_seat_not_live: "That seat is not live — it is revoked already, or there is no such seat; nothing was written.",
+      platform_seat_own_seat: "You cannot revoke your own seat from a page — another person who holds a platform seat revokes it.",
+      platform_seat_failed: "The act did not finish — nothing was written; try again.",
+      platform_seat_granted: "Seat granted.",
+      platform_seat_revoked: "Seat revoked.",
+      // R1c (stop 4): the operator invitation's acts.
+      operator_invitation_slug_invited: "A pending invitation already holds that slug — the Invitations page shows it; no second invitation was created.",
+      operator_invitation_not_pending: "That invitation is not pending — it was accepted or withdrawn already; nothing was written.",
+      operator_invitation_reason_too_short: "A reason is required — at least ten characters; nothing was written.",
+      operator_invitation_failed: "The invitation was not created — nothing was written; try again.",
+      operator_invitation_created: "Invitation created — its link is below, shown once.",
+      operator_invitation_withdrawn: "Invitation withdrawn.",
     });
-    // Every code createOperator refuses by has its sentence, and no sentence names a code nothing refuses by.
-    expect(Object.keys(CONSOLE_MESSAGES).sort()).toEqual([...OPERATOR_REFUSALS.map((code) => `operator_${code}`), "operator_failed"].sort());
+    // Every code createOperator and the seat acts refuse by has its sentence, and no sentence names a code nothing refuses by.
+    expect(Object.keys(CONSOLE_MESSAGES).sort()).toEqual(
+      [
+        ...OPERATOR_REFUSALS.map((code) => `operator_${code}`),
+        "operator_failed",
+        ...PLATFORM_SEAT_REFUSALS.map((code) => `platform_seat_${code}`),
+        "platform_seat_failed",
+        "platform_seat_granted",
+        "platform_seat_revoked",
+        ...OPERATOR_INVITATION_REFUSALS.map((code) => `operator_invitation_${code}`),
+        "operator_invitation_failed",
+        "operator_invitation_created",
+        "operator_invitation_withdrawn",
+      ].sort(),
+    );
+    expect(messageHref("/console/seats", "platform_seat_granted")).toBe("/console/seats?msg=platform_seat_granted");
     // The verb follows the act everywhere (addendum 1, O): no sentence says *made*.
     for (const sentence of Object.values(CONSOLE_MESSAGES)) expect(sentence).not.toMatch(/\bmade\b/);
   });
 
-  it("the console's words, and the profile block's two lines above the name — The platform, platform seat (addendum 1, G); the menu's third word, Jobs (R1b)", () => {
+  it("the console's words, and the profile block's two lines above the name — The platform, platform seat (addendum 1, G); the menu's third word, Jobs (R1b); its fourth, Custody (R1c)", () => {
     expect(CONSOLE_WORDS).toEqual({
       section: "Console",
       home: "Home",
       operators: "Operators",
       jobs: "Jobs",
+      custody: "Custody",
+      seats: "Seats",
+      invitations: "Invitations",
       newOperator: "New operator",
+      inviteOperator: "Invite an operator",
       platform: "The platform",
       role: "platform seat",
       gateway: "The gateway",
@@ -3084,6 +3132,123 @@ describe("R1a — the console's sentences, by name", () => {
       // The card's own head where no worker ever reported — the Desk's words, read, never retyped (rule 9).
       noInstance: ON_CHAIN_WORDS.noWorker,
     });
+  });
+
+  it("custody's words (R1c, stop 2): the tier-0 label and its sentence, the three sections and their columns, a count, the empties", () => {
+    expect(CUSTODY_WORDS).toEqual({
+      title: "Custody",
+      tier0Label: "platform/tier0-mediator-auditor",
+      tier0: "The platform's key:",
+      sentence: "The keys are derived from one seed the gateway holds and the app never sees — key-of names a public key by label, from the host.",
+      issuers: "Issuer accounts",
+      investors: "Investor accounts",
+      platformSeats: "Assets under the platform's seat",
+      issuerColumns: ["Issuer", "Account", "Label", "Registered"],
+      investorColumns: ["Account", "Label", "Registered"],
+      seatColumns: ["Asset", "Chain id", "Seat 0", "Key"],
+      notRegistered: "not registered",
+      roles: { both: "mediator and auditor", mediator: "mediator", auditor: "auditor" },
+      noIssuers: "No issuer accounts.",
+      noInvestors: "No investor accounts.",
+      noSeats: "No asset under the platform's seat.",
+      noOperators: "No operators.",
+    });
+    expect(registeredCount(2, 1)).toBe("2 registered · 1 not registered");
+    expect(registeredCount(1_000, 0)).toBe("1,000 registered · 0 not registered");
+  });
+
+  it("the platform seats' words (R1c, stop 3): the register, its six columns, the bootstrap, *your seat*, and the two forms", () => {
+    expect(SEATS_WORDS).toEqual({
+      title: "Platform seats",
+      grant: "Grant a seat",
+      columns: ["Person", "Granted", "Reason", "Revoked", "Revocation's reason", "Act"],
+      bootstrap: "the bootstrap, pnpm console:seat",
+      revoke: "Revoke",
+      yours: "your seat",
+      live: "live",
+      none: "No platform seats.",
+      form: {
+        title: "Grant a seat",
+        email: "Address",
+        reason: "Reason",
+        reasonHint: "at least ten characters — why this person holds the platform's seat",
+        submit: "Grant the seat",
+        cancel: "Cancel",
+      },
+      revokeForm: {
+        title: "Revoke a platform seat",
+        person: "Person",
+        granted: "Granted",
+        reason: "Reason",
+        reasonHint: "at least ten characters — why the seat ends",
+        submit: "Revoke the seat",
+        cancel: "Cancel",
+      },
+      noSeat: "No platform seat has that address.",
+    });
+  });
+
+  it("the operator invitation's words (R1c, stop 4): its form, the register's four groups and columns, the link's mask, the withdraw page, the pending line", () => {
+    expect(INVITATIONS_WORDS).toEqual({
+      title: "Operator invitations",
+      form: {
+        title: "Invite an operator",
+        lead: "The owner signs in at the link with this address and makes the operator; the invitation lives seven days and is used once.",
+        submit: "Create the invitation",
+      },
+      groups: { pending: "Pending", accepted: "Accepted", withdrawn: "Withdrawn", expired: "Expired" },
+      columns: ["Operator", "Slug", "Owner's address", "Issued", "State"],
+      expires: "expires",
+      accepted: "accepted",
+      withdrawn: "withdrawn",
+      expired: "expired",
+      withdraw: "Withdraw",
+      mask: "The link, for",
+      maskTail: "— shown once:",
+      showLink: "show the link",
+      none: "No invitations.",
+      emptyGroup: "None.",
+      pendingNoun: "invitation",
+      pendingTail: "pending",
+      withdrawForm: {
+        title: "Withdraw an operator invitation",
+        operator: "Operator",
+        slug: "Slug",
+        owner: "Owner's address",
+        issued: "Issued",
+        reason: "Reason",
+        reasonHint: "at least ten characters — why the invitation ends",
+        submit: "Withdraw the invitation",
+        cancel: "Cancel",
+      },
+      noInvitation: "No invitation has that address.",
+      linkGone: "This link was shown once. Create a new invitation to show another.",
+    });
+    // EACH FORM'S OWN REFUSALS (addendum 1, F), held to the module's live list (rule 15): New operator's every
+    // OperatorRefusal and its fault; the invitation's the same fields', its own slug_invited, and its fault.
+    const fieldsRefused = OPERATOR_REFUSALS.map((code) => `operator_${code}`);
+    expect([...NEW_OPERATOR_REFUSED].sort()).toEqual([...fieldsRefused, "operator_failed"].sort());
+    expect([...INVITE_OPERATOR_REFUSED].sort()).toEqual([...fieldsRefused, "operator_invitation_slug_invited", "operator_invitation_failed"].sort());
+    // …and only those: a banner from another page reads no draft.
+    expect(refusedBy(NEW_OPERATOR_REFUSED, "operator_slug_reserved")).toBe(true);
+    expect(refusedBy(NEW_OPERATOR_REFUSED, "operator_invitation_created")).toBe(false);
+    expect(refusedBy(INVITE_OPERATOR_REFUSED, "platform_seat_granted")).toBe(false);
+    expect(refusedBy(INVITE_OPERATOR_REFUSED, null)).toBe(false);
+    // THE CHOOSER'S ANSWER TO EVERY REDEEM REFUSAL, by name — seven since addendum 1, C.
+    expect(OPERATOR_REDEEM_REFUSALS).toEqual(["unknown", "accepted", "withdrawn", "expired", "address", "slug_taken", "issuer_revoked"]);
+    expect(Object.fromEntries(Object.entries(SEAT_WORDS).filter(([key]) => key.startsWith("operator_link_")))).toEqual({
+      operator_link_address: "this operator invitation is for another address — sign in with the address it was sent to",
+      operator_link_accepted: "this operator invitation has already been used — its operator exists",
+      operator_link_withdrawn: "this operator invitation was withdrawn",
+      operator_link_expired: "this operator invitation has expired — ask the platform for a new one",
+      operator_link_none: "no operator invitation is being redeemed",
+      operator_link_taken: "the operator's address was taken before this invitation was used — ask the platform for a new one",
+      operator_link_issuer_revoked: "the person who sent this operator invitation no longer acts for the platform — ask the platform for a new one",
+    });
+    expect(pendingInvitationsLine(1)).toBe("1 invitation pending");
+    expect(pendingInvitationsLine(2)).toBe("2 invitations pending");
+    // The mask's line, one string — the seat's `seatLinkMask` shape (commit 5: the smoke reads it whole).
+    expect(invitationMaskLine("owner@example.com")).toBe("The link, for owner@example.com — shown once:");
   });
 
   it("the desk's two ways in: the profile block's Console row, and the chooser's third list with its one row", () => {
@@ -3360,7 +3525,16 @@ describe("R1b — who created an operator, four ways, by the event's payload (st
     // An actor in no `users` row: said so, never guessed.
     expect(createdBy({ kind: "console", by: null })).toBe("by an unknown person");
     expect(createdBy({ kind: "sign-in", by: null, byOwner: false })).toBe("by an unknown person, at sign-in");
-    expect(CREATED_WORDS).toEqual({ beforeConsole: "before the console", byItsOwner: "by its owner, at sign-in", atSignIn: "at sign-in", unknown: "an unknown person" });
+    // R1c (stop 4): through an operator invitation — the issuer its author.
+    expect(createdBy({ kind: "invitation", by: SAM })).toBe("by Sam F., through an invitation");
+    expect(createdBy({ kind: "invitation", by: null })).toBe("by an unknown person, through an invitation");
+    expect(CREATED_WORDS).toEqual({
+      beforeConsole: "before the console",
+      byItsOwner: "by its owner, at sign-in",
+      atSignIn: "at sign-in",
+      throughInvitation: "through an invitation",
+      unknown: "an unknown person",
+    });
   });
 
   it("createdByForFile — the CSV's four forms: the address, `its owner, at sign-in`, `⟨address⟩, at sign-in`, `before the console` (addendum 1, M)", () => {
@@ -3378,6 +3552,20 @@ describe("R1b — who created an operator, four ways, by the event's payload (st
       oneLine: true,
     });
     expect(createdCell(operatorRow({ created: { kind: "none" } }))).toEqual({ lines: [], beneath: ["before the console"] });
+  });
+
+  it("subjectText — an asset by its name, else its first eight; a settlement by its first eight; an order and a participation by their word (R1c, stop 1 (a))", () => {
+    const id = "4835d184-0000-4000-8000-000000000001";
+    expect(subjectText({ kind: "asset", id, name: "Riverside Loan Notes" })).toBe("Riverside Loan Notes");
+    expect(subjectText({ kind: "asset", id, name: null })).toBe("4835d184…");
+    expect(subjectText({ kind: "settlement", id })).toBe("4835d184…");
+    expect(subjectText({ kind: "order", id })).toBe("order 4835d184…");
+    expect(subjectText({ kind: "participation", id })).toBe("participation 4835d184…");
+  });
+
+  it("jobsOnSettlements — the awaiting heading's two numbers (R1c, stop 1 (d))", () => {
+    expect(jobsOnSettlements(3, 2)).toBe("3 jobs on 2 settlements");
+    expect(jobsOnSettlements(2, 1)).toBe("2 jobs on 1 settlement");
   });
 
   it("shortReference — a job's reference, its first eight and `…`; a mediation's settlement:verdict, each half's first eight (the founder at the walk)", () => {
@@ -3483,17 +3671,16 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
     });
   });
 
-  it("an operator's page — its keys, its four sections, the chain half in three columns, the issuers' gap said honestly (the founder at the walk)", () => {
+  it("an operator's page — its keys, its four sections, the Issuer beside the asset (R1c), the chain half in three columns (the founder at the walk)", () => {
     expect(OPERATOR_PAGE_WORDS).toEqual({
       keys: { name: "name", slug: "slug", created: "created", owners: "owner", people: "people", openJobs: "open jobs" },
       assets: "Assets",
       marketplaces: "Marketplaces",
       people: "People",
       jobs: "Jobs",
-      assetColumns: ["Asset", "Supply", "Currency", "Chain id", "Code", "Tokenisation"],
+      assetColumns: ["Asset", "Issuer", "Supply", "Currency", "Chain id", "Code", "Tokenisation"],
       marketplaceColumns: ["Marketplace", "Slug"],
       peopleColumns: ["Person", "Membership", "Seats"],
-      issuersGap: "issuers not shown yet",
       tokenisation: {
         pending: "not started",
         registering: "registering",
@@ -3512,7 +3699,7 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
     });
   });
 
-  it("the jobs page — its filters, its nine columns, a job's standing in words: the yield told apart, decided or awaiting (addendum 1, N)", () => {
+  it("the jobs page — its filters, its eight columns (R1c: Subject for Reference, Next attempt folded into State), a job's standing in words: the yield told apart, decided or awaiting (addendum 1, N)", () => {
     expect(JOBS_WORDS).toEqual({
       title: "Jobs",
       state: "State:",
@@ -3531,7 +3718,9 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
         decided: "stepped aside — decided",
       },
       failures24h: "failures, last 24 h",
-      columns: ["Operator", "Kind", "Reference", "State", "Attempts", "Last attempt", "Next attempt", "Error", "Created"],
+      columns: ["Operator", "Kind", "Subject", "State", "Attempts", "Last attempt", "Error", "Created"],
+      retryAt: "failed — retry at",
+      subjectWords: { order: "order", participation: "participation" },
       none: "No jobs.",
       earlier: "earlier",
       later: "later",

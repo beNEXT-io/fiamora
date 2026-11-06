@@ -8,7 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { hashToken, judgeExpiry, mintToken } from "./one-time-token";
-import { SLUG_PATTERN, isUniqueViolation } from "./shared";
+import { REASON_FLOOR, SEAT_INVITATION_TTL_DAYS, SLUG_PATTERN, isUniqueViolation } from "./shared";
 
 export {
   CONSOLE_PAGE_SIZE,
@@ -16,21 +16,57 @@ export {
   NO_PLATFORM_SEAT,
   OPERATOR_REFUSALS,
   OperatorRefusal,
+  PLATFORM_SEAT_REFUSALS,
+  PlatformSeatRefusal,
   createOperator,
+  grantPlatformSeat,
   listJobs,
   listOperators,
+  listPlatformSeats,
   readConsoleGateway,
   readConsoleHome,
+  readCustody,
   readOperator,
+  readPlatformSeat,
   resolveConsole,
+  revokePlatformSeat,
 } from "./console";
+export {
+  OPERATOR_INVITATION_REFUSALS,
+  OPERATOR_REDEEM_REFUSALS,
+  OPERATOR_REISSUED_REASON,
+  OperatorInvitationRefusal,
+  OperatorRedeemRefusal,
+  issueOperatorInvitation,
+  listOperatorInvitations,
+  pendingOperatorInvitations,
+  readOperatorInvitation,
+  readOperatorInvitationByToken,
+  redeemOperatorInvitation,
+  withdrawOperatorInvitation,
+} from "./operator-invitations";
 export type {
+  OperatorInvitationByToken,
+  OperatorInvitationIssued,
+  OperatorInvitationRefusalCode,
+  OperatorInvitationRow,
+  OperatorInvitationState,
+  OperatorRedeemRefusalReason,
+} from "./operator-invitations";
+export { RESERVED_SLUGS, SLUG_PATTERN } from "./shared";
+export type {
+  PlatformSeatRefusalCode,
+  PlatformSeatRow,
+  ConsoleCustody,
+  CustodyOperator,
   ConsoleGateway,
   ConsoleHome,
+  ConsoleJob,
   ConsoleJobRow,
   ConsoleJobs,
   ConsolePerson,
   ConsoleSeat,
+  JobSubject,
   JobsQuery,
   OperatorCreation,
   OperatorMade,
@@ -9087,8 +9123,7 @@ export interface SeatRedeemed {
   created: boolean;
 }
 
-/** A seat invitation runs seven days (the brief); the marketplace's runs fourteen, and the two are different documents. */
-const SEAT_INVITATION_TTL_DAYS = 7;
+/** A seat invitation runs seven days (the brief); the marketplace's runs fourteen — `shared.ts`'s, where an operator invitation reads it too (R1c, ruling 3). */
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -9137,9 +9172,10 @@ const seatInviteSchema = z.object({
  * 3.4): the policy's, the revoke's and the withdraw's — at least ten characters after trimming, *to catch a slip of the
  * keyboard, not to judge*. The forms carry it as `minLength`, a courtesy; the platform is the gate. The desk's other
  * required texts — the requirement's reason at publication, the audit's notes, the case acts' notes — keep their floor
- * of one this chore (addendum 1, I).
+ * of one this chore (addendum 1, I). The text lives in `shared.ts` since R1c, so the console's seat acts ask the same
+ * floor without importing this file (item 80: one floor for every reason a person records).
  */
-export const REASON_FLOOR = 10;
+export { REASON_FLOOR };
 
 /** The reason trimmed, or null where it is under the floor — each act refuses in its own family. */
 function pastTheFloor(reason: string): string | null {

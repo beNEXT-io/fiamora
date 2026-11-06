@@ -18,13 +18,22 @@
  * The charter's §2a carries the rule.
  */
 import type { GatewayInstance, QueueAcross } from "@/modules/chain";
-import type { ConsoleHome, OperatorCreation, OperatorRefusalCode, OperatorRow } from "@/modules/platform";
+import type {
+  ConsoleHome,
+  JobSubject,
+  OperatorCreation,
+  OperatorInvitationRefusalCode,
+  OperatorRefusalCode,
+  OperatorRow,
+  PlatformSeatRefusalCode,
+} from "@/modules/platform";
 import {
   ON_CHAIN_WORDS,
   type StackedCell,
   type ToneRow,
   clock,
   clockSeconds,
+  count,
   exactDuration,
   num,
   secondsSince,
@@ -45,10 +54,22 @@ export const CONSOLE_PATHS = {
   newOperator: "/console/operators/new",
   operatorsFile: "/console/operators.csv",
   jobs: "/console/jobs",
+  custody: "/console/custody",
+  seats: "/console/seats",
+  newSeat: "/console/seats/new",
+  invitations: "/console/invitations",
+  inviteOperator: "/console/operators/invite",
 } as const;
+
+/** An operator invitation's withdraw page (R1c, stop 4: the act-page shape). */
+export const consoleInvitationWithdrawPath = (invitationId: string): string =>
+  `${CONSOLE_PATHS.invitations}/${encodeURIComponent(invitationId)}/withdraw`;
 
 /** An operator's own page in the console — never its desk (P-4). */
 export const consoleOperatorPath = (slug: string): string => `${CONSOLE_PATHS.operators}/${encodeURIComponent(slug)}`;
+
+/** A platform seat's revoke page (R1c, stop 3: the act-page shape). */
+export const consoleSeatRevokePath = (seatId: string): string => `${CONSOLE_PATHS.seats}/${encodeURIComponent(seatId)}/revoke`;
 
 export const CONSOLE_WORDS = {
   /** The menu's one section, and its three words. */
@@ -56,7 +77,11 @@ export const CONSOLE_WORDS = {
   home: "Home",
   operators: "Operators",
   jobs: "Jobs",
+  custody: "Custody",
+  seats: "Seats",
+  invitations: "Invitations",
   newOperator: "New operator",
+  inviteOperator: "Invite an operator",
   /** The profile block: the line above the name, and the role beneath it (addendum 1, G). */
   platform: "The platform",
   role: "platform seat",
@@ -103,6 +128,8 @@ export const CREATED_WORDS = {
   beforeConsole: "before the console",
   byItsOwner: "by its owner, at sign-in",
   atSignIn: "at sign-in",
+  /** R1c (stop 4): made through an operator invitation — the issuer its author, the invitee the one who clicked. */
+  throughInvitation: "through an invitation",
   unknown: "an unknown person",
 } as const;
 
@@ -128,12 +155,13 @@ export const OPERATOR_PAGE_WORDS = {
   marketplaces: "Marketplaces",
   people: "People",
   jobs: "Jobs",
-  /** The chain half in three columns (R1b, the founder at the walk): its id, its code, how far its tokenisation has come. */
-  assetColumns: ["Asset", "Supply", "Currency", "Chain id", "Code", "Tokenisation"],
+  /**
+   * The asset, its ISSUER — the legal entity's name (R1c, stop 1 (c): the founder's column at R1b's walk, through
+   * 0066's console read) — then the chain half in three columns (R1b): its id, its code, how far its tokenisation has come.
+   */
+  assetColumns: ["Asset", "Issuer", "Supply", "Currency", "Chain id", "Code", "Tokenisation"],
   marketplaceColumns: ["Marketplace", "Slug"],
   peopleColumns: ["Person", "Membership", "Seats"],
-  /** The Assets table's muted line, under it: no issuer has a console read until R1c's 0066 (the founder at the walk). */
-  issuersGap: "issuers not shown yet",
   /**
    * TOKENISATION, from the chain row's `burst_state` (the founder at the walk): his five words for the burst's
    * steps, and *not started* — where there is no chain row, and where one stands at `pending`, nothing yet begun.
@@ -175,11 +203,142 @@ export const JOBS_WORDS = {
     decided: "stepped aside — decided",
   },
   failures24h: "failures, last 24 h",
-  columns: ["Operator", "Kind", "Reference", "State", "Attempts", "Last attempt", "Next attempt", "Error", "Created"],
+  /**
+   * EIGHT FROM NINE (R1c, stop 1 (a), (b); the founder at R1b's walk): Subject in place of Reference — what the job is
+   * about, a link to the jobs about it — and Next attempt folded into State, so the table fits 1280 px.
+   */
+  columns: ["Operator", "Kind", "Subject", "State", "Attempts", "Last attempt", "Error", "Created"],
+  /** A failing job's State cell: the retry's clock folded in — `failed — retry at 14:03:20 UTC`. */
+  retryAt: "failed — retry at",
+  /** The Subject cell's word before a short id, where the subject is neither an asset nor a settlement (the reading, F6). */
+  subjectWords: { order: "order", participation: "participation" },
   none: "No jobs.",
   earlier: "earlier",
   later: "later",
 } as const;
+
+/**
+ * CUSTODY (R1c, stop 2; the brief's 2.3): what the platform holds, per
+ * operator — the tier-0 label and the one sentence above it all, then each
+ * operator's issuer accounts and investor accounts, registered and not, and
+ * the assets under the platform's seat. A key in the Holders register's form:
+ * short, the whole on hover.
+ */
+export const CUSTODY_WORDS = {
+  title: "Custody",
+  /** The platform's Tier-0 label, as `key-of` takes it — `keys.rs`'s own text, held equal to it by a test (rule 15). */
+  tier0Label: "platform/tier0-mediator-auditor",
+  tier0: "The platform's key:",
+  sentence: "The keys are derived from one seed the gateway holds and the app never sees — key-of names a public key by label, from the host.",
+  issuers: "Issuer accounts",
+  investors: "Investor accounts",
+  platformSeats: "Assets under the platform's seat",
+  issuerColumns: ["Issuer", "Account", "Label", "Registered"],
+  investorColumns: ["Account", "Label", "Registered"],
+  seatColumns: ["Asset", "Chain id", "Seat 0", "Key"],
+  notRegistered: "not registered",
+  roles: { both: "mediator and auditor", mediator: "mediator", auditor: "auditor" },
+  noIssuers: "No issuer accounts.",
+  noInvestors: "No investor accounts.",
+  noSeats: "No asset under the platform's seat.",
+  noOperators: "No operators.",
+} as const;
+
+/** An account section's count line, counted from its rows: `2 registered · 1 not registered`. */
+export const registeredCount = (registered: number, not: number): string => `${num(registered)} registered · ${num(not)} ${CUSTODY_WORDS.notRegistered}`;
+
+/**
+ * THE PLATFORM SEATS (R1c, stop 3; the brief's 2.1, 2.3): the register of
+ * every seat, live first, its two acts — *Grant a seat* and *Revoke* — and
+ * their forms. A seat's record is its row: who granted it and when, why; who
+ * revoked it, when, why.
+ */
+export const SEATS_WORDS = {
+  title: "Platform seats",
+  grant: "Grant a seat",
+  columns: ["Person", "Granted", "Reason", "Revoked", "Revocation's reason", "Act"],
+  /** The first seat's granter: nobody inside — the bootstrap, as the migration role. */
+  bootstrap: "the bootstrap, pnpm console:seat",
+  revoke: "Revoke",
+  /** The reader's own live seat, which no page revokes. */
+  yours: "your seat",
+  live: "live",
+  none: "No platform seats.",
+  form: {
+    title: "Grant a seat",
+    email: "Address",
+    reason: "Reason",
+    reasonHint: "at least ten characters — why this person holds the platform's seat",
+    submit: "Grant the seat",
+    cancel: "Cancel",
+  },
+  revokeForm: {
+    title: "Revoke a platform seat",
+    person: "Person",
+    granted: "Granted",
+    reason: "Reason",
+    reasonHint: "at least ten characters — why the seat ends",
+    submit: "Revoke the seat",
+    cancel: "Cancel",
+  },
+  noSeat: "No platform seat has that address.",
+} as const;
+
+/**
+ * THE OPERATOR INVITATION (R1c, stop 4; the brief's 3.7 (a)): its form — the
+ * New operator form's four fields — the invitations register by state, the
+ * link's mask (shown once, never its token), and the withdraw page.
+ */
+export const INVITATIONS_WORDS = {
+  title: "Operator invitations",
+  form: {
+    title: "Invite an operator",
+    lead: "The owner signs in at the link with this address and makes the operator; the invitation lives seven days and is used once.",
+    submit: "Create the invitation",
+  },
+  /** The register's four groups, each by its state. */
+  groups: { pending: "Pending", accepted: "Accepted", withdrawn: "Withdrawn", expired: "Expired" },
+  columns: ["Operator", "Slug", "Owner's address", "Issued", "State"],
+  /** A pending row's state cell: its expiry, to the minute. */
+  expires: "expires",
+  accepted: "accepted",
+  withdrawn: "withdrawn",
+  expired: "expired",
+  withdraw: "Withdraw",
+  /** THE MASK — the link is the route's to show, once; the page never holds the token (rule 19). */
+  mask: "The link, for",
+  maskTail: "— shown once:",
+  showLink: "show the link",
+  none: "No invitations.",
+  emptyGroup: "None.",
+  /** The operators page's line, counted in the request: `2 invitations pending`. */
+  pendingNoun: "invitation",
+  pendingTail: "pending",
+  withdrawForm: {
+    title: "Withdraw an operator invitation",
+    operator: "Operator",
+    slug: "Slug",
+    owner: "Owner's address",
+    issued: "Issued",
+    reason: "Reason",
+    reasonHint: "at least ten characters — why the invitation ends",
+    submit: "Withdraw the invitation",
+    cancel: "Cancel",
+  },
+  noInvitation: "No invitation has that address.",
+  /** The link route's answer when the cookie names nothing it will show — asked twice, or never issued here. */
+  linkGone: "This link was shown once. Create a new invitation to show another.",
+} as const;
+
+/**
+ * THE MASK'S LINE, ONE STRING (the seat's `seatLinkMask` shape): `The link, for ⟨owner⟩ — shown once:`. Composed here
+ * rather than in the page's JSX, where three adjacent pieces of text become three nodes and the sentence is never
+ * whole in the markup a reader's search — or the smoke's — meets.
+ */
+export const invitationMaskLine = (owner: string): string => `${INVITATIONS_WORDS.mask} ${owner} ${INVITATIONS_WORDS.maskTail}`;
+
+/** The operators page's line where invitations are pending: `1 invitation pending`, `2 invitations pending`. */
+export const pendingInvitationsLine = (n: number): string => `${count(n, INVITATIONS_WORDS.pendingNoun)} ${INVITATIONS_WORDS.pendingTail}`;
 
 /** The New operator form (R1b, stop 7: the act is *Create*). */
 export const OPERATOR_FORM = {
@@ -197,15 +356,89 @@ export const OPERATOR_FORM = {
 export const CONSOLE_MESSAGES = {
   operator_name_required: "A name is required — at most 120 characters; nothing was created.",
   operator_slug_invalid: "The slug is lower-case letters, digits and hyphens, beginning and ending with a letter or a digit; nothing was created.",
+  // R1c (stop 8): a word the console's and the desk's own pages take — an operator by it could never be reached.
+  operator_slug_reserved: "That slug is one the platform's own pages use — choose another; nothing was created.",
   // The review pass (R1a): a form posted twice meets its own first post here, so the sentence points at the list
   // rather than saying nothing was created — the first post may have created it.
   operator_slug_taken: "That slug is taken — the Operators page shows who holds it; nothing new was created.",
+  // ADDENDUM 1, G: a slug a pending invitation holds — made here, the invitee's link would fail.
+  operator_slug_invited: "A pending invitation holds that slug — the Invitations page shows it; withdraw it there or choose another; nothing was created.",
   operator_email_invalid: "The owner's address is not an e-mail address; nothing was created.",
   operator_note_too_long: "The note is at most 200 characters; nothing was created.",
   // One transaction (R-1): a failure wrote nothing, so the sentence may say so.
   operator_failed: "The operator was not created — nothing was written; try again.",
-} as const satisfies Record<`operator_${OperatorRefusalCode}` | "operator_failed", string>;
+  // R1c (stop 3): the platform seats' two acts — each refusal by name, the fault's, and the act's own verb after it.
+  platform_seat_email_invalid: "The address is not an e-mail address; no seat was granted.",
+  platform_seat_reason_too_short: "A reason is required — at least ten characters; nothing was written.",
+  platform_seat_already_seated: "That address already holds a live platform seat; no second seat was granted.",
+  platform_seat_not_live: "That seat is not live — it is revoked already, or there is no such seat; nothing was written.",
+  platform_seat_own_seat: "You cannot revoke your own seat from a page — another person who holds a platform seat revokes it.",
+  platform_seat_failed: "The act did not finish — nothing was written; try again.",
+  platform_seat_granted: "Seat granted.",
+  platform_seat_revoked: "Seat revoked.",
+  // R1c (stop 4): the operator invitation's acts — the shared four fields refuse as New operator's do, above.
+  operator_invitation_slug_invited: "A pending invitation already holds that slug — the Invitations page shows it; no second invitation was created.",
+  operator_invitation_not_pending: "That invitation is not pending — it was accepted or withdrawn already; nothing was written.",
+  operator_invitation_reason_too_short: "A reason is required — at least ten characters; nothing was written.",
+  operator_invitation_failed: "The invitation was not created — nothing was written; try again.",
+  operator_invitation_created: "Invitation created — its link is below, shown once.",
+  operator_invitation_withdrawn: "Invitation withdrawn.",
+} as const satisfies Record<
+  | `operator_${OperatorRefusalCode}`
+  | "operator_failed"
+  | `platform_seat_${PlatformSeatRefusalCode}`
+  | "platform_seat_failed"
+  | "platform_seat_granted"
+  | "platform_seat_revoked"
+  | `operator_invitation_${OperatorInvitationRefusalCode}`
+  | "operator_invitation_failed"
+  | "operator_invitation_created"
+  | "operator_invitation_withdrawn",
+  string
+>;
 export type ConsoleMessage = keyof typeof CONSOLE_MESSAGES;
+
+/**
+ * EACH FORM'S OWN REFUSALS (addendum 1, F) — the messages its action comes
+ * back with, and the only ones its page reads the draft for: another page's
+ * banner, or a crafted `?msg=`, opens the form empty. New operator's: every
+ * `OperatorRefusal` by name and its fault. The invitation's: the same four
+ * fields' refusals, the invitation's own `slug_invited`, and its fault.
+ * `words-table.test.ts` holds both equal to the module's live
+ * `OPERATOR_REFUSALS` (rule 15), so a refusal the module gains is a red test,
+ * not a form that forgets what was typed.
+ */
+export const NEW_OPERATOR_REFUSED = [
+  "operator_name_required",
+  "operator_slug_invalid",
+  "operator_slug_reserved",
+  "operator_slug_taken",
+  "operator_slug_invited",
+  "operator_email_invalid",
+  "operator_note_too_long",
+  "operator_failed",
+] as const satisfies readonly ConsoleMessage[];
+export const INVITE_OPERATOR_REFUSED = [
+  "operator_name_required",
+  "operator_slug_invalid",
+  "operator_slug_reserved",
+  "operator_slug_taken",
+  "operator_slug_invited",
+  "operator_email_invalid",
+  "operator_note_too_long",
+  "operator_invitation_slug_invited",
+  "operator_invitation_failed",
+] as const satisfies readonly ConsoleMessage[];
+/** Whether `message` is one of `refused` — a form's own refusal, the draft's one key. */
+export const refusedBy = (refused: readonly ConsoleMessage[], message: ConsoleMessage | null): boolean => message !== null && refused.includes(message);
+
+/**
+ * A CONSOLE PAGE WITH ITS MESSAGE (R1c): `<page>?msg=<code>`, the code typed
+ * as a key of `CONSOLE_MESSAGES` — the map every console page reads back with
+ * `consoleMessageOf` — so a code nothing can say does not compile. The one
+ * place R1c's acts build the address (`banner-codes.test.ts`' eleventh).
+ */
+export const messageHref = (page: string, message: ConsoleMessage): string => `${page}?msg=${message}`;
 
 /** A `?msg=` the form page knows, or nothing — an own key, never one off the prototype. */
 export function consoleMessageOf(value: string | string[] | undefined): ConsoleMessage | null {
@@ -223,16 +456,18 @@ export function personWords(person: { name: string | null; email: string }): str
 }
 
 /**
- * THE CREATED BY-LINE (R1b, stop 4; addendum 1, K): four forms, by the event's
- * payload — the console's door `by ⟨actor⟩`; sign-in's `by its owner, at
- * sign-in` while the actor still owns it, `by ⟨actor⟩, at sign-in` once they
- * no longer do; no event `before the console`. An actor in no `users` row is
- * said so, never guessed.
+ * THE CREATED BY-LINE (R1b, stop 4; addendum 1, K; R1c, stop 4): five forms,
+ * by the event's payload — the console's door `by ⟨actor⟩`; an invitation's
+ * `by ⟨issuer⟩, through an invitation`; sign-in's `by its owner, at sign-in`
+ * while the actor still owns it, `by ⟨actor⟩, at sign-in` once they no longer
+ * do; no event `before the console`. An actor in no `users` row is said so,
+ * never guessed.
  */
 export function createdBy(created: OperatorCreation): string {
   if (created.kind === "none") return CREATED_WORDS.beforeConsole;
   const actor = created.by === null ? CREATED_WORDS.unknown : personWords(created.by);
   if (created.kind === "console") return `by ${actor}`;
+  if (created.kind === "invitation") return `by ${actor}, ${CREATED_WORDS.throughInvitation}`;
   return created.byOwner ? CREATED_WORDS.byItsOwner : `by ${actor}, ${CREATED_WORDS.atSignIn}`;
 }
 
@@ -245,6 +480,7 @@ export function createdByForFile(created: OperatorCreation): string {
   if (created.kind === "none") return CREATED_WORDS.beforeConsole;
   const actor = created.by === null ? CREATED_WORDS.unknown : created.by.email;
   if (created.kind === "console") return actor;
+  if (created.kind === "invitation") return `${actor}, ${CREATED_WORDS.throughInvitation}`;
   return created.byOwner ? CREATED_WORDS.byItsOwner.replace(/^by /, "") : `${actor}, ${CREATED_WORDS.atSignIn}`;
 }
 
@@ -273,6 +509,28 @@ export function shortReference(kind: string, reference: string): string {
   if (kind === "mediate" && colon !== -1) return `${firstEight(reference.slice(0, colon))}:${firstEight(reference.slice(colon + 1))}`;
   return firstEight(reference);
 }
+
+/**
+ * A JOB'S SUBJECT IN WORDS (R1c, stop 1 (a); the reading, F6): an asset by its
+ * name (its first eight where the console could not name it); a settlement by
+ * its short reference, as R1b's commit 7 made it — the first eight; an order
+ * or a participation the same, with the word before it.
+ */
+export function subjectText(about: JobSubject): string {
+  switch (about.kind) {
+    case "asset":
+      return about.name ?? firstEight(about.id);
+    case "settlement":
+      return firstEight(about.id);
+    case "order":
+      return `${JOBS_WORDS.subjectWords.order} ${firstEight(about.id)}`;
+    case "participation":
+      return `${JOBS_WORDS.subjectWords.participation} ${firstEight(about.id)}`;
+  }
+}
+
+/** The jobs page's heading line where the jobs listed and the settlements they stand on differ: `3 jobs on 2 settlements`. */
+export const jobsOnSettlements = (jobs: number, settlements: number): string => `${count(jobs, "job")} on ${count(settlements, "settlement")}`;
 
 /** An asset's Tokenisation cell: the chain row's `burst_state` in the founder's words — *not started* where there is no row. */
 export function tokenisationWords(burstState: string | null): string {

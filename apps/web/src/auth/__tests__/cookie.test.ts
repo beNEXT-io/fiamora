@@ -55,6 +55,11 @@ const REFUSALS: Record<string, RegExp> = {
   // sign-out by being here. Red until both join `HARDENED_COOKIES`.
   fiamora_seat_hop: /a seat-invitation hop cookie/,
   fiamora_seat_link: /an issued seat-invitation link cookie/,
+  // SPEC-0005 R1c (stop 4): the operator invitation's two, the seat's one level up.
+  fiamora_operator_hop: /an operator-invitation hop cookie/,
+  fiamora_operator_link: /an issued operator-invitation link cookie/,
+  // SPEC-0005 R1c (stop 8; the reading, F7): what a refused form keeps — an address, cleared at sign-out.
+  fiamora_form_draft: /a refused form's draft cookie/,
 };
 
 /**

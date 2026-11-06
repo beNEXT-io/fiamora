@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
-import { listOperators } from "@/modules/platform";
+import { listOperators, pendingOperatorInvitations } from "@/modules/platform";
 import { StatusLine } from "@/app/o/_components/shared";
 import { Table, type TableColumn, stackedCell } from "@/app/o/_components/table";
 import { consoleAt } from "../_components/console-reads";
 import { operatorsStateOf } from "../_components/operators";
 import { operatorsView } from "../_components/views";
-import { CONSOLE_PATHS, CONSOLE_WORDS, REGISTER_WORDS } from "../_components/words";
+import { CONSOLE_PATHS, CONSOLE_WORDS, REGISTER_WORDS, pendingInvitationsLine } from "../_components/words";
 
 /**
  * THE CONSOLE'S OPERATORS, AS A REGISTER (SPEC-0005 R1b, stop 4; addendum 1,
@@ -47,7 +47,7 @@ export default async function ConsoleOperatorsPage({
   if (!session) redirect("/sign-in");
   if (!(await consoleAt(session.userId))) notFound();
 
-  const [rows, query] = await Promise.all([listOperators(session.userId), searchParams]);
+  const [rows, query, pending] = await Promise.all([listOperators(session.userId), searchParams, pendingOperatorInvitations(session.userId)]);
   const view = operatorsView(rows, operatorsStateOf(query), typeof query.created === "string" ? query.created : null);
   const columns: TableColumn[] = view.heads.map((head, i) => ({ label: head, ...(i >= 3 ? { numeric: true } : {}) }));
 
@@ -55,10 +55,24 @@ export default async function ConsoleOperatorsPage({
     <main className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">{CONSOLE_WORDS.operators}</h1>
-        <a href={CONSOLE_PATHS.newOperator} className="rounded bg-neutral-900 px-3 py-1 text-sm text-white">
-          {CONSOLE_WORDS.newOperator}
-        </a>
+        <span className="flex items-center gap-3">
+          <a href={CONSOLE_PATHS.newOperator} className="rounded bg-neutral-900 px-3 py-1 text-sm text-white">
+            {CONSOLE_WORDS.newOperator}
+          </a>
+          {/* R1c (stop 4): the console's second way to make an operator, beside the first. */}
+          <a href={CONSOLE_PATHS.inviteOperator} className="rounded border border-neutral-900 px-3 py-1 text-sm">
+            {CONSOLE_WORDS.inviteOperator}
+          </a>
+        </span>
       </div>
+      {/* R1c (stop 4): the pending invitations, counted in the request — the way to them. */}
+      {pending > 0 ? (
+        <p className="text-sm">
+          <a href={CONSOLE_PATHS.invitations} className={LINK}>
+            {pendingInvitationsLine(pending)}
+          </a>
+        </p>
+      ) : null}
       {view.banner ? <StatusLine>{view.banner}</StatusLine> : null}
       <div className="flex flex-wrap items-center gap-4 text-sm">
         <form method="get" className="flex items-center gap-2">

@@ -1070,6 +1070,72 @@ export const platformSeats = pgTable(
   ],
 );
 
+/**
+ * AN OPERATOR INVITATION (SPEC-0005 R1c, migration 0066; the brief's 3.7 (a)) —
+ * the seat invitation one level up: a platform seat issues it with the
+ * operator's name, its slug and its owner's address; the owner redeems it at
+ * sign-in by that address, and the redeem makes the operator — the tenant, the
+ * owner membership and the `TenantCreated` — in one transaction, the issuer
+ * its author. NOT a tenant's: no tenant column, because no tenant exists until
+ * it is redeemed; `accepted_tenant_id` names the one it became.
+ *
+ * The token mechanics are the seat invitation's: minted once, stored only as
+ * its SHA-256, a seven-day expiry judged where it matters and stored as no
+ * state. A ROW'S LIFE IS ITS OWN — pending, then accepted (the operator it
+ * became, and whose) or withdrawn (by whom, when, why); an expired or
+ * withdrawn one is replaced by a fresh row, never revived (ruling 3). The app
+ * holds SELECT, INSERT, and UPDATE of the lifecycle columns alone (0066).
+ */
+export const operatorInvitations = pgTable(
+  "operator_invitations",
+  {
+    id: id(),
+    /** The operator's name, trimmed — `createOperator`'s rule, 1–120 characters. */
+    name: text("name").notNull(),
+    /** The operator's slug — `SLUG_PATTERN`, never parsed; one PENDING invitation per slug (below). */
+    slug: text("slug").notNull(),
+    /** The owner's address, lower-cased on write as `users.email` is; the address that must sign in. */
+    ownerEmail: text("owner_email").notNull(),
+    /** The note the New operator form carries — null where none was given. */
+    note: text("note"),
+    /** SHA-256 hex of the token, never the token. */
+    tokenHash: text("token_hash").notNull().unique(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    state: text("state", { enum: ["pending", "accepted", "withdrawn"] }).notNull().default("pending"),
+    /** The platform person who issued it — the `TenantCreated`'s author when it is redeemed. */
+    invitedBy: uuid("invited_by")
+      .notNull()
+      .references(() => users.id),
+    invitedAt: timestamp("invited_at", { withTimezone: true }).notNull().defaultNow(),
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    /** The person who redeemed it — the owner, by the address (the seat invitation's `accepted_by`). */
+    acceptedBy: uuid("accepted_by").references(() => users.id),
+    /** The operator it became. */
+    acceptedTenantId: uuid("accepted_tenant_id").references(() => tenants.id),
+    withdrawnBy: uuid("withdrawn_by").references(() => users.id),
+    withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
+    withdrawNote: text("withdraw_note"),
+  },
+  (t) => [
+    /** ONE PENDING invitation per slug; expiry is the mint's to judge, a partial index cannot read the clock. */
+    uniqueIndex("operator_invitations_one_pending")
+      .on(t.slug)
+      .where(sql`${t.state} = 'pending'`),
+    check("operator_invitations_name_present", sql`btrim(${t.name}) <> ''`),
+    check("operator_invitations_owner_email_lower", sql`${t.ownerEmail} = lower(${t.ownerEmail})`),
+    check("operator_invitations_token_shape", sql`${t.tokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("operator_invitations_state_check", sql`${t.state} in ('pending', 'accepted', 'withdrawn')`),
+    check(
+      "operator_invitations_accepted_shape",
+      sql`(${t.state} = 'accepted') = (${t.acceptedAt} is not null and ${t.acceptedBy} is not null and ${t.acceptedTenantId} is not null)`,
+    ),
+    check(
+      "operator_invitations_withdrawn_shape",
+      sql`(${t.state} = 'withdrawn') = (${t.withdrawnAt} is not null and ${t.withdrawnBy} is not null and ${t.withdrawNote} is not null and btrim(${t.withdrawNote}) <> '')`,
+    ),
+  ],
+);
+
 /* ------------------------------------------------------------------ */
 /* ledger module (future Financial Core)                               */
 /* ------------------------------------------------------------------ */

@@ -43,6 +43,12 @@ export default async function ConsoleShell({ children }: { children: ReactNode }
         { href: CONSOLE_PATHS.operators, text: CONSOLE_WORDS.operators, beneath: [`${CONSOLE_PATHS.operators}/`] },
         // R1b (stop 6): the jobs page, every operator's — the queue card's *see the jobs* lands here too.
         { href: CONSOLE_PATHS.jobs, text: CONSOLE_WORDS.jobs },
+        // R1c (stop 2): what the platform holds, per operator.
+        { href: CONSOLE_PATHS.custody, text: CONSOLE_WORDS.custody },
+        // R1c (stop 3): the platform seats, their grant and revoke pages beneath.
+        { href: CONSOLE_PATHS.seats, text: CONSOLE_WORDS.seats, beneath: [`${CONSOLE_PATHS.seats}/`] },
+        // R1c (stop 4): the operator invitations, their withdraw pages beneath.
+        { href: CONSOLE_PATHS.invitations, text: CONSOLE_WORDS.invitations, beneath: [`${CONSOLE_PATHS.invitations}/`] },
       ],
     },
   ];

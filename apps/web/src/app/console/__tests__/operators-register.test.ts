@@ -9,8 +9,7 @@
  * created in the same second.
  */
 import { describe, expect, it } from "vitest";
-import type { JobRead } from "@/modules/chain";
-import type { OperatorPage, OperatorRow } from "@/modules/platform";
+import type { ConsoleJob, OperatorPage, OperatorRow } from "@/modules/platform";
 import {
   OPERATORS_CSV_HEADER,
   type OperatorShow,
@@ -21,7 +20,8 @@ import {
   operatorsStateOf,
   showCounts,
 } from "../_components/operators";
-import { jobsStateOf, jobsView, operatorPageView, operatorsView } from "../_components/views";
+import { jobRowView, jobsHref, jobsStateOf, jobsView, operatorPageView, operatorsView } from "../_components/views";
+import { JOBS_WORDS, OPERATOR_PAGE_WORDS } from "../_components/words";
 
 const at = (iso: string) => new Date(iso);
 const OPS = { name: null, email: "ops@fiamora.demo" };
@@ -221,12 +221,15 @@ describe("R1b — the register as a file (addendum 1, M)", () => {
   });
 });
 
-/** A job as the seam reads one — the operator's page and the jobs page draw the same row. */
-const job = (n: number, overrides: Partial<JobRead> = {}): JobRead => ({
+/** A job as the console reads one — the operator's page and the jobs page draw the same row: a `settle` before its settlement exists, about its order. */
+const job = (n: number, overrides: Partial<ConsoleJob> = {}): ConsoleJob => ({
   id: `c0b105e0-0002-4000-8000-${String(n).padStart(12, "0")}`,
   tenantId: HALFORD.tenantId,
   kind: "settle",
   domainRef: `c0b105e0-0003-4000-8000-${String(n).padStart(12, "0")}`,
+  settlementId: null,
+  subject: `c0b105e0-0003-4000-8000-${String(n).padStart(12, "0")}`,
+  about: { kind: "order", id: `c0b105e0-0003-4000-8000-${String(n).padStart(12, "0")}` },
   standing: "done",
   attempts: 1,
   lastAttemptAt: at("2026-11-03T20:00:00.000Z"),
@@ -237,7 +240,7 @@ const job = (n: number, overrides: Partial<JobRead> = {}): JobRead => ({
 });
 
 describe("R1b — the review's two cuts and one filter, said where they are made", () => {
-  const page = (jobs: JobRead[], jobsTotal: number): OperatorPage => ({ row: HALFORD, assets: [], marketplaces: [], people: [], jobs, jobsTotal });
+  const page = (jobs: ConsoleJob[], jobsTotal: number): OperatorPage => ({ row: HALFORD, assets: [], marketplaces: [], people: [], jobs, jobsTotal });
 
   it("an operator's page that shows the first hundred of its jobs SAYS so, and leads to all of them on the jobs page", () => {
     const hundred = Array.from({ length: 100 }, (_, i) => job(i + 1));
@@ -251,18 +254,98 @@ describe("R1b — the review's two cuts and one filter, said where they are made
 
   it("an operator the address names and nobody holds: the list is empty, and the form names that operator — never *every operator*", () => {
     const state = jobsStateOf({ operator: "nobody-holds-this" });
-    const view = jobsView({ rows: [], total: 0, page: 1, pageSize: 100, operators: [{ name: "Halford Demo Ltd", slug: "halford-demo" }] }, state);
+    const view = jobsView({ rows: [], total: 0, subjects: 0, page: 1, pageSize: 100, operators: [{ name: "Halford Demo Ltd", slug: "halford-demo" }] }, state);
     expect(view.table).toEqual({ empty: "No jobs." });
     expect(view.form.operator).toBe("nobody-holds-this");
     expect(view.operators).toContainEqual({ value: "nobody-holds-this", text: "nobody-holds-this" });
     // An operator someone holds is offered once, by its name.
-    const held = jobsView({ rows: [], total: 0, page: 1, pageSize: 100, operators: [{ name: "Halford Demo Ltd", slug: "halford-demo" }] }, jobsStateOf({ operator: "halford-demo" }));
+    const held = jobsView({ rows: [], total: 0, subjects: 0, page: 1, pageSize: 100, operators: [{ name: "Halford Demo Ltd", slug: "halford-demo" }] }, jobsStateOf({ operator: "halford-demo" }));
     expect(held.operators.filter((option) => option.value === "halford-demo")).toEqual([{ value: "halford-demo", text: "Halford Demo Ltd" }]);
   });
 
   it("the jobs page's cut comes from the read's own page size, never a number typed here", () => {
     const rows = Array.from({ length: 2 }, (_, i) => ({ ...job(i + 1), operator: { name: "Halford Demo Ltd", slug: "halford-demo" } }));
-    const view = jobsView({ rows, total: 5, page: 2, pageSize: 2, operators: [] }, jobsStateOf({ page: "2" }));
+    const view = jobsView({ rows, total: 5, subjects: 0, page: 2, pageSize: 2, operators: [] }, jobsStateOf({ page: "2" }));
     expect(view.cut).toEqual({ line: "jobs 3–4 of 5", earlier: "/console/jobs", later: "/console/jobs?page=3" });
+  });
+});
+
+/**
+ * SPEC-0005 R1c, STOP 1 — THE JOBS PAGE AND THE OPERATOR'S PAGE, THE FOUNDER'S
+ * THREE RULINGS AT R1b'S WALK, as the views make them: Subject in place of
+ * Reference, a link to the jobs about it; Next attempt folded into State; the
+ * Issuer column; and the awaiting heading's two numbers. Pure: the rows are
+ * the console's own shape, built here.
+ */
+describe("R1c, stop 1 — Subject, State, the heading's two numbers, the fifth filter, the Issuer", () => {
+  const SETTLEMENT = "4835d184-0000-4000-8000-000000000001";
+  const VERDICT = "9b1e77a0-0000-4000-8000-000000000001";
+  const ASSET = "a55e7000-0000-4000-8000-000000000001";
+
+  it("the columns are eight from nine — Subject for Reference, no Next attempt", () => {
+    expect([...JOBS_WORDS.columns]).toEqual(["Operator", "Kind", "Subject", "State", "Attempts", "Last attempt", "Error", "Created"]);
+  });
+
+  it("the Subject — an asset by its name, a settlement by its first eight, an order and a participation by their word; the whole reference on hover; a link to the jobs about it, never into the operator", () => {
+    const mediate = jobRowView(
+      job(1, { kind: "mediate", domainRef: `${SETTLEMENT}:${VERDICT}`, settlementId: SETTLEMENT, subject: SETTLEMENT, about: { kind: "settlement", id: SETTLEMENT } }),
+      null,
+    );
+    expect(mediate.subject).toEqual({ text: "4835d184…", title: `${SETTLEMENT}:${VERDICT}`, href: `/console/jobs?subject=${SETTLEMENT}` });
+    const tokenize = jobRowView(job(2, { kind: "tokenize", domainRef: ASSET, subject: ASSET, about: { kind: "asset", id: ASSET, name: "Riverside Loan Notes" } }), null);
+    expect(tokenize.subject).toEqual({ text: "Riverside Loan Notes", title: ASSET, href: `/console/jobs?subject=${ASSET}` });
+    // An asset the console could not name: its first eight, never a blank cell.
+    expect(jobRowView(job(3, { kind: "tokenize", domainRef: ASSET, subject: ASSET, about: { kind: "asset", id: ASSET, name: null } }), null).subject.text).toBe("a55e7000…");
+    expect(jobRowView(job(4), null).subject.text).toBe("order c0b105e0…");
+    const provision = job(5, { kind: "provision_investor_account", about: { kind: "participation", id: "9a271c10-0000-4000-8000-000000000001" } });
+    expect(jobRowView(provision, null).subject.text).toBe("participation 9a271c10…");
+    expect(mediate.subject.href.startsWith("/o/")).toBe(false);
+  });
+
+  it("the State — a failing job's retry clock folded in, to the second; every other standing its own words", () => {
+    const failing = job(6, { standing: "failed", nextAttemptAt: at("2026-11-06T14:03:20.000Z"), lastError: "NodeUnreachable" });
+    expect(jobRowView(failing, null).state).toEqual({ text: "failed — retry at 14:03:20 UTC", tone: "plain" });
+    expect(jobRowView(job(7, { standing: "awaiting" }), null).state.text).toBe("awaiting a mediator");
+    expect(jobRowView(job(8, { standing: "decided" }), null).state.text).toBe("stepped aside — decided");
+    expect(jobRowView(job(9, { standing: "queued" }), null).state.text).toBe("queued");
+    expect(Object.keys(jobRowView(failing, null))).not.toContain("nextAttempt");
+  });
+
+  it("the heading says both numbers where the awaiting jobs and their settlements differ — and nothing where they agree, or under another standing", () => {
+    const rows = [1, 2, 3].map((n) => ({ ...job(n, { standing: "awaiting" as const }), operator: null }));
+    const awaiting = jobsStateOf({ state: "awaiting" });
+    expect(jobsView({ rows, total: 3, subjects: 2, page: 1, pageSize: 100, operators: [] }, awaiting).heading).toBe("3 jobs on 2 settlements");
+    expect(jobsView({ rows, total: 3, subjects: 3, page: 1, pageSize: 100, operators: [] }, awaiting).heading).toBeNull();
+    expect(jobsView({ rows, total: 3, subjects: 2, page: 1, pageSize: 100, operators: [] }, jobsStateOf({})).heading).toBeNull();
+  });
+
+  it("the fifth filter — the address's subject kept as given, carried by the state links, the form and the pages; a value that is no uuid kept too, so the seam matches nothing rather than everything", () => {
+    const state = jobsStateOf({ subject: SETTLEMENT, state: "awaiting" });
+    expect(state.subject).toBe(SETTLEMENT);
+    expect(jobsHref({ operator: null, kind: null, subject: SETTLEMENT, standing: null, failures24h: false })).toBe(`/console/jobs?subject=${SETTLEMENT}`);
+    const view = jobsView({ rows: [], total: 0, subjects: 0, page: 1, pageSize: 100, operators: [] }, state);
+    expect(view.form.hidden).toContainEqual(["subject", SETTLEMENT]);
+    expect(view.states.every((link) => link.href.includes(`subject=${SETTLEMENT}`))).toBe(true);
+    expect(jobsStateOf({ subject: "not-a-subject" }).subject).toBe("not-a-subject");
+  });
+
+  it("the Issuer — the legal entity's name beside its asset, a dash where none could be read; the gap's line retired", () => {
+    const view = operatorPageView({
+      row: HALFORD,
+      assets: [
+        { id: ASSET, name: "Riverside Loan Notes", issuer: "Riverside Developments Ltd", totalSupply: 1000n, currency: "GBP", chain: null },
+        { id: SETTLEMENT, name: "Walkthrough Ordinaries", issuer: null, totalSupply: 5000n, currency: "GBP", chain: null },
+      ],
+      marketplaces: [],
+      people: [],
+      jobs: [],
+      jobsTotal: 0,
+    });
+    expect([...OPERATOR_PAGE_WORDS.assetColumns]).toEqual(["Asset", "Issuer", "Supply", "Currency", "Chain id", "Code", "Tokenisation"]);
+    expect("rows" in view.assets && view.assets.rows.map((r) => r.cells.slice(0, 2))).toEqual([
+      ["Riverside Loan Notes", "Riverside Developments Ltd"],
+      ["Walkthrough Ordinaries", "—"],
+    ]);
+    expect(Object.keys(OPERATOR_PAGE_WORDS)).not.toContain("issuersGap");
   });
 });

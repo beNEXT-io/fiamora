@@ -512,5 +512,19 @@ Deliberately deferred from the target architecture, with their triggers:
   per process at boot, on its own line, 1.2 s release / 26 s debug). The
   figures live in `docs/gates/pr-10-decrypt-curve.md`'s companion — the G0
   report — and on every cycle line since.
+- Transaction-taking writers across a module boundary — the ledger's
+  `recordEventIn` (SPEC-0005 R1a: `TenantCreated` in `createOperator`'s
+  transaction; since R1c in the operator invitation's redeem too, through the
+  one maker both callers share) and the chain seam's `ChainSeam.layHand`
+  (chain chore 4: a person's hand in the desk act's transaction). Each takes
+  the caller's transaction handle so an act and its record land together or
+  not at all, and each bends the remote-call shape of
+  `apps/web/src/modules/README.md` rule 3 to do it — a transaction handle
+  crosses no network. Each docblock says what it becomes at its module's
+  extraction: an outbox row the act writes in its own transaction, drained
+  into the Rust service (ADR-0002, ADR-0007). **Trigger: the first module
+  extracted** — that extraction turns its writer into the outbox row, and this
+  entry then names whichever is left. Registered 6 November 2026 (SPEC-0005
+  R1c, stop 7).
 
 When a trigger fires, write the ADR that un-defers it and update CLAUDE.md.

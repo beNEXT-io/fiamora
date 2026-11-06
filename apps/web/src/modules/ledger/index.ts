@@ -238,13 +238,15 @@ export interface TenantCreation {
   actorUserId: string | null;
   at: Date;
   /**
-   * WHICH DOOR, TOLD BY THE PAYLOAD (SPEC-0005 R1b, stop 4; addendum 1, K):
-   * the console's event carries the slug, the owner's address and the note
-   * (`createOperator`); sign-in's provisioning — retired at R1a — wrote the
-   * name alone. Who owns the operator now says nothing about which door made
-   * it; the event does.
+   * WHICH DOOR, TOLD BY THE PAYLOAD (SPEC-0005 R1b, stop 4; addendum 1, K;
+   * R1c, stop 4): the console's event carries the slug, the owner's address
+   * and the note (`createOperator`); an operator invitation's carries the same
+   * and the invitation's id — the redeem's, its actor the platform person who
+   * issued the link; sign-in's provisioning — retired at R1a — wrote the name
+   * alone. Who owns the operator now says nothing about which door made it;
+   * the event does.
    */
-  origin: "console" | "sign-in";
+  origin: "console" | "invitation" | "sign-in";
 }
 
 /**
@@ -265,16 +267,17 @@ export async function tenantCreations(viewerUserId: string): Promise<TenantCreat
         tenantId: events.tenantId,
         actorUserId: events.actorUserId,
         at: events.createdAt,
-        // The console's payload names the slug; sign-in's never did (R1b; addendum 1, K).
+        // The console's payload names the slug; sign-in's never did (R1b; addendum 1, K). An invitation's names itself (R1c).
         fromConsole: sql<boolean>`${events.payload} ? 'slug'`,
+        throughInvitation: sql<boolean>`${events.payload} ? 'invitationId'`,
       })
       .from(events)
       .where(eq(events.type, "TenantCreated"))
       .orderBy(asc(events.createdAt), asc(events.id)),
   );
   const first = new Map<string, TenantCreation>();
-  for (const { fromConsole, ...row } of rows) {
-    if (!first.has(row.tenantId)) first.set(row.tenantId, { ...row, origin: fromConsole ? "console" : "sign-in" });
+  for (const { fromConsole, throughInvitation, ...row } of rows) {
+    if (!first.has(row.tenantId)) first.set(row.tenantId, { ...row, origin: throughInvitation ? "invitation" : fromConsole ? "console" : "sign-in" });
   }
   return [...first.values()];
 }

@@ -35,6 +35,8 @@ import {
   CONSOLE_MESSAGES,
   CONSOLE_WORDS,
   CREATED_WORDS,
+  CUSTODY_WORDS,
+  INVITATIONS_WORDS,
   JOBS_WORDS,
   OPERATOR_COLUMNS,
   OPERATOR_FORM,
@@ -42,10 +44,13 @@ import {
   PLATFORM_WORDS,
   QUEUE_WORDS,
   REGISTER_WORDS,
+  SEATS_WORDS,
   operatorCreatedBanner,
+  pendingInvitationsLine,
 } from "../_components/words";
 
-const who = vi.hoisted(() => ({ userId: null as string | null, email: "", pathname: "" }));
+/** The signed-in person, the page's path, and the browser's cookies (R1c: the draft and the operator link live here). */
+const who = vi.hoisted(() => ({ userId: null as string | null, email: "", pathname: "", jar: new Map<string, string>() }));
 
 vi.mock("@/auth", () => ({
   getSession: async () =>
@@ -65,7 +70,21 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("next/headers", () => ({
   headers: async () => new Headers(who.pathname === "" ? {} : { "x-fiamora-pathname": who.pathname }),
-  cookies: async () => ({ get: () => undefined, set: () => {} }),
+  // A JAR, the seats test's shape (R1c): an action's cookie is what the page it redirects to reads.
+  cookies: async () => ({
+    get: (name: string) => {
+      const value = who.jar.get(name.replace(/^__Host-/, ""));
+      return value === undefined || value === "" ? undefined : { name, value };
+    },
+    // As a browser applies it: a cookie set empty or with `maxAge: 0` (`clearCookie`'s shape) is gone, not held empty.
+    set: (name: string, value: string, options?: { maxAge?: number }) => {
+      if (value === "" || options?.maxAge === 0) who.jar.delete(name.replace(/^__Host-/, ""));
+      else who.jar.set(name.replace(/^__Host-/, ""), value);
+    },
+    delete: (name: string) => {
+      who.jar.delete(name.replace(/^__Host-/, ""));
+    },
+  }),
 }));
 
 import ConsoleShell from "../layout";
@@ -77,6 +96,21 @@ import { makeOperator } from "../operators/new/actions";
 import ConsoleOperatorPage from "../operators/[slug]/page";
 import ConsoleOperatorNotFound from "../operators/[slug]/not-found";
 import ConsoleJobsPage from "../jobs/page";
+import ConsoleCustodyPage from "../custody/page";
+import ConsoleSeatsPage from "../seats/page";
+import GrantSeatPage from "../seats/new/page";
+import RevokeSeatPage from "../seats/[seatId]/revoke/page";
+import RevokeSeatNotFound from "../seats/[seatId]/revoke/not-found";
+import { grantSeat, revokeSeat } from "../seats/actions";
+import InviteOperatorPage from "../operators/invite/page";
+import { issueInvitation } from "../operators/invite/actions";
+import ConsoleInvitationsPage from "../invitations/page";
+import WithdrawInvitationPage from "../invitations/[invitationId]/withdraw/page";
+import { withdrawInvitation } from "../invitations/actions";
+import { GET as operatorLink } from "../operator-link/route";
+import { GET as operatorJoin } from "../../o/join/operator/route";
+import { GET as operatorRedeem } from "../../o/join/operator/redeem/route";
+import { NextRequest } from "next/server";
 import { GET as operatorsFile } from "../operators.csv/route";
 
 const id = (group: string, n: string) => `c0a502e0-${group}-4000-8000-0000000000${n}`;
@@ -91,10 +125,31 @@ let owner: Pool;
 type Query = Record<string, string | string[] | undefined>;
 
 async function sweep(): Promise<void> {
-  const { rows } = await owner.query(`select id from tenants where slug like 'r1a-pages-%' or id = any($1::uuid[])`, [Object.values(TENANT)]);
+  // BY MEMBER AS WELL AS BY SLUG (R1c): every operator this file can make has its owner in this file's own domain —
+  // so a refusal that regresses and makes `new` or `join` is swept with the rest, not left to hold its owner's row.
+  const { rows } = await owner.query(
+    `select id from tenants where slug like 'r1a-pages-%' or id = any($1::uuid[])
+        or id in (select m.tenant_id from memberships m join users u on u.id = m.user_id where u.email like '%@r1a-pages.invalid')`,
+    [Object.values(TENANT)],
+  );
   const all = rows.map((row: { id: string }) => row.id);
+  // R1c: this file's operator invitations, before the tenants an accepted one names and the people it names.
+  await owner.query(`delete from operator_invitations where slug like 'r1a-pages-%' or owner_email like '%@r1a-pages.invalid' or slug in ('new', 'join')`);
   // R1b: the register's, the operator page's and the jobs page's rows too, child tables before their parents.
-  for (const table of ["events", "chain_jobs", "chain_assets", "seats", "marketplaces", "asset_policies", "assets", "legal_entities", "memberships"]) {
+  for (const table of [
+    "events",
+    "chain_mediation_hands",
+    "chain_jobs",
+    "chain_settlements",
+    "chain_assets",
+    "seats",
+    "verdicts",
+    "marketplaces",
+    "asset_policies",
+    "assets",
+    "legal_entities",
+    "memberships",
+  ]) {
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [all]);
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [all]);
@@ -126,6 +181,7 @@ const operators = (query: Query = {}) => render(() => ConsoleOperatorsPage({ sea
 const operatorPage = (slug: string) => render(() => ConsoleOperatorPage({ params: Promise.resolve({ slug }) }));
 const jobs = (query: Query = {}) => render(() => ConsoleJobsPage({ searchParams: Promise.resolve(query) }));
 const newOperator = (query: Query = {}) => render(() => NewOperatorPage({ searchParams: Promise.resolve(query) }));
+const custody = () => render(() => ConsoleCustodyPage());
 const shellAround = (children: ReactNode) => render(() => ConsoleShell({ children }));
 
 /** Posts the New operator form's fields as a browser would, and returns where the action sent it. */
@@ -198,17 +254,42 @@ describe("R1a — the console's pages, for a person who holds a live platform se
     expect(html).toContain('<nav aria-label="Menu"');
     expect(html).toContain("<main>the page itself</main>");
     const menu = html.slice(html.indexOf("</details>"), html.indexOf("</nav>"));
-    // R1b (stop 6): the jobs page, the menu's third word.
-    expect(words(menu)).toEqual([CONSOLE_WORDS.section, CONSOLE_WORDS.home, CONSOLE_WORDS.operators, CONSOLE_WORDS.jobs]);
+    // R1b (stop 6): the jobs page, the menu's third word; R1c: custody (stop 2), the seats (stop 3), the invitations (stop 4).
+    expect(words(menu)).toEqual([
+      CONSOLE_WORDS.section,
+      CONSOLE_WORDS.home,
+      CONSOLE_WORDS.operators,
+      CONSOLE_WORDS.jobs,
+      CONSOLE_WORDS.custody,
+      CONSOLE_WORDS.seats,
+      CONSOLE_WORDS.invitations,
+    ]);
     expect(menu).toMatch(new RegExp(`<span aria-current="page"[^>]*>${CONSOLE_WORDS.home}</span>`));
     expect(anchors(menu)).toEqual([
       ["/console/operators", CONSOLE_WORDS.operators],
       ["/console/jobs", CONSOLE_WORDS.jobs],
+      ["/console/custody", CONSOLE_WORDS.custody],
+      ["/console/seats", CONSOLE_WORDS.seats],
+      ["/console/invitations", CONSOLE_WORDS.invitations],
     ]);
     const block = html.slice(html.indexOf("<details"), html.indexOf("</details>"));
     expect(words(block)).toEqual([CONSOLE_WORDS.platform, "Sam P.", "Sam P.", EMAIL.sam, CONSOLE_WORDS.role, SHELL_WORDS.signOut]);
     expect(block).not.toContain(SHELL_WORDS.operator);
     expect(block).toContain('action="/api/auth/sign-out"');
+  });
+
+  it("custody: the tier-0 label and the one sentence above it all, then every operator — its name, its slug the way to its page in the console — and each of its three sections, said empty where it is (R1c, stop 2)", async () => {
+    as("sam", "/console/custody");
+    const html = await custody();
+    const seen = words(html);
+    expect(html).toMatch(new RegExp(`<h1[^>]*>${CUSTODY_WORDS.title}</h1>`));
+    expect(html).toContain(`<code>${CUSTODY_WORDS.tier0Label}</code>`);
+    expect(seen).toContain(CUSTODY_WORDS.sentence);
+    for (const name of [NAME.one, NAME.two]) expect(seen, name).toContain(name);
+    expect(anchors(html)).toContainEqual([`/console/operators/${SLUG.one}`, SLUG.one]);
+    // This file's operators hold no account and no seat: each section its one sentence.
+    for (const empty of [CUSTODY_WORDS.noIssuers, CUSTODY_WORDS.noInvestors, CUSTODY_WORDS.noSeats]) expect(seen, empty).toContain(empty);
+    expect(anchors(html).filter(([href]) => href.startsWith("/o")), "the console reads an operator, it never enters one").toEqual([]);
   });
 
   it("the home: three cards — the gateway per instance in its rows, the queue's six rows, the platform's six with the way to the Operators register (R1b, stops 1–3)", async () => {
@@ -325,6 +406,8 @@ describe("R1a — the console's pages, for a person with no platform seat", () =
     // R1b: the operator's page and the jobs page, the same one answer; an operator's page's not-found the console's one sentence for him.
     expect(await operatorPage(SLUG.one)).toBe("NEXT_NOT_FOUND");
     expect(await jobs()).toBe("NEXT_NOT_FOUND");
+    // R1c (stop 2): custody, the same one answer.
+    expect(await custody()).toBe("NEXT_NOT_FOUND");
     expect(words(await render(async () => ConsoleOperatorNotFound()))).toEqual([NO_PLATFORM_SEAT]);
     expect(words(await render(async () => ConsoleNotFound()))).toEqual([NO_PLATFORM_SEAT]);
     // THE LAYOUT NEVER REFUSES: the page bare, nothing of the console drawn.
@@ -337,6 +420,7 @@ describe("R1a — the console's pages, for a person with no platform seat", () =
     expect(await operators()).toBe("NEXT_REDIRECT /sign-in");
     expect(await operatorPage(SLUG.one)).toBe("NEXT_REDIRECT /sign-in");
     expect(await jobs()).toBe("NEXT_REDIRECT /sign-in");
+    expect(await custody()).toBe("NEXT_REDIRECT /sign-in");
   });
 
   it("a crafted post from an unseated session writes nothing and is sent back to the form, whose gate answers the one sentence", async () => {
@@ -376,11 +460,12 @@ describe("R1b — the console's pages in the founder's words and registers", () 
   const VERDICT = { engine: id("0007", "01"), person: id("0007", "02") };
   const BULK = 101;
 
-  const job = (domainRef: string, kind: string, state: string, extra: string, error: string | null, createdAgo: string) =>
+  /** A job, keyed on its settlement where one is planted (under the gate) — as both writers fill `settlement_id`. */
+  const job = (domainRef: string, kind: string, state: string, extra: string, error: string | null, createdAgo: string, settlement: string | null = null) =>
     owner.query(
-      `insert into chain_jobs (tenant_id, kind, domain_ref, state, attempts, last_attempt_at, next_attempt_at, last_error, created_at)
-       values ($1, $2, $3, $4, ${extra}, $5, now() - $6::interval)`,
-      [OWNED, kind, domainRef, state, error, createdAgo],
+      `insert into chain_jobs (tenant_id, kind, domain_ref, state, attempts, last_attempt_at, next_attempt_at, last_error, created_at, settlement_id)
+       values ($1, $2, $3, $4, ${extra}, $5, now() - $6::interval, $7)`,
+      [OWNED, kind, domainRef, state, error, createdAgo, settlement],
     );
 
   beforeAll(async () => {
@@ -399,10 +484,36 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     await owner.query(`insert into marketplaces (id, tenant_id, name, slug) values ($1, $2, 'R1b Pages Market', 'r1a-pages-r1b-market')`, [MARKET, OWNED]);
     await owner.query(`insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'issuer', $4)`, [OWNED, ASSET, PERSON.max, PERSON.tia]);
     if (UNDER_GATE) await plantChainHalf(owner, { tenantId: OWNED, assetId: ASSET, onChainAssetId: ON_CHAIN_SPANS.consolePages.from + 1 });
+    // REAL SETTLEMENTS AND HANDS (addendum 1, A), under the gate, where the chain half exists: both cases pending, a
+    // hold on the held one, a person's decision on the decided one — laid FIRST, the decoy a predicate that lost
+    // `settlement_id` would read for the held case too (rule 16). Off the gate, the jobs alone: no settlement to key.
+    const keyed = UNDER_GATE;
+    if (keyed) {
+      const { rows: chain } = await owner.query<{ id: string }>(`select id from chain_assets where tenant_id = $1 and asset_id = $2`, [OWNED, ASSET]);
+      await owner.query(
+        `insert into chain_settlements (id, tenant_id, origin, chain_asset_id, domain_state) values ($1, $3, 'external', $4, 'pending'), ($2, $3, 'external', $4, 'pending')`,
+        [SETTLE.decided, SETTLE.held, OWNED, chain[0]!.id],
+      );
+      const { rows: mediator } = await owner.query<{ id: string }>(
+        `insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'mediator', $3) returning id`,
+        [OWNED, ASSET, PERSON.tia],
+      );
+      await owner.query(
+        `insert into verdicts (id, tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference)
+         values ($1, $2, $3, 'INVEST', true, '[]'::jsonb, 'r1a-pages-r1b.1', '{}'::jsonb, 'r1a-pages-r1b:decision')`,
+        [VERDICT.person, OWNED, PERSON.tia],
+      );
+      await owner.query(
+        `insert into chain_mediation_hands (tenant_id, settlement_id, kind, verdict_id, until, seat_id, user_id)
+         values ($1, $2, 'decision', $3, null, $4, $5), ($1, $6, 'hold', null, now() + interval '1 day', $4, $5)`,
+        [OWNED, SETTLE.decided, VERDICT.person, mediator[0]!.id, PERSON.tia, SETTLE.held],
+      );
+    }
     // A job of every standing the page names — the decided case's yield FIRST, so a reader counting every yield finds it.
-    await job(`${SETTLE.decided}:${VERDICT.engine}`, "mediate", "failed", "1, now() - interval '3 hours', null", "mediate job yields — a person's hand", "4 hours");
-    await job(`${SETTLE.held}:${VERDICT.engine}`, "mediate", "failed", "1, now() - interval '2 hours', null", "mediate job yields — a person's hand", "3 hours");
-    await job(`${SETTLE.decided}:${VERDICT.person}`, "mediate", "done", "1, now() - interval '1 hour', null", null, "2 hours");
+    const on = (settlement: string) => (keyed ? settlement : null);
+    await job(`${SETTLE.decided}:${VERDICT.engine}`, "mediate", "failed", "1, now() - interval '3 hours', null", "mediate job yields — a person's hand", "4 hours", on(SETTLE.decided));
+    await job(`${SETTLE.held}:${VERDICT.engine}`, "mediate", "failed", "1, now() - interval '2 hours', null", "mediate job yields — a person's hand", "3 hours", on(SETTLE.held));
+    await job(`${SETTLE.decided}:${VERDICT.person}`, "mediate", "done", "1, now() - interval '1 hour', null", null, "2 hours", on(SETTLE.decided));
     await job("r1a-pages-r1b:failing", "tokenize", "failed", "2, now() - interval '10 minutes', now() + interval '5 minutes'", "NodeUnreachable", "90 minutes");
     await job("r1a-pages-r1b:waiting", "settle", "queued", "0, null, now() + interval '30 seconds'", "the investor's account is not provisioned yet", "30 minutes");
     await owner.query(
@@ -511,7 +622,7 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     expect((await operatorsFile(new Request("http://localhost/console/operators.csv"))).status).toBe(404);
   });
 
-  it("an operator's own page: its facts, its asset with supply, denomination and chain half, the entity gap said, its marketplace, its people with their roles and seats, its jobs — and no way into its desk (stop 5; P-4)", async () => {
+  it("an operator's own page: its facts, its asset with its issuer (R1c), supply, denomination and chain half, its marketplace, its people with their roles and seats, its jobs — and no way into its desk (stop 5; P-4)", async () => {
     as("sam", `/console/operators/${SLUG_R1B.owned}`);
     const html = await operatorPage(SLUG_R1B.owned);
     const seen = words(html);
@@ -523,21 +634,21 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     expect(seen).toContain("R1b Pages Ordinaries");
     expect(seen).toContain("5,000");
     expect(seen).toContain("GBP");
-    // THE CHAIN HALF IN THREE COLUMNS (the founder at the walk): Chain id, Code, Tokenisation — the asset's row, cell by cell.
+    // THE ISSUER BESIDE ITS ASSET (R1c, stop 1 (c): 0066's console read on `legal_entities`), then the chain half in
+    // three columns (the founder at R1b's walk): Chain id, Code, Tokenisation — the asset's row, cell by cell.
     for (const column of OPERATOR_PAGE_WORDS.assetColumns) expect(seen, column).toContain(column);
     const asset = assetRow(html, "R1b Pages Ordinaries");
     expect(asset).toEqual(
       UNDER_GATE
-        ? ["R1b Pages Ordinaries", "5,000", "GBP", `#${ON_CHAIN_SPANS.consolePages.from + 1}`, `ZZ${ON_CHAIN_SPANS.consolePages.from + 1}`, "complete"]
-        : ["R1b Pages Ordinaries", "5,000", "GBP", "—", "—", "not started"],
+        ? ["R1b Pages Ordinaries", "R1b Pages Issuer Ltd", "5,000", "GBP", `#${ON_CHAIN_SPANS.consolePages.from + 1}`, `ZZ${ON_CHAIN_SPANS.consolePages.from + 1}`, "complete"]
+        : ["R1b Pages Ordinaries", "R1b Pages Issuer Ltd", "5,000", "GBP", "—", "—", "not started"],
     );
     expect(seen).not.toContain("not tokenised");
-    expect(seen).toContain(OPERATOR_PAGE_WORDS.issuersGap);
-    expect(seen).not.toContain("R1b Pages Issuer Ltd");
+    expect(seen).not.toContain("issuers not shown yet");
     expect(seen).toContain("R1b Pages Market");
     expect(seen).toContain("issuer on R1b Pages Ordinaries");
-    // A job's reference short, and whole in its hover title.
-    expect(html).toContain('<span title="r1a-pages-r1b:failing">r1a-page…</span>');
+    // A job's SUBJECT short, the whole reference in its hover title, a link to the jobs about it (R1c, stop 1 (a)).
+    expect(html).toContain('<a href="/console/jobs?subject=r1a-pages-r1b" title="r1a-pages-r1b:failing" class="underline underline-offset-4">r1a-page…</a>');
     expect(anchors(html).filter(([href]) => href.startsWith("/o")), "the console reads an operator, it never enters one").toEqual([]);
   });
 
@@ -548,13 +659,13 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     expect(words(await render(async () => ConsoleOperatorNotFound()))).toEqual([OPERATOR_PAGE_WORDS.noOperator]);
   });
 
-  it("the jobs page: every operator's, newest first, the operator named and a link to its page; by state, by kind, by operator, the 24 hours' failures; a yield told apart — awaiting or decided; a wait's reason muted (stop 6; addendum 1, G, N)", async () => {
+  it("the jobs page: every operator's, newest first, the operator named and a link to its page; by state, by kind, by operator, by subject, the 24 hours' failures; a yield read by the hands; a failing job's retry folded into State; a wait's reason muted (stop 6; addendum 1, G, N; R1c, stop 1)", async () => {
     as("sam", "/console/jobs");
     const mine = await jobs({ operator: SLUG_R1B.owned });
-    // EACH ROW'S REFERENCE, WHOLE, FROM ITS CELL'S HOVER TITLE — the cell shows it short (the founder at the walk), and
-    // the planted ids share their first eight characters, so the short form alone could not tell the rows apart.
+    // EACH ROW'S REFERENCE, WHOLE, FROM ITS SUBJECT'S HOVER TITLE — the cell shows the subject short (R1c), and the
+    // planted ids share their first eight characters, so the short form alone could not tell the rows apart.
     const refs = (html: string) =>
-      [...html.matchAll(/<span title="([^"]+)">[^<]*<\/span>/g)]
+      [...html.matchAll(/ title="([^"]+)" class="underline underline-offset-4"/g)]
         .map((match) => match[1] ?? "")
         .filter((title) => title.startsWith(SETTLE.held) || title.startsWith(SETTLE.decided) || title.startsWith("r1a-pages-r1b:"));
     expect(refs(mine)).toEqual([
@@ -565,25 +676,41 @@ describe("R1b — the console's pages in the founder's words and registers", () 
       `${SETTLE.decided}:${VERDICT.engine}`,
     ]);
     const seen = words(mine);
-    // SHORT ON THE PAGE: a mediation's each half's first eight, any other reference's first eight — never the whole.
-    expect(seen).toContain(`${SETTLE.held.slice(0, 8)}…:${VERDICT.engine.slice(0, 8)}…`);
+    // SHORT ON THE PAGE: the subject — a mediation's settlement, its first eight; any other reference's first eight —
+    // never the whole.
+    expect(seen).toContain(`${SETTLE.held.slice(0, 8)}…`);
     expect(seen).toContain("r1a-page…");
     expect(seen).not.toContain(`${SETTLE.held}:${VERDICT.engine}`);
     expect(seen).not.toContain("r1a-pages-r1b:failing");
-    // EVERY CLOCK ON ONE LINE: the Last attempt, Next attempt and Created cells, never wrapped.
+    // EVERY CLOCK ON ONE LINE: the Last attempt and Created cells, never wrapped — Next attempt folded into State (R1c).
     // (The day as `\d\d?`: the money boundary's guard refuses any `{1,n}` count in a regex, rightly — rule 1.)
     expect(mine).toMatch(/<span class="whitespace-nowrap">\d\d? [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}:\d{2} UTC<\/span>/);
-    expect([...mine.matchAll(/<span class="whitespace-nowrap">[^<]*<\/span>/g)].length, "three clocks a row, five rows").toBe(15);
+    const clocks = [...mine.matchAll(/<span class="whitespace-nowrap">(?:—|\d\d? [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}:\d{2} UTC)<\/span>/g)];
+    expect(clocks.length, "two clocks a row, five rows").toBe(10);
     for (const column of JOBS_WORDS.columns) expect(seen, column).toContain(column);
+    expect(seen).not.toContain("Next attempt");
+    expect(seen).not.toContain("Reference");
+    // THE STATE, ITS RETRY FOLDED IN: the failing job's clock, to the second, on one line — the words before it free to
+    // wrap, so the eight columns fit 1280 px (r1c-01 measures the fit; a page test cannot).
+    expect(mine).toMatch(/<span>failed — retry at <span class="whitespace-nowrap">\d{2}:\d{2}:\d{2} UTC<\/span><\/span>/);
+    // THE HANDS DECIDE (addendum 1, A): under the gate the decided case's yield stepped aside for a person's decision,
+    // and the held case's awaits one; off the gate the plant is jobs alone — no settlement to key — and both await.
     expect(seen).toContain(JOBS_WORDS.standings.awaiting);
-    expect(seen).toContain(JOBS_WORDS.standings.decided);
+    if (UNDER_GATE) expect(seen).toContain(JOBS_WORDS.standings.decided);
+    else expect(seen).not.toContain(JOBS_WORDS.standings.decided);
     expect(seen).toContain(JOBS_WORDS.standings.failed);
     expect(seen).toContain("NodeUnreachable");
-    expect(mine).toMatch(/<span class="text-neutral-600">waiting — the investor&#x27;s account is not provisioned yet<\/span>/);
+    expect(mine).toMatch(/<span class="\[overflow-wrap:anywhere\] text-neutral-600">waiting — the investor&#x27;s account is not provisioned yet<\/span>/);
     expect(anchors(mine)).toContainEqual([`/console/operators/${SLUG_R1B.owned}`, NAME_R1B.owned]);
     expect(anchors(mine).filter(([href]) => href.startsWith("/o")), "the console never enters an operator").toEqual([]);
 
-    expect(refs(await jobs({ operator: SLUG_R1B.owned, state: "awaiting" }))).toEqual([`${SETTLE.held}:${VERDICT.engine}`]);
+    expect(refs(await jobs({ operator: SLUG_R1B.owned, state: "awaiting" }))).toEqual(
+      UNDER_GATE ? [`${SETTLE.held}:${VERDICT.engine}`] : [`${SETTLE.held}:${VERDICT.engine}`, `${SETTLE.decided}:${VERDICT.engine}`],
+    );
+    // THE FIFTH FILTER (R1c, stop 1 (a)): a subject's link lists every job about it — the decided case's yield and its
+    // decision's own job — and a subject's link is on the page.
+    expect(anchors(mine).map(([href]) => href)).toContain(`/console/jobs?subject=${SETTLE.decided}`);
+    expect(refs(await jobs({ subject: SETTLE.decided }))).toEqual([`${SETTLE.decided}:${VERDICT.person}`, `${SETTLE.decided}:${VERDICT.engine}`]);
     expect(refs(await jobs({ operator: SLUG_R1B.owned, state: "failed" })), "a yield is not a failing job").toEqual(["r1a-pages-r1b:failing"]);
     expect(refs(await jobs({ operator: SLUG_R1B.owned, kind: "settle" }))).toEqual(["r1a-pages-r1b:waiting"]);
     expect(refs(await jobs({ operator: SLUG_R1B.owned, failures: "24h" }))).toEqual(["r1a-pages-r1b:failing"]);
@@ -592,5 +719,315 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     expect(anchors(mine).map(([href]) => href)).toContain(`/console/jobs?operator=${SLUG_R1B.owned}&failures=24h`);
     // An operator nobody holds lists nothing — never every job.
     expect(words(await jobs({ operator: "r1a-pages-nobody" }))).toContain(JOBS_WORDS.none);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * R1c — THE PLATFORM SEATS' PAGES (the order's stop 3; the brief's 2.1, 2.3):
+ * the register, *Grant a seat* and *Revoke*, each act driven through its own
+ * form — the revoke form's hidden seat read from the page's own markup, never
+ * supplied by the test (CLAUDE.md workflow 3) — and each refusal found on the
+ * page it lands on. Sam holds this file's one seat; Tia, an operator's owner,
+ * is granted one and has it revoked; Max holds none. Everything written here
+ * is this file's (`…@r1a-pages.invalid`), swept with it.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("R1c — the platform seats' pages: the register, Grant a seat, Revoke — each act through its own form", () => {
+  const seatsPage = (query: Query = {}) => render(() => ConsoleSeatsPage({ searchParams: Promise.resolve(query) }));
+  const grantPage = (query: Query = {}) => render(() => GrantSeatPage({ searchParams: Promise.resolve(query) }));
+  const revokePage = (seatId: string, query: Query = {}) =>
+    render(() => RevokeSeatPage({ params: Promise.resolve({ seatId }), searchParams: Promise.resolve(query) }));
+  /** An action driven with a form's fields, as a browser posts them — where it sent the person. */
+  async function act(action: (form: FormData) => Promise<void>, fields: Record<string, string>): Promise<string> {
+    const body = new FormData();
+    for (const [name, value] of Object.entries(fields)) body.set(name, value);
+    try {
+      await action(body);
+    } catch (cause) {
+      const match = /^NEXT_REDIRECT (.+)$/.exec(cause instanceof Error ? cause.message : String(cause));
+      if (match) return match[1] as string;
+      throw cause;
+    }
+    throw new Error("the action returned instead of redirecting");
+  }
+  /** A hidden field's value, read from the rendered form — the form's own part, never the test's. */
+  const hidden = (html: string, name: string): string => {
+    const match = new RegExp(`<input type="hidden" name="${name}" value="([^"]*)"`).exec(html);
+    if (!match) throw new Error(`the form carries no hidden ${name}`);
+    return match[1] as string;
+  };
+  const seatOf = async (userId: string) =>
+    (await owner.query<{ id: string; revoked_at: Date | null; revoked_by: string | null; revoke_note: string | null; granted_by: string | null; note: string }>(
+      `select id, revoked_at, revoked_by, revoke_note, granted_by, note from platform_seats where user_id = $1 order by granted_at desc, id`,
+      [userId],
+    )).rows;
+  const REASON = "the R1c pages test grants it";
+
+  it("the register as Sam reads it: his own seat live — *your seat*, no Revoke — and the way to grant one; the menu's fifth word", async () => {
+    as("sam", "/console/seats");
+    const html = await seatsPage();
+    expect(html).toMatch(new RegExp(`<h1[^>]*>${SEATS_WORDS.title}</h1>`));
+    expect(anchors(html)).toContainEqual(["/console/seats/new", SEATS_WORDS.grant]);
+    for (const column of SEATS_WORDS.columns) expect(words(html), column).toContain(column);
+    expect(words(html)).toContain(SEATS_WORDS.yours);
+    const [mine] = await seatOf(PERSON.sam);
+    expect(anchors(html).map(([href]) => href)).not.toContain(`/console/seats/${mine!.id}/revoke`);
+    // The menu's fifth word, marked as the page the reader is on.
+    const menu = (await shellAround(<main>the page</main>)).split("</details>")[1] ?? "";
+    expect(menu).toMatch(new RegExp(`<span aria-current="page"[^>]*>${CONSOLE_WORDS.seats}</span>`));
+  });
+
+  it("Grant a seat: each refusal by name, on the form it came from, writing nothing — then the grant, its banner, the seat live with its granter and its reason, and a second grant refused", async () => {
+    as("sam", "/console/seats/new");
+    expect(words(await grantPage())).toContain(SEATS_WORDS.form.submit);
+    const before = await seatOf(PERSON.tia);
+    expect(await act(grantSeat, { email: "not an address", reason: REASON })).toBe("/console/seats/new?msg=platform_seat_email_invalid");
+    expect(await act(grantSeat, { email: EMAIL.tia, reason: "too short" })).toBe("/console/seats/new?msg=platform_seat_reason_too_short");
+    expect(words(await grantPage({ msg: "platform_seat_reason_too_short" }))).toContain(CONSOLE_MESSAGES.platform_seat_reason_too_short);
+    expect(await seatOf(PERSON.tia), "a refusal writes nothing").toEqual(before);
+
+    expect(await act(grantSeat, { email: ` ${EMAIL.tia.toUpperCase()} `, reason: `  ${REASON}  ` })).toBe("/console/seats?msg=platform_seat_granted");
+    const [granted] = await seatOf(PERSON.tia);
+    expect(granted).toMatchObject({ granted_by: PERSON.sam, note: REASON, revoked_at: null });
+    const html = await seatsPage({ msg: "platform_seat_granted" });
+    expect(words(html)).toContain(CONSOLE_MESSAGES.platform_seat_granted);
+    expect(anchors(html)).toContainEqual([`/console/seats/${granted!.id}/revoke`, SEATS_WORDS.revoke]);
+    expect(await act(grantSeat, { email: EMAIL.tia, reason: REASON })).toBe("/console/seats/new?msg=platform_seat_already_seated");
+  });
+
+  it("Revoke, through the page's own form: the reason's floor refused on the act page; the revocation, its banner, its person, clock and reason on the row; the same post again *not live*", async () => {
+    as("sam");
+    const [live] = await seatOf(PERSON.tia);
+    const page = await revokePage(live!.id);
+    expect(words(page)).toContain(SEATS_WORDS.revokeForm.submit);
+    const seatId = hidden(page, "seatId");
+    expect(await act(revokeSeat, { seatId, reason: "short" })).toBe(`/console/seats/${seatId}/revoke?msg=platform_seat_reason_too_short`);
+    expect((await seatOf(PERSON.tia))[0]?.revoked_at, "nothing written").toBeNull();
+    expect(await act(revokeSeat, { seatId, reason: "the R1c pages test revokes it" })).toBe("/console/seats?msg=platform_seat_revoked");
+    expect((await seatOf(PERSON.tia))[0]).toMatchObject({ revoked_by: PERSON.sam, revoke_note: "the R1c pages test revokes it" });
+    const html = await seatsPage();
+    expect(anchors(html).map(([href]) => href)).not.toContain(`/console/seats/${seatId}/revoke`);
+    expect(words(html)).toContain("the R1c pages test revokes it");
+    expect(await act(revokeSeat, { seatId, reason: "the R1c pages test revokes it" })).toBe("/console/seats?msg=platform_seat_not_live");
+    // A revoked seat's act page sends the reader to the register, saying why.
+    expect(await revokePage(seatId)).toBe("NEXT_REDIRECT /console/seats?msg=platform_seat_not_live");
+  });
+
+  it("Sam's own seat: its act page says why there is no form — and a crafted post is refused by name, writing nothing (own_seat)", async () => {
+    as("sam");
+    const [mine] = await seatOf(PERSON.sam);
+    const page = await revokePage(mine!.id);
+    expect(words(page)).toContain(CONSOLE_MESSAGES.platform_seat_own_seat);
+    expect(page).not.toContain('name="seatId"');
+    expect(await act(revokeSeat, { seatId: mine!.id, reason: "a crafted post of my own" })).toBe(`/console/seats/${mine!.id}/revoke?msg=platform_seat_own_seat`);
+    expect((await seatOf(PERSON.sam))[0]?.revoked_at).toBeNull();
+    expect(await revokePage("c0a502e0-00ff-4000-8000-000000000000")).toBe("NEXT_NOT_FOUND");
+    expect(words(await render(async () => RevokeSeatNotFound()))).toEqual([SEATS_WORDS.noSeat]);
+  });
+
+  it("Max, with no seat: every seats page the one 404, and a crafted grant writes nothing", async () => {
+    as("max");
+    expect(await seatsPage()).toBe("NEXT_NOT_FOUND");
+    expect(await grantPage()).toBe("NEXT_NOT_FOUND");
+    const [mine] = await seatOf(PERSON.sam);
+    expect(await revokePage(mine!.id)).toBe("NEXT_NOT_FOUND");
+    expect(await act(grantSeat, { email: EMAIL.max, reason: REASON })).toBe("/console/seats/new");
+    expect(await seatOf(PERSON.max)).toEqual([]);
+    expect(words(await render(async () => RevokeSeatNotFound()))).toEqual([NO_PLATFORM_SEAT]);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * R1c — THE OPERATOR INVITATION'S PAGES AND ROUTES (the order's stops 4 and
+ * 8): Invite an operator and its refusals; A REFUSED FORM KEEPS WHAT WAS
+ * TYPED, New operator's and the invitation's, from the draft cookie and
+ * never the URL — a fresh visit opening empty with a draft held (the decoy);
+ * the invitations page and the link's mask, the token in no markup; the
+ * one-shot link route; withdraw through its own form; and the invitee's two
+ * routes. Each act driven through its own form, a hidden field read from the
+ * page's own markup. Everything written here is this file's
+ * (`r1a-pages-…`, `…@r1a-pages.invalid`), swept with it.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("R1c — the operator invitation's pages and routes, and the forms that keep what was typed", () => {
+  const invitePage = (query: Query = {}) => render(() => InviteOperatorPage({ searchParams: Promise.resolve(query) }));
+  const invitationsPage = (query: Query = {}) => render(() => ConsoleInvitationsPage({ searchParams: Promise.resolve(query) }));
+  const withdrawPage = (invitationId: string, query: Query = {}) =>
+    render(() => WithdrawInvitationPage({ params: Promise.resolve({ invitationId }), searchParams: Promise.resolve(query) }));
+  async function act(action: (form: FormData) => Promise<void>, fields: Record<string, string>): Promise<string> {
+    const body = new FormData();
+    for (const [name, value] of Object.entries(fields)) body.set(name, value);
+    try {
+      await action(body);
+    } catch (cause) {
+      const match = /^NEXT_REDIRECT (.+)$/.exec(cause instanceof Error ? cause.message : String(cause));
+      if (match) return match[1] as string;
+      throw cause;
+    }
+    throw new Error("the action returned instead of redirecting");
+  }
+  /** A route's Set-Cookie headers applied to the jar, as a browser applies them: a value stored, an emptied one gone. */
+  function applySetCookies(response: Response): void {
+    for (const header of response.headers.getSetCookie()) {
+      const [pair] = header.split(";");
+      const at = (pair ?? "").indexOf("=");
+      const name = (pair ?? "").slice(0, at).replace(/^__Host-/, "");
+      const value = (pair ?? "").slice(at + 1);
+      if (value === "" || /max-age=0/i.test(header)) who.jar.delete(name);
+      else who.jar.set(name, value);
+    }
+  }
+  /**
+   * Every input's value and every textarea's text the form renders — what the person sees in each field. An input is
+   * found by its `name` wherever it sits in the tag: React renders `name` and `value` last, after the attributes written
+   * before them, so a pattern that expects `name` first finds nothing and reads every field as empty.
+   */
+  const inputValue = (html: string, name: string): string => {
+    const tag = (html.match(/<input\b[^>]*>/g) ?? []).find((t) => t.includes(` name="${name}"`));
+    return (tag && / value="([^"]*)"/.exec(tag)?.[1]) ?? "";
+  };
+  const textareaText = (html: string, name: string): string =>
+    [...html.matchAll(/<textarea\b([^>]*)>([^<]*)<\/textarea>/g)].find((m) => (m[1] ?? "").includes(`name="${name}"`))?.[2] ?? "";
+  const fieldValues = (html: string) => ({
+    name: inputValue(html, "name"),
+    slug: inputValue(html, "slug"),
+    ownerEmail: inputValue(html, "ownerEmail"),
+    note: textareaText(html, "note"),
+  });
+  const TYPED = { name: "R1c Pages Typed Ltd", slug: "new", ownerEmail: "typed-owner@r1a-pages.invalid", note: "what the founder typed" };
+  const EMPTY = { name: "", slug: "", ownerEmail: "", note: "" };
+
+  it("New operator, refused: the slug `new` refused by name — and the form holds what was typed; a fresh visit, the draft still held, opens empty; a success clears it", async () => {
+    who.jar.clear();
+    as("sam", "/console/operators/new");
+    expect(await post(TYPED)).toBe("/console/operators/new?msg=operator_slug_reserved");
+    const refused = await newOperator({ msg: "operator_slug_reserved" });
+    expect(words(refused)).toContain(CONSOLE_MESSAGES.operator_slug_reserved);
+    expect(fieldValues(refused)).toEqual(TYPED);
+    // THE DECOY: the draft is still in the jar; a visit with no message opens every field empty — and so does a visit
+    // whose message is another page's banner, not this form's refusal (addendum 1, F).
+    expect(who.jar.has("fiamora_form_draft")).toBe(true);
+    expect(fieldValues(await newOperator())).toEqual(EMPTY);
+    expect(fieldValues(await newOperator({ msg: "operator_invitation_created" }))).toEqual(EMPTY);
+    // NO VALUE TRAVELS IN A URL: the address the action sent the person to carries the code alone.
+    expect(await post(TYPED)).not.toContain("typed-owner");
+    // A success clears the draft for a later visit.
+    expect(await post({ ...TYPED, slug: "r1a-pages-typed" })).toBe("/console/operators?created=r1a-pages-typed");
+    expect(who.jar.has("fiamora_form_draft")).toBe(false);
+  });
+
+  it("Invite an operator: the operators page's way to it; its refusals by name with the form kept — a reserved slug, a slug an operator holds — writing nothing", async () => {
+    who.jar.clear();
+    as("sam", "/console/operators");
+    expect(anchors(await operators())).toContainEqual(["/console/operators/invite", CONSOLE_WORDS.inviteOperator]);
+    as("sam", "/console/operators/invite");
+    expect(words(await invitePage())).toContain(INVITATIONS_WORDS.form.submit);
+    const before = (await owner.query(`select count(*)::int as n from operator_invitations where slug like 'r1a-pages-%' or slug = 'new'`)).rows[0].n;
+    expect(await act(issueInvitation, { ...TYPED, slug: "join" })).toBe("/console/operators/invite?msg=operator_slug_reserved");
+    expect(fieldValues(await invitePage({ msg: "operator_slug_reserved" }))).toEqual({ ...TYPED, slug: "join" });
+    expect(await act(issueInvitation, { ...TYPED, slug: SLUG.one })).toBe("/console/operators/invite?msg=operator_slug_taken");
+    expect(words(await invitePage({ msg: "operator_slug_taken" }))).toContain(CONSOLE_MESSAGES.operator_slug_taken);
+    expect((await owner.query(`select count(*)::int as n from operator_invitations where slug like 'r1a-pages-%' or slug = 'new'`)).rows[0].n).toBe(before);
+    // THE DECOY again, for this form: a draft held, no message — or another page's banner — every field empty.
+    expect(fieldValues(await invitePage())).toEqual(EMPTY);
+    expect(fieldValues(await invitePage({ msg: "platform_seat_granted" }))).toEqual(EMPTY);
+  });
+
+  it("issued: the invitations page with its banner, the link's MASK and the way to the route — the token in no markup; the route shows it once, then never again; the operators page counts it pending", async () => {
+    who.jar.clear();
+    as("sam", "/console/operators/invite");
+    const landed = await act(issueInvitation, { name: "R1c Pages Invited Ltd", slug: "r1a-pages-invited", ownerEmail: "invited-owner@r1a-pages.invalid", note: "" });
+    expect(landed).toBe("/console/invitations?msg=operator_invitation_created");
+    const link = who.jar.get("fiamora_operator_link") ?? "";
+    const token = link.split(":")[1] ?? "";
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const html = await invitationsPage({ msg: "operator_invitation_created" });
+    expect(words(html)).toContain(CONSOLE_MESSAGES.operator_invitation_created);
+    expect(words(html).join(" ")).toContain(`${INVITATIONS_WORDS.mask} invited-owner@r1a-pages.invalid ${INVITATIONS_WORDS.maskTail}`);
+    expect(anchors(html)).toContainEqual(["/console/operator-link", INVITATIONS_WORDS.showLink]);
+    expect(html, "the page holds no token").not.toContain(token);
+    expect(words(html)).toContain("r1a-pages-invited");
+    as("sam", "/console/operators");
+    expect(words(await operators())).toContain(pendingInvitationsLine(1));
+
+    // THE ROUTE: once — the owner's address and the link — then the cookie cleared, and asked again, gone.
+    const first = await operatorLink(new NextRequest("http://localhost:3000/console/operator-link"));
+    const shown = await first.text();
+    expect(shown).toContain("invited-owner@r1a-pages.invalid");
+    expect(shown).toContain(`/o/join/operator?invite=${token}`);
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    applySetCookies(first);
+    expect(who.jar.has("fiamora_operator_link")).toBe(false);
+    const again = await (await operatorLink(new NextRequest("http://localhost:3000/console/operator-link"))).text();
+    expect(again).toContain(INVITATIONS_WORDS.linkGone);
+    expect(again).not.toContain(token);
+  });
+
+  it("the invitee's routes: the link stores the hop and sends on to the redeem; signed out, to sign-in marked operator; signed in as another address, refused on the chooser and the hop spent; as the owner, the operator made and the desk landed on", async () => {
+    who.jar.clear();
+    as("sam");
+    await act(issueInvitation, { name: "R1c Pages Redeemed Ltd", slug: "r1a-pages-redeemed", ownerEmail: EMAIL.tia, note: "" });
+    const token = (who.jar.get("fiamora_operator_link") ?? "").split(":")[1] ?? "";
+    who.jar.clear();
+    as(null);
+    const landing = await operatorJoin(new NextRequest(`http://localhost:3000/o/join/operator?invite=${token}`));
+    expect([landing.status, landing.headers.get("location")]).toEqual([303, "http://localhost:3000/o/join/operator/redeem"]);
+    applySetCookies(landing);
+    expect(who.jar.get("fiamora_operator_hop")).toBe(token);
+    const signedOut = await operatorRedeem(new NextRequest("http://localhost:3000/o/join/operator/redeem"));
+    expect(signedOut.headers.get("location")).toBe("http://localhost:3000/sign-in?flow=operator");
+    // Another address: the chooser's sentence, nothing made, the hop spent.
+    as("max");
+    const refused = await operatorRedeem(new NextRequest("http://localhost:3000/o/join/operator/redeem"));
+    expect(refused.headers.get("location")).toBe("http://localhost:3000/o?msg=operator_link_address");
+    applySetCookies(refused);
+    expect(who.jar.has("fiamora_operator_hop")).toBe(false);
+    expect((await owner.query(`select count(*)::int as n from tenants where slug = 'r1a-pages-redeemed'`)).rows[0].n).toBe(0);
+    // No hop: no invitation being redeemed.
+    expect((await operatorRedeem(new NextRequest("http://localhost:3000/o/join/operator/redeem"))).headers.get("location")).toBe(
+      "http://localhost:3000/o?msg=operator_link_none",
+    );
+    // The owner, through the link again: the operator made, its desk.
+    applySetCookies(await operatorJoin(new NextRequest(`http://localhost:3000/o/join/operator?invite=${token}`)));
+    as("tia");
+    const made = await operatorRedeem(new NextRequest("http://localhost:3000/o/join/operator/redeem"));
+    expect(made.headers.get("location")).toBe("http://localhost:3000/o/r1a-pages-redeemed/desk");
+    // The operators page lists it, made by Sam through an invitation.
+    as("sam", "/console/operators");
+    expect(words(await operators({ q: "r1a-pages-redeemed" })).join(" ")).toContain(`by Sam P., ${CREATED_WORDS.throughInvitation}`);
+  });
+
+  it("withdraw, through its own form: the reason's floor on the act page; the withdrawal and its banner; the row under Withdrawn; the same post again not_pending", async () => {
+    who.jar.clear();
+    as("sam");
+    await act(issueInvitation, { name: "R1c Pages Withdrawn Ltd", slug: "r1a-pages-withdrawn", ownerEmail: "withdrawn-owner@r1a-pages.invalid", note: "" });
+    const { rows } = await owner.query<{ id: string }>(`select id from operator_invitations where slug = 'r1a-pages-withdrawn'`);
+    const page = await withdrawPage(rows[0]!.id);
+    expect(words(page)).toContain(INVITATIONS_WORDS.withdrawForm.submit);
+    const invitationId = /<input type="hidden" name="invitationId" value="([^"]*)"/.exec(page)?.[1] ?? "";
+    expect(invitationId).toBe(rows[0]!.id);
+    expect(await act(withdrawInvitation, { invitationId, reason: "short" })).toBe(`/console/invitations/${invitationId}/withdraw?msg=operator_invitation_reason_too_short`);
+    expect(await act(withdrawInvitation, { invitationId, reason: "the firm chose another platform" })).toBe("/console/invitations?msg=operator_invitation_withdrawn");
+    // ITS LINK, STILL IN THE COOKIE FROM THE ISSUE, IS SHOWN NO MORE (the review pass): a withdrawn invitation opens nothing.
+    expect(who.jar.has("fiamora_operator_link")).toBe(true);
+    expect(await (await operatorLink(new NextRequest("http://localhost:3000/console/operator-link"))).text()).toContain(INVITATIONS_WORDS.linkGone);
+    const html = await invitationsPage();
+    const withdrawn = html.slice(html.indexOf(`aria-label="${INVITATIONS_WORDS.groups.withdrawn}"`));
+    expect(words(withdrawn).join(" ")).toContain("the firm chose another platform");
+    expect(await act(withdrawInvitation, { invitationId, reason: "the firm chose another platform" })).toBe("/console/invitations?msg=operator_invitation_not_pending");
+    expect(await withdrawPage(invitationId)).toBe("NEXT_REDIRECT /console/invitations?msg=operator_invitation_not_pending");
+    expect(await withdrawPage("c0a502e0-00ee-4000-8000-000000000000")).toBe("NEXT_NOT_FOUND");
+  });
+
+  it("Max, with no seat: the invite page, the invitations page and the withdraw page the one 404; a crafted issue writes nothing; the link route shows nothing", async () => {
+    who.jar.clear();
+    as("max");
+    expect(await invitePage()).toBe("NEXT_NOT_FOUND");
+    expect(await invitationsPage()).toBe("NEXT_NOT_FOUND");
+    // A real pending invitation's own act page — the 404 is the seat's, not the address's.
+    const pending = (await owner.query<{ id: string }>(`select id from operator_invitations where slug = 'r1a-pages-invited' and state = 'pending'`)).rows[0]!.id;
+    expect(await withdrawPage(pending)).toBe("NEXT_NOT_FOUND");
+    const before = (await owner.query(`select count(*)::int as n from operator_invitations where slug like 'r1a-pages-%'`)).rows[0].n;
+    expect(await act(issueInvitation, { name: "R1c Pages Crafted Ltd", slug: "r1a-pages-crafted-invite", ownerEmail: EMAIL.max, note: "" })).toBe("/console/operators/invite");
+    expect((await owner.query(`select count(*)::int as n from operator_invitations where slug like 'r1a-pages-%'`)).rows[0].n).toBe(before);
+    expect(await (await operatorLink(new NextRequest("http://localhost:3000/console/operator-link"))).text()).toContain(INVITATIONS_WORDS.linkGone);
   });
 });

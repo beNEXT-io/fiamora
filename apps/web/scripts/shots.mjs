@@ -316,6 +316,19 @@ if (R1A_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=r1a is the plain fixture's:
  */
 const R1B_RUN = process.env.SHOTS_SET === "r1b";
 if (R1B_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=r1b is the plain fixture's: unset SHOTS_CHAIN — the console's pictures plant their own chain rows");
+/**
+ * R1c — A SET OF ITS OWN (the order's stop 10): `SHOTS_SET=r1c` on the PLAIN fixture takes six, as Sam F. — the jobs
+ * page with Subject and State on Halford Demo's planted world: a tokenize done, a tokenize failed with its retry's
+ * clock, and a held case and a decided case on real settlements and hands (r1c-01; addendum 1, A); Halford Demo's page with the Issuer column
+ * (r1c-02); custody, an issuer account registered and one not and asset B under the platform's seat planted for it
+ * (r1c-03); the seats, a colleague's seat granted and revoked planted beside Sam's (r1c-04); the invite form (r1c-05);
+ * and the invitations page with one pending, planted (r1c-06). Every plant taken back after its picture, at the run's
+ * start and in its finally, into `docs/gates/r1c/`. R1b's set stays as history, not re-run, as R1a's does: its r1b-04
+ * reads the issuers' gap R1c retired, and its r1b-05 stands jobs on no settlement, which the hands' predicate reads
+ * otherwise — the hands are planted here, in R1c's own jobs picture (addendum 1, A).
+ */
+const R1C_RUN = process.env.SHOTS_SET === "r1c";
+if (R1C_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=r1c is the plain fixture's: unset SHOTS_CHAIN — the console's pictures plant their own chain rows");
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
   : path.resolve(
@@ -339,7 +352,9 @@ const OUT = process.env.SHOTS_OUT
                   ? ["r1a"]
                   : R1B_RUN
                     ? ["r1b"]
-                    : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
+                    : R1C_RUN
+                      ? ["r1c"]
+                      : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
     );
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
@@ -4298,6 +4313,392 @@ const R1B_PEOPLE = [
   },
 ];
 
+/* ------------------------------------------------------------------ */
+/* R1c — the console's third part (the order's stop 10)                */
+/* ------------------------------------------------------------------ */
+
+/** R1c's plants take their ids from one group of the fixture's namespace, `00c1`, which nothing else uses (rule 27). */
+const r1cId = (n) => `de5cf1a7-00c1-4000-8000-${n.padStart(12, "0")}`;
+/** A public key's 32 bytes, made from its label — a picture's key, never a key anything signs with. */
+const r1cKey = (label) => createHash("sha256").update(`r1c-shots ${label}`).digest();
+/** Halford Demo's id and the named rows of it a plant hangs from — the fixture's, by name. */
+async function r1cHalford(client, table, column, names) {
+  const { rows } = await client.query(
+    `select x.id, x.tenant_id, x.${column} as name from ${table} x join tenants t on t.id = x.tenant_id where t.slug = 'halford-demo' and x.${column} = any($1)`,
+    [names],
+  );
+  assert(rows.length === names.length, `halford-demo holds ${rows.length} of ${names.join(", ")} in ${table} — is the fixture planted?`);
+  return Object.fromEntries(rows.map((row) => [row.name, row]));
+}
+
+/**
+ * r1c-01's WORLD ON HALFORD DEMO (stop 1; addendum 1, A — the planters on real settlements and hands): a tokenize on A,
+ * done — its Subject the asset's name; a tokenize on B, failed with a retry scheduled — its State the retry's clock;
+ * and two cases on B, each a pending settlement with its engine's `mediate` yielded to a person's hand: the HELD case a
+ * hold (awaiting a mediator), the DECIDED case a decision, with its verdict and its own `mediate` queued (stepped aside
+ * — decided). Every mediate job keyed on its settlement, as both writers key one; the hands Priya's, on her mediator
+ * seat on B; B's chain row planted for the settlements to name, unconfirmed. Removed child first, and asked after.
+ */
+const R1C_JOBS = {
+  done: r1cId("1"),
+  retry: r1cId("2"),
+  heldYield: r1cId("3"),
+  decidedYield: r1cId("4"),
+  decision: r1cId("5"),
+  held: r1cId("a1"),
+  decided: r1cId("a2"),
+  engine: r1cId("b1"),
+  verdict: r1cId("b2"),
+  chainAsset: r1cId("f1"),
+  code: "R1CSHOT2",
+};
+const R1C_SETTLEMENTS = [R1C_JOBS.held, R1C_JOBS.decided];
+const r1cYieldLine = (job, settlement, datum) =>
+  `mediate job ${job} yields — a person's hand on settlement ${settlement} (${datum}); verdict ${R1C_JOBS.engine} not linked, nothing signed, never retried`;
+async function plantR1cJobs() {
+  await withDatabase(async (client) => {
+    const assets = await r1cHalford(client, "assets", "name", [A, B]);
+    const tenant = assets[A].tenant_id;
+    const { rows: held } = await client.query(`select count(*)::int as n from chain_assets where asset_id = $1`, [assets[B].id]);
+    assert(held[0].n === 0, `${B} has a chain row here already — r1c-01 plants none beside a real one`);
+    const { rows: seat } = await client.query(
+      `select s.id, s.user_id from seats s join users u on u.id = s.user_id
+        where s.tenant_id = $1 and s.asset_id = $2 and s.role = 'mediator' and s.revoked_at is null and u.email = 'priya@halford.demo'`,
+      [tenant, assets[B].id],
+    );
+    assert(seat.length === 1, `no live mediator seat of Priya's on ${B} for r1c-01's hands — is the fixture planted?`);
+    await client.query(`insert into chain_assets (id, tenant_id, asset_id, code, supply) values ($1, $2, $3, $4, 1000)`, [
+      R1C_JOBS.chainAsset, tenant, assets[B].id, R1C_JOBS.code,
+    ]);
+    await client.query(
+      `insert into chain_settlements (id, tenant_id, origin, chain_asset_id, domain_state) values ($1, $3, 'external', $4, 'pending'), ($2, $3, 'external', $4, 'pending')`,
+      [R1C_JOBS.held, R1C_JOBS.decided, tenant, R1C_JOBS.chainAsset],
+    );
+    await client.query(
+      `insert into verdicts (id, tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference)
+       values ($1, $2, $3, 'INVEST', true, '[]'::jsonb, 'r1c-shots.1', '{}'::jsonb, 'r1c-01:decision')`,
+      [R1C_JOBS.verdict, tenant, seat[0].user_id],
+    );
+    // The gateway writes the hold's clock to the second (`SecondsFormat::Secs`).
+    const holdUntil = `${new Date(Date.now() + 22 * 3600_000).toISOString().slice(0, 19)}Z`;
+    await client.query(
+      `insert into chain_mediation_hands (tenant_id, settlement_id, kind, verdict_id, until, seat_id, user_id)
+       values ($1, $2, 'decision', $3, null, $4, $5), ($1, $6, 'hold', null, $7, $4, $5)`,
+      [tenant, R1C_JOBS.decided, R1C_JOBS.verdict, seat[0].id, seat[0].user_id, R1C_JOBS.held, holdUntil],
+    );
+    await client.query(
+      `insert into chain_jobs (id, tenant_id, kind, domain_ref, params, state, attempts, last_attempt_at, next_attempt_at, last_error, settlement_id, created_at)
+       values ($1, $2, 'tokenize', $3, '{}', 'done', 1, now() - interval '2 hours', null, null, null, now() - interval '2 hours 5 minutes'),
+              ($4, $2, 'tokenize', $5, '{}', 'failed', 2, now() - interval '4 minutes', now() + interval '11 minutes', 'rpc_unavailable', null, now() - interval '40 minutes'),
+              ($6, $2, 'mediate', $7, $8, 'failed', 1, now() - interval '30 minutes', null, $9, $10, now() - interval '35 minutes'),
+              ($11, $2, 'mediate', $12, $8, 'failed', 1, now() - interval '25 minutes', null, $13, $14, now() - interval '28 minutes'),
+              ($15, $2, 'mediate', $16, $17, 'queued', 0, null, null, null, $14, now() - interval '2 minutes')`,
+      [
+        R1C_JOBS.done, tenant, assets[A].id,
+        R1C_JOBS.retry, assets[B].id,
+        R1C_JOBS.heldYield, `${R1C_JOBS.held}:${R1C_JOBS.engine}`, { verdictId: R1C_JOBS.engine, outcome: "approved" },
+        r1cYieldLine(R1C_JOBS.heldYield, R1C_JOBS.held, `hold until ${holdUntil}`), R1C_JOBS.held,
+        R1C_JOBS.decidedYield, `${R1C_JOBS.decided}:${R1C_JOBS.engine}`,
+        r1cYieldLine(R1C_JOBS.decidedYield, R1C_JOBS.decided, `decision ${R1C_JOBS.verdict}`), R1C_JOBS.decided,
+        R1C_JOBS.decision, `${R1C_JOBS.decided}:${R1C_JOBS.verdict}`, { verdictId: R1C_JOBS.verdict, outcome: "approved" },
+      ],
+    );
+  });
+  log("planted r1c-01's world on halford-demo — two tokenize jobs; a held case and a decided case on real settlements and hands");
+}
+async function removeR1cJobs() {
+  return withDatabase(async (client) => {
+    const ids = [R1C_JOBS.done, R1C_JOBS.retry, R1C_JOBS.heldYield, R1C_JOBS.decidedYield, R1C_JOBS.decision];
+    let removed = 0;
+    for (const [sql, params] of [
+      [`delete from chain_mediation_hands where settlement_id = any($1)`, [R1C_SETTLEMENTS]],
+      [`delete from chain_jobs where id = any($1) or settlement_id = any($2)`, [ids, R1C_SETTLEMENTS]],
+      [`delete from chain_settlements where id = any($1)`, [R1C_SETTLEMENTS]],
+      [`delete from verdicts where id = $1`, [R1C_JOBS.verdict]],
+      [`delete from chain_assets where id = $1 or code = $2`, [R1C_JOBS.chainAsset, R1C_JOBS.code]],
+    ]) {
+      removed += (await client.query(sql, params)).rowCount ?? 0;
+    }
+    const { rows } = await client.query(
+      `select (select count(*) from chain_jobs where id = any($1) or settlement_id = any($2) or split_part(domain_ref, ':', 1) = any($3))::int
+            + (select count(*) from chain_settlements where id = any($2))::int
+            + (select count(*) from chain_assets where id = $4 or code = $5)::int as n`,
+      [ids, R1C_SETTLEMENTS, R1C_SETTLEMENTS, R1C_JOBS.chainAsset, R1C_JOBS.code],
+    );
+    assert(rows[0].n === 0, `r1c-01's world outlived its picture: ${rows[0].n} row(s) by their ids, its settlements or its code`);
+    return removed;
+  });
+}
+
+/**
+ * r1c-03's CUSTODY (stop 2): on the plain fixture no account exists, so the picture plants Riverside's issuer account
+ * registered and Walkthrough's not, and B under the platform's seat — its chain row and seat 0, mediator and auditor,
+ * at a chain id nothing else here holds. Planted only where B has no chain row; removed by id, asked after by id, by
+ * B and by the two entities.
+ */
+const R1C_CUSTODY = { riverside: r1cId("c1"), walkthrough: r1cId("c2"), chainAsset: r1cId("c3"), seat: r1cId("c4"), onChainAssetId: 41, code: "R1CSHOT1" };
+async function plantR1cCustody() {
+  await withDatabase(async (client) => {
+    const entities = await r1cHalford(client, "legal_entities", "legal_name", [RIVERSIDE, WALKTHROUGH]);
+    const asset = (await r1cHalford(client, "assets", "name", [B]))[B];
+    const { rows } = await client.query(`select count(*)::int as n from chain_assets where asset_id = $1 or on_chain_asset_id = $2`, [asset.id, R1C_CUSTODY.onChainAssetId]);
+    assert(rows[0].n === 0, `${B} has a chain row here already, or chain id ${R1C_CUSTODY.onChainAssetId} is held — r1c-03 plants none beside a real one`);
+    for (const [id, name, registered] of [
+      [R1C_CUSTODY.riverside, RIVERSIDE, true],
+      [R1C_CUSTODY.walkthrough, WALKTHROUGH, false],
+    ]) {
+      const entity = entities[name];
+      await client.query(
+        `insert into chain_issuer_accounts (id, tenant_id, legal_entity_id, account_public_key, encryption_public_key, derivation_label, registered_at)
+         values ($1, $2, $3, $4, $5, $6, case when $7::boolean then now() - interval '3 days' end)`,
+        [id, entity.tenant_id, entity.id, r1cKey(`${name} account`), r1cKey(`${name} encryption`), `issuer/${entity.id}`, registered],
+      );
+    }
+    await client.query(
+      `insert into chain_assets (id, tenant_id, asset_id, on_chain_asset_id, code, supply, burst_state, completed_at)
+       values ($1, $2, $3, $4, $5, 100000, 'complete', now() - interval '3 days')`,
+      [R1C_CUSTODY.chainAsset, asset.tenant_id, asset.id, R1C_CUSTODY.onChainAssetId, R1C_CUSTODY.code],
+    );
+    await client.query(
+      `insert into chain_asset_seats (id, tenant_id, chain_asset_id, seat_index, encryption_key, is_mediator, is_auditor, observed_at)
+       values ($1, $2, $3, 0, $4, true, true, now() - interval '3 days')`,
+      [R1C_CUSTODY.seat, asset.tenant_id, R1C_CUSTODY.chainAsset, r1cKey("tier-0 encryption")],
+    );
+  });
+  log(`planted r1c-03's custody — ${RIVERSIDE}'s issuer account registered, ${WALKTHROUGH}'s not, ${B} under the platform's seat at ${R1C_CUSTODY.onChainAssetId}`);
+}
+async function removeR1cCustody() {
+  return withDatabase(async (client) => {
+    let removed = 0;
+    for (const [sql, ids] of [
+      [`delete from chain_asset_seats where id = $1 or chain_asset_id = $2`, [R1C_CUSTODY.seat, R1C_CUSTODY.chainAsset]],
+      [`delete from chain_assets where id = $1 or code = $2`, [R1C_CUSTODY.chainAsset, R1C_CUSTODY.code]],
+      [`delete from chain_issuer_accounts where id = any($1)`, [[R1C_CUSTODY.riverside, R1C_CUSTODY.walkthrough]]],
+    ]) {
+      removed += (await client.query(sql, ids)).rowCount ?? 0;
+    }
+    const { rows } = await client.query(
+      `select (select count(*) from chain_assets where id = $1 or code = $2 or on_chain_asset_id = $3)::int
+            + (select count(*) from chain_issuer_accounts where id = any($4))::int as n`,
+      [R1C_CUSTODY.chainAsset, R1C_CUSTODY.code, R1C_CUSTODY.onChainAssetId, [R1C_CUSTODY.riverside, R1C_CUSTODY.walkthrough]],
+    );
+    assert(rows[0].n === 0, `r1c-03's custody outlived its picture: ${rows[0].n} row(s) by their ids, its code or its chain id`);
+    return removed;
+  });
+}
+
+/**
+ * r1c-04's COLLEAGUE (stop 3): beside Sam's own seat — the bootstrap's, *your seat* — a seat Sam granted and revoked,
+ * each with its reason, so the register's history stands in the frame. Removed by id, asked after by id and address.
+ */
+const R1C_SEAT = { user: r1cId("d1"), email: "ola@fiamora.demo", seat: r1cId("d2") };
+async function plantR1cSeat() {
+  await withDatabase(async (client) => {
+    const { rows } = await client.query(`select id from users where email = 'sam@fiamora.demo'`);
+    assert(rows.length === 1, "no sam@fiamora.demo to have granted r1c-04's seat — is the fixture planted?");
+    await client.query(`insert into users (id, email) values ($1, $2)`, [R1C_SEAT.user, R1C_SEAT.email]);
+    await client.query(
+      `insert into platform_seats (id, user_id, granted_by, granted_at, note, revoked_at, revoked_by, revoke_note)
+       values ($1, $2, $3, now() - interval '9 days', 'covering the console through the Riverside launch', now() - interval '2 days', $3, 'the launch closed; the cover ends')`,
+      [R1C_SEAT.seat, R1C_SEAT.user, rows[0].id],
+    );
+  });
+  log(`planted r1c-04's colleague — ${R1C_SEAT.email}, granted and revoked by Sam`);
+}
+async function removeR1cSeat() {
+  return withDatabase(async (client) => {
+    const seats = (await client.query(`delete from platform_seats where id = $1 or user_id = $2`, [R1C_SEAT.seat, R1C_SEAT.user])).rowCount ?? 0;
+    const users = (await client.query(`delete from users where id = $1`, [R1C_SEAT.user])).rowCount ?? 0;
+    const { rows } = await client.query(`select id from users where id = $1 or email = $2`, [R1C_SEAT.user, R1C_SEAT.email]);
+    assert(rows.length === 0, `r1c-04's colleague outlived the picture: ${rows.length} user(s) by id or address`);
+    return seats + users;
+  });
+}
+
+/**
+ * r1c-06's ONE PENDING INVITATION (stop 4): issued by Sam an hour ago, seven days less that to run. Its token is never
+ * minted — the row holds a hash of nothing anyone holds — so the picture can show no link; the page shows none
+ * anyway, the mask being for the issuer's own browser alone. Planted only where no invitation is pending; removed by id.
+ */
+const R1C_INVITATION = {
+  id: r1cId("e1"),
+  name: "Northgate Capital Ltd",
+  slug: "northgate-capital",
+  owner: "founder@northgate.example",
+  hash: createHash("sha256").update("r1c-06's invitation, its token never minted").digest("hex"),
+};
+async function plantR1cInvitation() {
+  await withDatabase(async (client) => {
+    const { rows } = await client.query(`select id from users where email = 'sam@fiamora.demo'`);
+    assert(rows.length === 1, "no sam@fiamora.demo to have issued r1c-06's invitation — is the fixture planted?");
+    const { rows: pending } = await client.query(`select count(*)::int as n from operator_invitations where state = 'pending'`);
+    assert(pending[0].n === 0, `${pending[0].n} invitation(s) pending here already — r1c-06's picture is of one`);
+    await client.query(
+      `insert into operator_invitations (id, name, slug, owner_email, note, token_hash, expires_at, invited_by, invited_at)
+       values ($1, $2, $3, $4, 'introduced by the Riverside team', $5, now() + interval '7 days' - interval '1 hour', $6, now() - interval '1 hour')`,
+      [R1C_INVITATION.id, R1C_INVITATION.name, R1C_INVITATION.slug, R1C_INVITATION.owner, R1C_INVITATION.hash, rows[0].id],
+    );
+  });
+  log(`planted r1c-06's invitation — ${R1C_INVITATION.name}, pending, issued by Sam`);
+}
+async function removeR1cInvitation() {
+  return withDatabase(async (client) => {
+    const { rowCount } = await client.query(`delete from operator_invitations where id = $1 or token_hash = $2`, [R1C_INVITATION.id, R1C_INVITATION.hash]);
+    const { rows } = await client.query(`select id from operator_invitations where id = $1 or slug = $2`, [R1C_INVITATION.id, R1C_INVITATION.slug]);
+    assert(rows.length === 0, `r1c-06's invitation outlived its picture: ${rows.length} row(s) by its id or its slug`);
+    return rowCount ?? 0;
+  });
+}
+
+/** Every plant of the set, by its picture — for its `after`, the run's start and its finally (rule 9). */
+const R1C_PLANTS = [
+  ["r1c-01's jobs", removeR1cJobs],
+  ["r1c-03's custody", removeR1cCustody],
+  ["r1c-04's colleague", removeR1cSeat],
+  ["r1c-06's invitation", removeR1cInvitation],
+];
+const r1cAfter = (what, remove, expected) => async () => {
+  const removed = await remove();
+  assert(removed === expected, `${what} were not the ${expected} row(s) removed after its picture: ${removed}`);
+  log(`✓ ${what} removed after its picture`);
+};
+
+const R1C_PEOPLE = [
+  {
+    who: "sam",
+    email: "sam@fiamora.demo",
+    // PLATFORM STAFF, A SEAT AND NOTHING ELSE: sign-in lands on the console.
+    landing: { path: "/console", never: [] },
+    shots: [
+      {
+        name: "r1c-01-sam-console-jobs",
+        before: plantR1cJobs,
+        path: () => "/console/jobs",
+        status: 200,
+        contains: [
+          "Jobs",
+          "Subject",
+          "Last attempt",
+          A,
+          B,
+          `${R1C_JOBS.held.slice(0, 8)}`,
+          "failed — retry at",
+          " UTC",
+          // THE HANDS DECIDE (addendum 1, A): the held case awaits, the decided case stepped aside, its decision queued.
+          "awaiting a mediator",
+          "stepped aside — decided",
+          "queued",
+          "done",
+          "rpc_unavailable",
+        ],
+        // THE SUBJECT IS A LINK TO THE JOBS ABOUT IT, the whole reference on hover — and never into the operator (P-4).
+        htmlIncludes: [
+          `href="/console/jobs?subject=${R1C_JOBS.held}"`,
+          `title="${R1C_JOBS.held}:${R1C_JOBS.engine}"`,
+          `href="/console/jobs?subject=${R1C_JOBS.decided}"`,
+        ],
+        // EIGHT FROM NINE: *Next attempt* folded into State, *Reference* replaced by Subject.
+        never: ["Next attempt", 'href="/o/'],
+        // THE TABLE FITS 1280 PX WITHOUT THE PAGE SCROLLING (stop 1 (b); r1b-05's fault), asked of the page AND of the
+        // table's own wrapper: `overflow-x-auto` keeps the page still while a table too wide scrolls inside its box —
+        // the page alone measured 1,280 px with the Created column cut at the column's edge (this set's first run).
+        inspect: async (page, at) => {
+          const { wide, boxes } = await page.evaluate(() => ({
+            wide: document.documentElement.scrollWidth,
+            boxes: [...document.querySelectorAll("table")].map((table) => ({ inner: table.parentElement.scrollWidth, room: table.parentElement.clientWidth })),
+          }));
+          assert(wide <= 1280, `${at}: the page is ${wide} px wide in a 1280 px window — it scrolls sideways`);
+          assert(boxes.length === 1, `${at}: ${boxes.length} tables on the page, expected the jobs table alone`);
+          const [box] = boxes;
+          assert(box.inner <= box.room, `${at}: the jobs table is ${box.inner} px in its ${box.room} px column — it scrolls inside its box`);
+          log(`✓ the jobs page fits 1280 px — the page ${wide} px; the table ${box.inner} px in its ${box.room} px column`);
+        },
+        // Five jobs, two hands, two settlements, a verdict and B's chain row.
+        after: r1cAfter("r1c-01's world", removeR1cJobs, 11),
+      },
+      {
+        name: "r1c-02-sam-console-operator-issuer",
+        path: () => "/console/operators/halford-demo",
+        status: 200,
+        contains: ["Halford Demo Ltd", "Issuer", A, B, WALKTHROUGH, RIVERSIDE],
+        // THE GAP RETIRED, and the console still reads an operator without entering it (P-4).
+        never: ["issuers not shown yet", 'href="/o/', "/o/halford-demo"],
+      },
+      {
+        name: "r1c-03-sam-console-custody",
+        before: plantR1cCustody,
+        path: () => "/console/custody",
+        status: 200,
+        contains: [
+          "Custody",
+          "platform/tier0-mediator-auditor",
+          "The keys are derived from one seed the gateway holds and the app never sees",
+          "Halford Demo Ltd",
+          "Issuer accounts",
+          RIVERSIDE,
+          WALKTHROUGH,
+          "1 registered · 1 not registered",
+          "No investor accounts.",
+          "Assets under the platform's seat",
+          B,
+          "mediator and auditor",
+        ],
+        htmlIncludes: [`title="0x${r1cKey(`${RIVERSIDE} account`).toString("hex")}"`],
+        never: ['href="/o/'],
+        after: r1cAfter("r1c-03's custody", removeR1cCustody, 4),
+      },
+      {
+        name: "r1c-04-sam-console-seats",
+        before: plantR1cSeat,
+        path: () => "/console/seats",
+        status: 200,
+        contains: [
+          "Platform seats",
+          "Grant a seat",
+          "the bootstrap, pnpm console:seat",
+          "your seat",
+          R1C_SEAT.email,
+          "covering the console through the Riverside launch",
+          "the launch closed; the cover ends",
+        ],
+        anchorsInclude: [["/console/seats/new", "Grant a seat"]],
+        never: ['href="/o/'],
+        after: r1cAfter("r1c-04's colleague", removeR1cSeat, 2),
+      },
+      {
+        name: "r1c-05-sam-console-invite-form",
+        path: () => "/console/operators/invite",
+        status: 200,
+        contains: ["Invite an operator", "the invitation lives seven days and is used once", "Create the invitation"],
+        never: ['href="/o/'],
+      },
+      {
+        name: "r1c-06-sam-console-invitations",
+        before: plantR1cInvitation,
+        path: () => "/console/invitations",
+        status: 200,
+        contains: [
+          "Operator invitations",
+          "Pending",
+          R1C_INVITATION.name,
+          R1C_INVITATION.slug,
+          R1C_INVITATION.owner,
+          "expires",
+          "Withdraw",
+          "Accepted",
+          "Withdrawn",
+          "Expired",
+          "None.",
+        ],
+        htmlIncludes: [`href="/console/invitations/${R1C_INVITATION.id}/withdraw"`],
+        // THE HASH IS THE ROW'S, NEVER THE PAGE'S — and no mask: this browser issued nothing.
+        never: [R1C_INVITATION.hash, "The link, for", 'href="/o/'],
+        after: r1cAfter("r1c-06's invitation", removeR1cInvitation, 1),
+      },
+    ],
+  },
+];
+
 const log = (message) => console.log(`  ${message}`);
 
 let output = "";
@@ -4513,6 +4914,10 @@ try {
     if ((await removeR1bOwnerless()) > 0) log(`removed ${R1B_OWNERLESS.name}, left by an interrupted run`);
     if ((await removeR1bJobs()) > 0) log("removed r1b-05's jobs, left by an interrupted run");
   }
+  // R1c: likewise, every plant of the set.
+  if (R1C_RUN) {
+    for (const [what, remove] of R1C_PLANTS) if ((await remove()) > 0) log(`removed ${what}, left by an interrupted run`);
+  }
   if (CHAIN_RUN) {
     // THE EXCEPTION ON B, left by a run interrupted before its picture's `after` (desk chore 7, dc7-07): put right first, and said.
     const put = await unplantException();
@@ -4548,7 +4953,7 @@ try {
   /** The pictures showing a record list at its default key column (desk chore 8a, A3). */
   let recorded = 0;
 
-  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : W4_RUN ? W4_PEOPLE : DC10_RUN ? DC10_PEOPLE : R1A_RUN ? R1A_PEOPLE : R1B_RUN ? R1B_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
+  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : W4_RUN ? W4_PEOPLE : DC10_RUN ? DC10_PEOPLE : R1A_RUN ? R1A_PEOPLE : R1B_RUN ? R1B_PEOPLE : R1C_RUN ? R1C_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
 
     // THE LANDING — checked, not photographed: C1b's pictures stand; this is
@@ -4669,6 +5074,10 @@ try {
     // R1b's SET IS ITS OWN: five pictures on the plain fixture, all Sam's — the home, the mismatch forms, the register, an operator, the jobs.
     assert(taken === 5, `R1b's set took ${taken} pictures, expected five`);
     console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — R1b's set; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`);
+  } else if (R1C_RUN) {
+    // R1c's SET IS ITS OWN: six pictures on the plain fixture, all Sam's — the jobs, an operator, custody, the seats, the invite form, the invitations.
+    assert(taken === 6, `R1c's set took ${taken} pictures, expected six`);
+    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — R1c's set; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`);
   } else {
     // ONE REFUSAL. Every one taken above — ABC's asset under Halford's address,
     // an id that is nobody's, Halford's asset under ABC's address, an asset the
@@ -4772,6 +5181,22 @@ try {
       [`r1b-03's ${R1B_OWNERLESS.name}`, removeR1bOwnerless],
       ["r1b-05's jobs", removeR1bJobs],
     ]) {
+      await remove()
+        .then((left) => {
+          if (left > 0) {
+            console.error(`✗ ${what} outlived its picture — taken back by the run's finally`);
+            process.exitCode = 1;
+          }
+        })
+        .catch((cause) => {
+          console.error(`✗ ${what} may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+          process.exitCode = 1;
+        });
+    }
+  }
+  // R1c: every plant of the set, whatever happened — removed, and said.
+  if (R1C_RUN) {
+    for (const [what, remove] of R1C_PLANTS) {
       await remove()
         .then((left) => {
           if (left > 0) {

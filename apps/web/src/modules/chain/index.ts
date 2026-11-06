@@ -91,6 +91,7 @@ export type {
   ChainHalfRead,
   ChainPanelView,
   ChainPartyRef,
+  CustodyRead,
   EvidenceRow,
   GatewayInstance,
   JobRead,

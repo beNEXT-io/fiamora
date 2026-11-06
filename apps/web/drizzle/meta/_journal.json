@@ -463,6 +463,13 @@
       "when": 1793657362589,
       "tag": "0065_the_platform_seat",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1793924260759,
+      "tag": "0066_the_console_third_part_and_p3_at_the_database",
+      "breakpoints": true
     }
   ]
 }

@@ -36,6 +36,7 @@ import type {
   ChainHalfRead,
   ChainPanelView,
   ChainPartyRef,
+  CustodyRead,
   EvidenceRow,
   GatewayInstance,
   HoldingPosition,
@@ -331,27 +332,46 @@ export const CHAIN_JOB_KINDS: readonly string[] = chainJobs.kind.enumValues;
 const YIELDED = sql`(${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is null)`;
 
 /**
- * ITS CASE DECIDED, FROM `chain_jobs` ALONE (R1b; addendum 1, F): another
- * `mediate` on the same settlement — `domain_ref`'s first half,
- * `<settlement>:<verdict>` — that is anything but such a yield. A person's
- * decision raises its own under its verdict while the settlement is pending
- * (`completeDecision`), and that job never yields; so a yield with one beside
- * it is a case decided, and a yield alone is still with the person. The
- * console reads no hand, settlement or decision (0065's eight policies); its
- * honest edge: a decision on a settlement no longer pending raises nothing,
- * and its yield reads as awaiting. Compared as text — never cast — so a
- * reference that is not a uuid reads, rather than raising.
+ * ITS CASE DECIDED, BY THE HANDS (SPEC-0005 R1c, stop 1 (d); the reading, F1):
+ * a person's DECISION laid on the job's settlement — `chain_mediation_hands`,
+ * kind `decision`, keyed on `chain_jobs.settlement_id`, which both `mediate`
+ * writers fill (the seam's raise; `interpret.rs`'s), read under 0066's console
+ * policy on the hands.
+ *
+ * WHY A DECISION AND NOT ANY HAND: a `mediate` yields ONLY because a hand is
+ * laid (`run_mediate_job` asks `hand_against` first, `chain.rs`), and hands
+ * are never removed (0063: SELECT and INSERT alone) — so "no hand laid" would
+ * be empty by construction. A HOLD is a person who has taken the case up and
+ * not decided: the gateway is still waiting for a person's decision (the
+ * card's words, R1b), so a held case is awaiting. A decision lays its hand
+ * inside its own transaction whether or not the settlement is still pending
+ * (`platform`'s `decide`), so R1b's honest edge — a decision on a settlement no
+ * longer pending raised no job, and its yield read as awaiting — is closed.
  */
-// A FACT OF THE OUTBOX, NOT A VERDICT'S CONTENT (C28; `seam-scans`): whether a sibling `mediate` stands on the same
-// settlement — as `layHand` asks whether the engine's does. The table named, then aliased: in a raw `sql` template
-// drizzle writes an aliased table as its alias alone.
-const SIBLING = alias(chainJobs, "sibling");
-const DECIDED = sql`exists (select 1 from ${chainJobs} as ${sql.identifier("sibling")}
-  where ${SIBLING.tenantId} = ${chainJobs.tenantId}
-    and ${SIBLING.kind} = 'mediate'
-    and ${SIBLING.id} <> ${chainJobs.id}
-    and split_part(${SIBLING.domainRef}, ':', 1) = split_part(${chainJobs.domainRef}, ':', 1)
-    and not (${SIBLING.state} = 'failed' and ${SIBLING.nextAttemptAt} is null))`;
+// A FACT OF THE DESK'S, TOLD THE ENGINE (0063): whether a person's decision stands on this job's settlement. The table
+// named, then aliased: in a raw `sql` template drizzle writes an aliased table as its alias alone.
+const HAND = alias(chainMediationHands, "hand");
+const DECIDED = sql`exists (select 1 from ${chainMediationHands} as ${sql.identifier("hand")}
+  where ${HAND.tenantId} = ${chainJobs.tenantId}
+    and ${HAND.settlementId} = ${chainJobs.settlementId}
+    and ${HAND.kind} = 'decision')`;
+
+/**
+ * A JOB'S SUBJECT (SPEC-0005 R1c, stop 1 (a); the reading, F6): what the job
+ * is about — its settlement where it names one (`settlement_id`, filled by
+ * every kind that serves a settlement, and back-filled on `settle` once the
+ * worker made it), else `domain_ref`'s first part: a `tokenize`'s asset, a
+ * `settle`'s order before its settlement exists, a
+ * `provision_investor_account`'s participation. Text, never cast, so a
+ * reference that is not a uuid compares rather than raising.
+ */
+const SUBJECT = sql`coalesce(${chainJobs.settlementId}::text, split_part(${chainJobs.domainRef}, ':', 1))`;
+/** The jobs page's `?subject=` — the same identity the column shows, and a settlement's every job by either door. */
+const ON_SUBJECT = (subject: string) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(subject)
+    ? sql`(${chainJobs.settlementId}::text = ${subject} or split_part(${chainJobs.domainRef}, ':', 1) = ${subject})`
+    : // A SUBJECT THAT IS NOT A UUID MATCHES NOTHING — never every job (the kind filter's rule).
+      sql`false`;
 
 /**
  * FAILURES, LAST 24 H (R1b; addendum 1, G): attempted within the last 24
@@ -660,6 +680,12 @@ export class ChainSeam {
    * `db.transaction` with the tenant set (`db/index.ts` 227–230), and drizzle
    * rolls the transaction back when its callback throws — so an act that
    * refuses after this call, inside the same callback, takes the hand with it.
+   *
+   * A TRANSACTION HANDLE IS NOT A REMOTE CALL'S SHAPE (`modules/README.md`
+   * rule 3), so this bends it, as the ledger's `recordEventIn` does; both are
+   * on ADR-0009's deferred register (R1c). At the chain module's extraction
+   * (ADR-0002, ADR-0007) the hand becomes an outbox row the desk's act writes
+   * in its own transaction, drained into the Rust service as `chain_jobs` is.
    *
    * IN ORDER:
    *   1. THE SETTLEMENT'S LOCK, the first statement, held to the act's commit:
@@ -1768,9 +1794,11 @@ export class ChainSeam {
           ),
         })
         .from(chainJobs);
-      // COUNTED BY SETTLEMENT: a case is one, however many engine jobs stepped aside for it.
+      // COUNTED BY SETTLEMENT: a case is one, however many engine jobs stepped aside for it — by the job's subject, which
+      // on a `mediate` is its settlement (`settlement_id`, the column the hands are keyed on, else `domain_ref`'s first
+      // half), so a yield a writer left unlinked is still counted once, as R1b counted it (R1c).
       const [awaiting] = await tx
-        .select({ n: sql<string>`count(distinct split_part(${chainJobs.domainRef}, ':', 1))` })
+        .select({ n: sql<string>`count(distinct ${SUBJECT})` })
         .from(chainJobs)
         .where(sql`${YIELDED} and not ${DECIDED}`);
       const [oldest] = await tx
@@ -1804,6 +1832,7 @@ export class ChainSeam {
     // A KIND THE TABLE DOES NOT DECLARE MATCHES NOTHING — never every job.
     if (filter.kind !== undefined) conditions.push(CHAIN_JOB_KINDS.includes(filter.kind) ? sql`${chainJobs.kind} = ${filter.kind}` : sql`false`);
     if (filter.failures24h) conditions.push(FAILURE_24H);
+    if (filter.subject !== undefined) conditions.push(ON_SUBJECT(filter.subject));
     switch (filter.standing) {
       case "queued":
       case "running":
@@ -1828,6 +1857,8 @@ export class ChainSeam {
           tenantId: chainJobs.tenantId,
           kind: chainJobs.kind,
           domainRef: chainJobs.domainRef,
+          settlementId: chainJobs.settlementId,
+          subject: sql<string>`${SUBJECT}`,
           // THE YIELD TOLD APART (addendum 1, N): with its case still with a person, or decided.
           standing: sql<JobStanding>`case when ${YIELDED} then (case when ${DECIDED} then 'decided' else 'awaiting' end) else ${chainJobs.state} end`,
           attempts: chainJobs.attempts,
@@ -1841,8 +1872,14 @@ export class ChainSeam {
         .orderBy(desc(chainJobs.createdAt), desc(chainJobs.id))
         .limit(page.limit)
         .offset(page.offset);
-      const [count] = await tx.select({ n: sql<string>`count(*)` }).from(chainJobs).where(where);
-      return { rows, total: whole(count?.n) };
+      // THE SUBJECTS AMONG THEM (R1c, stop 1 (d)): the card counts a case once however many of its jobs stepped
+      // aside — by subject, which on a `mediate` is its settlement; the page lists the jobs — where the two differ
+      // under *awaiting a mediator*, its heading says both.
+      const [count] = await tx
+        .select({ n: sql<string>`count(*)`, subjects: sql<string>`count(distinct ${SUBJECT})` })
+        .from(chainJobs)
+        .where(where);
+      return { rows, total: whole(count?.n), subjects: whole(count?.subjects) };
     });
   }
 
@@ -1855,6 +1892,60 @@ export class ChainSeam {
         .where(eq(chainAssets.tenantId, tenantId)),
     );
     return new Map(halves.map(({ assetId, ...half }) => [assetId, half] as const));
+  }
+
+  /**
+   * CUSTODY ACROSS EVERY OPERATOR (SPEC-0005 R1c, stop 2; the brief's 2.3) —
+   * read here so `platform` never reads the chain's tables (rule 5): each
+   * issuer account and investor account with its label and whether the chain
+   * registered it, and the platform's seat 0 on each asset with the domain
+   * asset it is on. Under `withUser` alone, through 0066's console reads on
+   * the three tables and 0065's on `chain_assets`. Keys as `0x`-hex; no secret
+   * exists in any of these tables to be read (C8).
+   */
+  async custodyAcrossOperators(viewerUserId: string): Promise<CustodyRead> {
+    const hex = (b: Buffer): string => `0x${b.toString("hex")}`;
+    return withUser(viewerUserId, async (tx) => {
+      const issuers = await tx
+        .select({
+          tenantId: chainIssuerAccounts.tenantId,
+          legalEntityId: chainIssuerAccounts.legalEntityId,
+          accountKey: chainIssuerAccounts.accountPublicKey,
+          label: chainIssuerAccounts.derivationLabel,
+          registeredAt: chainIssuerAccounts.registeredAt,
+        })
+        .from(chainIssuerAccounts)
+        .orderBy(asc(chainIssuerAccounts.createdAt), asc(chainIssuerAccounts.id));
+      const investors = await tx
+        .select({
+          tenantId: chainInvestorAccounts.tenantId,
+          participationId: chainInvestorAccounts.participationId,
+          accountKey: chainInvestorAccounts.accountPublicKey,
+          label: chainInvestorAccounts.derivationLabel,
+          registeredAt: chainInvestorAccounts.registeredAt,
+        })
+        .from(chainInvestorAccounts)
+        .orderBy(asc(chainInvestorAccounts.createdAt), asc(chainInvestorAccounts.id));
+      // SEAT 0 IS THE PLATFORM'S: `create_asset` names the Tier-0 key at index 0, mediator and auditor (ADR-0019).
+      const seats = await tx
+        .select({
+          tenantId: chainAssetSeats.tenantId,
+          assetId: chainAssets.assetId,
+          onChainAssetId: chainAssets.onChainAssetId,
+          isMediator: chainAssetSeats.isMediator,
+          isAuditor: chainAssetSeats.isAuditor,
+          encryptionKey: chainAssetSeats.encryptionKey,
+        })
+        .from(chainAssetSeats)
+        .innerJoin(chainAssets, and(eq(chainAssets.tenantId, chainAssetSeats.tenantId), eq(chainAssets.id, chainAssetSeats.chainAssetId)))
+        .where(eq(chainAssetSeats.seatIndex, 0))
+        .orderBy(asc(chainAssets.onChainAssetId), asc(chainAssetSeats.id));
+      return {
+        issuers: issuers.map((row) => ({ ...row, accountKey: hex(row.accountKey) })),
+        investors: investors.map((row) => ({ ...row, accountKey: hex(row.accountKey) })),
+        platformSeats: seats.map((row) => ({ ...row, encryptionKey: hex(row.encryptionKey) })),
+      };
+    });
   }
 
   /** EACH OPERATOR'S OPEN JOBS, by tenant: queued, running, and failed with a retry scheduled — never done, never a hand's. */
