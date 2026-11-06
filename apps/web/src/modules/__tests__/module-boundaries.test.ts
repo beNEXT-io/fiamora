@@ -114,6 +114,10 @@ const OWNED: Record<ModuleName, string[]> = {
     // console — is a product fact, so `platform`'s, as `seats` is; claimed with
     // the table, the README beside it.
     "platformSeats",
+    // SPEC-0005 R1c (0066). An operator invitation — who the platform invited to
+    // make which operator, and what became of it — is a product fact, so
+    // `platform`'s, as `seatInvitations` is; claimed with the table.
+    "operatorInvitations",
   ],
   /**
    * SPEC-0003 step 5. `ledger_entries` joins `events` in the append-only

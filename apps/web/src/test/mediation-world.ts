@@ -995,6 +995,9 @@ const TENANT_TABLES = [
   "chain_settlements",
   "chain_investor_accounts",
   "chain_issuer_accounts",
+  // R1c: the platform's seat on a chain asset names that asset — a file that plants one beside the world
+  // (`console-reads.test.ts`) is swept with it.
+  "chain_asset_seats",
   "chain_assets",
   "orders",
   "verdicts",

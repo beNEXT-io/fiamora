@@ -20,12 +20,14 @@
  * transaction-taking writer (`recordEventIn`). The register's R-1 is that gap
  * closed: the operator and the record of who made it land together or not at
  * all. It never touches another tenant, and it never reaches for the
- * migration role.
+ * migration role. Since 0066 the transaction names its DOOR as well
+ * (`withTenantMade`): the database makes a tenant for the app only through a
+ * platform seat acting or an operator invitation being redeemed (P-3).
  */
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
-import { withTenant, withUser } from "@/db";
+import { withTenantMade, withUser } from "@/db";
 import { assets, marketplaces, memberships, platformSeats, seats, tenants, users } from "@/db/schema";
 import { ChainSeam } from "@/modules/chain";
 import type { ChainHalfRead, GatewayInstance, JobRead, JobsFilter, QueueAcross } from "@/modules/chain";
@@ -472,13 +474,43 @@ const ADDRESS = z.string().email();
  *
  * THE SEAT IS ASKED FIRST, in a transaction of its own — the desk's shape
  * (`resolveDesk`, then the act under `withTenant`): a seat revoked between the
- * two is the window every desk act has.
+ * two is the window every desk act has — and since 0066 the database asks
+ * again, at the insert: the transaction opens THE SEAT DOOR
+ * (`withTenantMade`'s `app.user_id`), so a seat revoked in that window is
+ * refused by `tenants_made_from_the_console` itself.
  */
 export async function createOperator(
   request: { name: string; slug: string; ownerEmail: string; note?: string | null },
   actorUserId: string,
 ): Promise<OperatorMade> {
   const { userId: actor } = await resolveConsole(actorUserId);
+  const fields = operatorFieldsOf(request);
+  const tenantId = randomUUID();
+  try {
+    return await withTenantMade(tenantId, { by: "seat", userId: actor }, (tx) => writeOperator(tx, tenantId, fields, actor));
+  } catch (cause) {
+    if (isUniqueViolation(cause, "tenants_slug_unique")) throw new OperatorRefusal("slug_taken");
+    throw cause;
+  }
+}
+
+/** An operator's four fields as the console takes them — trimmed, the address lower-cased, each judged by `operatorFieldsOf`. */
+export interface OperatorFields {
+  name: string;
+  slug: string;
+  ownerEmail: string;
+  /** Trimmed; `""` where none was given — the event records it as null. */
+  note: string;
+}
+
+/**
+ * THE NEW OPERATOR FORM'S RULES, ONCE (SPEC-0005 R1c, stop 4: the invitation's
+ * four fields "validated as `createOperator` validates them"). Refusals by
+ * name, each before anything is read or written: a name trimmed to 1–120
+ * characters, a slug by `SLUG_PATTERN` (validated, never parsed), the owner's
+ * address, a note of at most 200 after trimming.
+ */
+export function operatorFieldsOf(request: { name: string; slug: string; ownerEmail: string; note?: string | null }): OperatorFields {
   const name = String(request.name ?? "").trim();
   if (name.length < 1 || name.length > 120) throw new OperatorRefusal("name_required");
   const slug = String(request.slug ?? "");
@@ -487,27 +519,46 @@ export async function createOperator(
   if (!ADDRESS.safeParse(ownerEmail).success) throw new OperatorRefusal("email_invalid");
   const note = String(request.note ?? "").trim();
   if (note.length > 200) throw new OperatorRefusal("note_too_long");
+  return { name, slug, ownerEmail, note };
+}
 
-  const tenantId = randomUUID();
-  try {
-    return await withTenant(tenantId, async (tx) => {
-      const inserted = await tx.insert(users).values({ email: ownerEmail }).onConflictDoNothing({ target: users.email }).returning({ id: users.id });
-      const ownerUserId = inserted[0]?.id ?? (await tx.select({ id: users.id }).from(users).where(eq(users.email, ownerEmail)).limit(1))[0]?.id;
-      if (!ownerUserId) throw new Error(`the owner's user row for ${ownerEmail} could not be read back`);
-      await tx.insert(tenants).values({ id: tenantId, name, slug });
-      await tx.insert(memberships).values({ tenantId, userId: ownerUserId, role: "owner" });
-      await recordEventIn(tx, {
-        tenantId,
-        stream: `tenant:${tenantId}`,
-        type: "TenantCreated",
-        payload: { name, slug, ownerEmail, note: note === "" ? null : note },
-        actorUserId: actor,
-        reference: `tenant.created:${tenantId}`,
-      });
-      return { tenantId, name, slug, ownerUserId, ownerEmail, ownerCreated: inserted.length === 1 };
-    });
-  } catch (cause) {
-    if (isUniqueViolation(cause, "tenants_slug_unique")) throw new OperatorRefusal("slug_taken");
-    throw cause;
-  }
+/** The executor `withTenantMade` hands its callback. */
+type MadeTx = Parameters<Parameters<typeof withTenantMade>[2]>[0];
+
+/**
+ * THE ONE MAKER OF AN OPERATOR (SPEC-0005 R1c, stop 4: "one maker, two
+ * callers, each naming its door") — `createOperator` through the seat door,
+ * the invitation's redeem through the invitation door; the door is the
+ * caller's transaction's, this writes the same four rows either way, in this
+ * order: the owner's user row BY ADDRESS if there is none — lower-cased, no
+ * identity (sign-in matches by address and records no subject on a row that
+ * exists, addendum 1, J) — the tenant, the owner membership, and the
+ * `TenantCreated` (stream `tenant:<id>`, actor the platform person,
+ * reference `tenant.created:<id>`, payload the name, the slug, the owner's
+ * address and the note — and, through an invitation, its id). It reads
+ * nothing but `users` (`withTenantMade`'s limit). A fault anywhere leaves none
+ * of them (`console-atomic.test.ts`).
+ */
+async function writeOperator(
+  tx: MadeTx,
+  tenantId: string,
+  fields: OperatorFields,
+  actor: string,
+  through: { invitationId: string } | null = null,
+): Promise<OperatorMade> {
+  const { name, slug, ownerEmail, note } = fields;
+  const inserted = await tx.insert(users).values({ email: ownerEmail }).onConflictDoNothing({ target: users.email }).returning({ id: users.id });
+  const ownerUserId = inserted[0]?.id ?? (await tx.select({ id: users.id }).from(users).where(eq(users.email, ownerEmail)).limit(1))[0]?.id;
+  if (!ownerUserId) throw new Error(`the owner's user row for ${ownerEmail} could not be read back`);
+  await tx.insert(tenants).values({ id: tenantId, name, slug });
+  await tx.insert(memberships).values({ tenantId, userId: ownerUserId, role: "owner" });
+  await recordEventIn(tx, {
+    tenantId,
+    stream: `tenant:${tenantId}`,
+    type: "TenantCreated",
+    payload: { name, slug, ownerEmail, note: note === "" ? null : note, ...(through ? { invitationId: through.invitationId } : {}) },
+    actorUserId: actor,
+    reference: `tenant.created:${tenantId}`,
+  });
+  return { tenantId, name, slug, ownerUserId, ownerEmail, ownerCreated: inserted.length === 1 };
 }

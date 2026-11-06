@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Pool } from "pg";
-import { InvalidPublicSlugError, db, withPublicSlug, withTenant } from "../index";
+import { InvalidPublicSlugError, type TenantDoor, db, withPublicSlug, withTenant, withTenantMade } from "../index";
 import { InvalidTenantIdError, assertTenantId, isTenantId } from "../tenant-id";
 import { TENANT_A, TENANT_B, cleanup, ownerPool, seedTwoTenants } from "./helpers";
 
@@ -147,5 +147,56 @@ describe("withTenant", () => {
       const [row] = leaked.rows as { ctx: string }[];
       expect(row?.ctx).toBe("unset");
     });
+  });
+});
+
+/**
+ * SPEC-0005 R1c (0066) — `withTenantMade` binds the new operator's tenant AND
+ * opens one door: the seat's `app.user_id`, or the invitation's id and token
+ * hash. Every value validated before a transaction opens (A4), and nothing
+ * outlives the transaction on a pooled connection. What the doors ADMIT is the
+ * database's, proved in `security-substrate.test.ts`; this is what they SET.
+ */
+describe("withTenantMade (0066)", () => {
+  const TENANT = "0066a000-0000-4000-8000-000000000001";
+  const USER = "0066a000-0000-4000-8000-000000000002";
+  const INVITATION = "0066a000-0000-4000-8000-000000000003";
+  const HASH = "e".repeat(64);
+  const SETTINGS = `select coalesce(nullif(current_setting('app.tenant_id', true), ''), 'unset') as tenant,
+                           coalesce(nullif(current_setting('app.user_id', true), ''), 'unset') as "user",
+                           coalesce(nullif(current_setting('app.operator_invitation', true), ''), 'unset') as invitation,
+                           coalesce(nullif(current_setting('app.invitation_token_hash', true), ''), 'unset') as hash`;
+
+  it("the seat door: the tenant and the person — and no invitation", async () => {
+    const seen = await withTenantMade(TENANT, { by: "seat", userId: USER }, async (tx) => (await tx.execute(SETTINGS)).rows[0]);
+    expect(seen).toEqual({ tenant: TENANT, user: USER, invitation: "unset", hash: "unset" });
+  });
+
+  it("the invitation door: the tenant, the invitation's id and its token's hash — and no person", async () => {
+    const seen = await withTenantMade(TENANT, { by: "invitation", invitationId: INVITATION, tokenHash: HASH }, async (tx) => (await tx.execute(SETTINGS)).rows[0]);
+    expect(seen).toEqual({ tenant: TENANT, user: "unset", invitation: INVITATION, hash: HASH });
+  });
+
+  it("nothing outlives the transaction on the next pooled checkout — either door", async () => {
+    await withTenantMade(TENANT, { by: "seat", userId: USER }, async (tx) => tx.execute(`select 1`));
+    await withTenantMade(TENANT, { by: "invitation", invitationId: INVITATION, tokenHash: HASH }, async (tx) => tx.execute(`select 1`));
+    const after = await db.execute(SETTINGS);
+    expect(after.rows[0]).toEqual({ tenant: "unset", user: "unset", invitation: "unset", hash: "unset" });
+  });
+
+  it.each([
+    ["a tenant id that is not a uuid", "not-a-uuid", { by: "seat", userId: USER }],
+    ["a person who is not a uuid", TENANT, { by: "seat", userId: "x'; drop table tenants; --" }],
+    ["an invitation id that is not a uuid", TENANT, { by: "invitation", invitationId: "nope", tokenHash: HASH }],
+    ["a token hash that is not SHA-256 hex", TENANT, { by: "invitation", invitationId: INVITATION, tokenHash: "E".repeat(64) }],
+    ["a door the type does not name", TENANT, { by: "back", userId: USER }],
+  ] as const)("refuses %s before opening a transaction", async (_label, tenantId, door) => {
+    const transaction = vi.spyOn(db, "transaction");
+    try {
+      await expect(withTenantMade(tenantId, door as unknown as TenantDoor, async () => "unreachable")).rejects.toThrow();
+      expect(transaction).not.toHaveBeenCalled();
+    } finally {
+      transaction.mockRestore();
+    }
   });
 });

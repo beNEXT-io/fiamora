@@ -496,14 +496,279 @@ describe("security substrate", () => {
       const read = (tbl: string, usingExpr = "( SELECT platform_seat_held() AS platform_seat_held)") => ({ tbl, cmd: "r", roles: "fiamora_app", using_expr: usingExpr, check_expr: "" });
       expect(rows).toEqual([
         read("assets"),
+        // R1c (0066): custody's three, the hands and the issuers' names — the console's five new reads.
+        read("chain_asset_seats"),
         read("chain_assets"),
+        read("chain_investor_accounts"),
+        read("chain_issuer_accounts"),
         read("chain_jobs"),
+        read("chain_mediation_hands"),
         read("events", "((type = 'TenantCreated'::text) AND ( SELECT platform_seat_held() AS platform_seat_held))"),
+        read("legal_entities"),
         read("marketplaces"),
         read("memberships"),
         read("seats"),
         read("tenants"),
       ]);
+    });
+  });
+
+  describe("R1c (0066): operator_invitations — the app SELECT and INSERT, UPDATE of its life alone, the chain role nothing, RLS forced; the door's function pinned", () => {
+    const TABLE = "operator_invitations";
+    /** Every column, by its name, in the census's order (collate "C"). */
+    const COLUMNS = [
+      "accepted_at",
+      "accepted_by",
+      "accepted_tenant_id",
+      "expires_at",
+      "id",
+      "invited_at",
+      "invited_by",
+      "name",
+      "note",
+      "owner_email",
+      "slug",
+      "state",
+      "token_hash",
+      "withdraw_note",
+      "withdrawn_at",
+      "withdrawn_by",
+    ] as const;
+    /** What a row's life writes after its birth — acceptance and withdrawal — the app's UPDATE, column by column. */
+    const LIFE: readonly string[] = ["accepted_at", "accepted_by", "accepted_tenant_id", "state", "withdraw_note", "withdrawn_at", "withdrawn_by"];
+
+    it("the grant matrix on operator_invitations, both roles — SELECT and INSERT on the table, to the app alone", async () => {
+      const { rows } = await owner.query<{ table_name: string; grantee: string; privs: string }>(
+        `select table_name, grantee, string_agg(privilege_type, ',' order by privilege_type) as privs
+           from information_schema.role_table_grants
+          where table_schema = 'public' and table_name = $1 and grantee in ('fiamora_app', 'fiamora_chain')
+          group by table_name, grantee
+          order by table_name, grantee`,
+        [TABLE],
+      );
+      expect(rows).toEqual([{ table_name: TABLE, grantee: "fiamora_app", privs: "INSERT,SELECT" }]);
+    });
+
+    it("the column census — every column, each role's privileges, asserted whole: UPDATE on the life's seven, and on nothing else", async () => {
+      const { rows } = await owner.query<{ column_name: string; grantee: string; privs: string }>(
+        `select column_name, grantee, string_agg(privilege_type, ',' order by privilege_type) as privs
+           from information_schema.column_privileges
+          where table_schema = 'public' and table_name = $1 and grantee in ('fiamora_app', 'fiamora_chain')
+          group by column_name, grantee
+          order by column_name collate "C", grantee`,
+        [TABLE],
+      );
+      expect(rows).toEqual(
+        COLUMNS.map((column_name) => ({
+          column_name,
+          grantee: "fiamora_app",
+          privs: LIFE.includes(column_name) ? "INSERT,SELECT,UPDATE" : "INSERT,SELECT",
+        })),
+      );
+      // ASKED, NEVER ATTEMPTED (rule 3): the name, the slug, the address and the token's hash are never rewritten.
+      const { rows: asked } = await owner.query(
+        `select has_column_privilege('fiamora_app', 'public.operator_invitations', 'slug', 'UPDATE') as slug,
+                has_column_privilege('fiamora_app', 'public.operator_invitations', 'owner_email', 'UPDATE') as owner_email,
+                has_column_privilege('fiamora_app', 'public.operator_invitations', 'token_hash', 'UPDATE') as token_hash,
+                has_column_privilege('fiamora_app', 'public.operator_invitations', 'invited_by', 'UPDATE') as invited_by,
+                has_column_privilege('fiamora_app', 'public.operator_invitations', 'state', 'UPDATE') as state,
+                has_table_privilege('fiamora_app', 'public.operator_invitations', 'DELETE') as delete,
+                has_table_privilege('fiamora_chain', 'public.operator_invitations', 'SELECT') as chain`,
+      );
+      expect(asked).toEqual([{ slug: false, owner_email: false, token_hash: false, invited_by: false, state: true, delete: false, chain: false }]);
+    });
+
+    it("exists, under RLS enabled AND forced — the owner's bypass closed", async () => {
+      const { rows } = await owner.query<{ relname: string; enabled: boolean; forced: boolean }>(
+        `select relname, relrowsecurity as enabled, relforcerowsecurity as forced
+           from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and relname = $1`,
+        [TABLE],
+      );
+      expect(rows).toEqual([{ relname: TABLE, enabled: true, forced: true }]);
+    });
+
+    it("pins every CHECK and index on operator_invitations, in full — ONE PENDING invitation per slug, the token's hash unique", async () => {
+      const { rows } = await owner.query<{ def: string }>(
+        `select con.conname || ': ' || pg_get_constraintdef(con.oid) as def
+           from pg_constraint con join pg_class c on c.oid = con.conrelid
+          where con.contype in ('c', 'u') and c.relnamespace = 'public'::regnamespace and c.relname = $1
+          union all
+         select indexdef from pg_indexes where schemaname = 'public' and tablename = $1 and indexname <> $1 || '_pkey'
+          order by 1`,
+        [TABLE],
+      );
+      expect(rows.map((r) => r.def)).toEqual([
+        "CREATE UNIQUE INDEX operator_invitations_one_pending ON public.operator_invitations USING btree (slug) WHERE (state = 'pending'::text)",
+        "CREATE UNIQUE INDEX operator_invitations_token_hash_unique ON public.operator_invitations USING btree (token_hash)",
+        "operator_invitations_accepted_shape: CHECK (((state = 'accepted'::text) = ((accepted_at IS NOT NULL) AND (accepted_by IS NOT NULL) AND (accepted_tenant_id IS NOT NULL))))",
+        "operator_invitations_name_present: CHECK ((btrim(name) <> ''::text))",
+        "operator_invitations_owner_email_lower: CHECK ((owner_email = lower(owner_email)))",
+        "operator_invitations_state_check: CHECK ((state = ANY (ARRAY['pending'::text, 'accepted'::text, 'withdrawn'::text])))",
+        "operator_invitations_token_hash_unique: UNIQUE (token_hash)",
+        "operator_invitations_token_shape: CHECK ((token_hash ~ '^[0-9a-f]{64}$'::text))",
+        "operator_invitations_withdrawn_shape: CHECK (((state = 'withdrawn'::text) = ((withdrawn_at IS NOT NULL) AND (withdrawn_by IS NOT NULL) AND (withdraw_note IS NOT NULL) AND (btrim(withdraw_note) <> ''::text))))",
+      ]);
+    });
+
+    it("pins the invitation door — SECURITY DEFINER, STABLE, an empty search_path, its body whole, its owner past row security, EXECUTE to the app alone", async () => {
+      const { rows } = await owner.query(
+        `select p.prosecdef as definer, p.provolatile as volatility, p.proconfig as config,
+                pg_get_function_arguments(p.oid) as args, pg_get_function_result(p.oid) as result,
+                regexp_replace(p.prosrc, '\\s+', ' ', 'g') as body,
+                (r.rolsuper or r.rolbypassrls) as owner_bypasses_rls,
+                has_function_privilege('fiamora_app', p.oid, 'EXECUTE') as app,
+                has_function_privilege('fiamora_chain', p.oid, 'EXECUTE') as chain,
+                exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0) as public
+           from pg_proc p join pg_roles r on r.oid = p.proowner
+          where p.pronamespace = 'public'::regnamespace and p.proname = 'operator_invitation_admits'`,
+      );
+      expect(rows).toEqual([
+        {
+          definer: true,
+          volatility: "s",
+          config: ['search_path=""'],
+          args: "p_slug text",
+          result: "boolean",
+          body:
+            // THE ID AND THE HASH (the R1c reading, F4): the id names the invitation, the hash proves the transaction
+            // holds its token — an id read off the console opens nothing.
+            " SELECT EXISTS ( SELECT 1 FROM public.operator_invitations i WHERE i.id = nullif(pg_catalog.current_setting('app.operator_invitation', true), '')::pg_catalog.uuid AND i.token_hash = nullif(pg_catalog.current_setting('app.invitation_token_hash', true), '') AND i.slug = p_slug AND i.state = 'pending' AND i.expires_at > pg_catalog.now() ) ",
+          owner_bypasses_rls: true,
+          app: true,
+          chain: false,
+          public: false,
+        },
+      ]);
+    });
+  });
+
+  /**
+   * P-3 AT THE DATABASE (SPEC-0005 R1c, 0066; the founder's ruling 2 of 5
+   * November): `tenants` refuses an INSERT by the app unless one of two doors
+   * is open in that transaction — a live platform seat acting, or a pending,
+   * unexpired operator invitation being redeemed, named by its id AND its
+   * token's hash, for that very slug. There is no third.
+   *
+   * ATTEMPTED, because the refusal IS the assertion (rule 10) — and so inside
+   * one transaction that always rolls back: the people, the seats and the
+   * invitations are planted as the owner, the owner steps down into
+   * `fiamora_app` (`set local role`, the seats test's `asRole`), and each
+   * attempt runs under its own savepoint, rolled back whichever way it went.
+   * `app.tenant_id` is the new row's own id in every attempt but one, so
+   * 0001's permissive `tenants_self_isolation` is satisfied and ONLY the new
+   * policy decides; the one without it proves the restrictive policy narrows
+   * and never widens. The last test asserts nothing was left behind.
+   */
+  describe("R1c (0066): tenants_made_from_the_console — the seat door and the invitation door, and no third", () => {
+    const P = {
+      staff: "0066d001-0000-4000-8000-000000000001",
+      revoked: "0066d001-0000-4000-8000-000000000002",
+      nobody: "0066d001-0000-4000-8000-000000000003",
+    };
+    const ACCEPTED_TENANT = "0066d002-0000-4000-8000-000000000001";
+    const INV = {
+      pending: { id: "0066d003-0000-4000-8000-000000000001", slug: "r1c-door-pending", hash: "a".repeat(64) },
+      accepted: { id: "0066d003-0000-4000-8000-000000000002", slug: "r1c-door-accepted", hash: "b".repeat(64) },
+      withdrawn: { id: "0066d003-0000-4000-8000-000000000003", slug: "r1c-door-withdrawn", hash: "c".repeat(64) },
+      expired: { id: "0066d003-0000-4000-8000-000000000004", slug: "r1c-door-expired", hash: "d".repeat(64) },
+    };
+    type Door = { tenant?: boolean; userId?: string; invitationId?: string; tokenHash?: string };
+    type Attempt = (door: Door, slug: string) => Promise<string>;
+
+    /** The world planted as the owner, then every attempt as the app — one transaction, rolled back in `finally`. */
+    async function doors(body: (attempt: Attempt) => Promise<void>): Promise<void> {
+      await rolledBack(async (tx) => {
+        await tx.query(
+          `insert into users (id, email) values ($1, 'r1c-door-staff@example.invalid'), ($2, 'r1c-door-revoked@example.invalid'), ($3, 'r1c-door-nobody@example.invalid')`,
+          [P.staff, P.revoked, P.nobody],
+        );
+        await tx.query(`insert into platform_seats (user_id, note) values ($1, 'the door test''s live seat')`, [P.staff]);
+        await tx.query(
+          `insert into platform_seats (user_id, note, revoked_at, revoked_by, revoke_note) values ($1, 'the door test''s revoked seat', now(), $2, 'revoked for the decoy')`,
+          [P.revoked, P.staff],
+        );
+        await tx.query(`insert into tenants (id, name, slug) values ($1, 'R1c Door Accepted Ltd', 'r1c-door-accepted-made')`, [ACCEPTED_TENANT]);
+        const plant = `insert into operator_invitations (id, name, slug, owner_email, token_hash, expires_at, state, invited_by,
+                         accepted_at, accepted_by, accepted_tenant_id, withdrawn_at, withdrawn_by, withdraw_note)
+                       values ($1, $2, $3, 'r1c-door-owner@example.invalid', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`;
+        const days = (n: number) => new Date(Date.now() + n * 86_400_000);
+        await tx.query(plant, [INV.pending.id, "R1c Door Pending Ltd", INV.pending.slug, INV.pending.hash, days(7), "pending", P.staff, null, null, null, null, null, null]);
+        await tx.query(plant, [INV.accepted.id, "R1c Door Accepted Ltd", INV.accepted.slug, INV.accepted.hash, days(7), "accepted", P.staff, new Date(), P.nobody, ACCEPTED_TENANT, null, null, null]);
+        await tx.query(plant, [INV.withdrawn.id, "R1c Door Withdrawn Ltd", INV.withdrawn.slug, INV.withdrawn.hash, days(7), "withdrawn", P.staff, null, null, null, new Date(), P.staff, "withdrawn for the decoy"]);
+        await tx.query(plant, [INV.expired.id, "R1c Door Expired Ltd", INV.expired.slug, INV.expired.hash, days(-1), "pending", P.staff, null, null, null, null, null, null]);
+        await tx.query("set local role fiamora_app");
+
+        let n = 0;
+        const attempt: Attempt = async (door, slug) => {
+          const id = `0066d0ff-0000-4000-8000-${String(++n).padStart(12, "0")}`;
+          await tx.query("savepoint door");
+          try {
+            await tx.query(
+              `select set_config('app.tenant_id', $1, true), set_config('app.user_id', $2, true),
+                      set_config('app.operator_invitation', $3, true), set_config('app.invitation_token_hash', $4, true)`,
+              [door.tenant === false ? "" : id, door.userId ?? "", door.invitationId ?? "", door.tokenHash ?? ""],
+            );
+            await tx.query(`insert into tenants (id, name, slug) values ($1, $2, $2)`, [id, slug]);
+            return "admitted";
+          } catch (cause) {
+            const code = (cause as { code?: string }).code;
+            return code === "42501" ? "refused" : `error ${code}: ${(cause as Error).message}`;
+          } finally {
+            await tx.query("rollback to savepoint door");
+          }
+        };
+        await body(attempt);
+      });
+    }
+
+    it("REFUSES the app with no door open — no seat and no invitation, the tenant's own id bound", async () => {
+      await doors(async (attempt) => {
+        expect(await attempt({}, "r1c-door-none"), "no door").toBe("refused");
+        expect(await attempt({ userId: P.nobody }, "r1c-door-nobody"), "a person with no seat").toBe("refused");
+      });
+    });
+
+    it("the SEAT door: ADMITS a live platform seat, REFUSES a revoked one", async () => {
+      await doors(async (attempt) => {
+        expect(await attempt({ userId: P.staff }, "r1c-door-seated"), "a live seat").toBe("admitted");
+        expect(await attempt({ userId: P.revoked }, "r1c-door-revoked"), "a revoked seat").toBe("refused");
+      });
+    });
+
+    it("the INVITATION door: ADMITS a pending invitation for its own slug, named by its id AND its token's hash", async () => {
+      await doors(async (attempt) => {
+        expect(await attempt({ invitationId: INV.pending.id, tokenHash: INV.pending.hash }, INV.pending.slug)).toBe("admitted");
+      });
+    });
+
+    it("the INVITATION door REFUSES another slug, the id without its hash, the hash without its id, and an accepted, withdrawn or expired invitation", async () => {
+      await doors(async (attempt) => {
+        const pending = { invitationId: INV.pending.id, tokenHash: INV.pending.hash };
+        expect(await attempt(pending, "r1c-door-another-slug"), "another slug").toBe("refused");
+        expect(await attempt({ invitationId: INV.pending.id }, INV.pending.slug), "the id alone (F4)").toBe("refused");
+        expect(await attempt({ invitationId: INV.pending.id, tokenHash: INV.accepted.hash }, INV.pending.slug), "the id with another's hash").toBe("refused");
+        expect(await attempt({ tokenHash: INV.pending.hash }, INV.pending.slug), "the hash alone").toBe("refused");
+        for (const state of ["accepted", "withdrawn", "expired"] as const) {
+          const invitation = INV[state];
+          expect(await attempt({ invitationId: invitation.id, tokenHash: invitation.hash }, invitation.slug), state).toBe("refused");
+        }
+      });
+    });
+
+    it("NARROWS, NEVER WIDENS — a live seat with no tenant bound is still refused by 0001's own WITH CHECK", async () => {
+      await doors(async (attempt) => {
+        expect(await attempt({ tenant: false, userId: P.staff }, "r1c-door-unbound")).toBe("refused");
+      });
+    });
+
+    it("leaves NOTHING behind — the rule-10 assertion, not a hope", async () => {
+      const { rows } = await owner.query(
+        `select (select count(*) from tenants where slug like 'r1c-door-%' or id::text like '0066d0%')::int as tenants,
+                (select count(*) from operator_invitations where id::text like '0066d0%' or slug like 'r1c-door-%')::int as invitations,
+                (select count(*) from platform_seats where user_id::text like '0066d0%')::int as seats,
+                (select count(*) from users where email like 'r1c-door-%@example.invalid')::int as users`,
+      );
+      expect(rows).toEqual([{ tenants: 0, invitations: 0, seats: 0, users: 0 }]);
     });
   });
 
@@ -1255,6 +1520,17 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // SPEC-0005 R1c (0066) — the console's read: custody's assets under the platform's seat. 0065's shape — SELECT alone, to the app alone, the
+        // one predicate; it names no `app.tenant_id`.
+        tbl: "chain_asset_seats",
+        polname: "chain_asset_seats_platform_seat_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
+        checkExpr: "",
+      },
+      {
         // RULING 24, TIER 2. Which key index our seat occupies, read rather than
         // assumed. SELECT-only and role-scoped, the `chain_jobs_service_drain`
         // containment: discovery is cross-tenant, action re-enters tenant scope.
@@ -1367,6 +1643,17 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // SPEC-0005 R1c (0066) — the console's read: custody's investor accounts, registered and not. 0065's shape — SELECT alone, to the app alone, the
+        // one predicate; it names no `app.tenant_id`.
+        tbl: "chain_investor_accounts",
+        polname: "chain_investor_accounts_platform_seat_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
+        checkExpr: "",
+      },
+      {
         tbl: "chain_investor_accounts",
         polname: "chain_investor_accounts_tenant_isolation",
         cmd: "*",
@@ -1374,6 +1661,17 @@ describe("security substrate", () => {
         roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // SPEC-0005 R1c (0066) — the console's read: custody's issuer accounts, registered and not. 0065's shape — SELECT alone, to the app alone, the
+        // one predicate; it names no `app.tenant_id`.
+        tbl: "chain_issuer_accounts",
+        polname: "chain_issuer_accounts_platform_seat_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
+        checkExpr: "",
       },
       {
         tbl: "chain_issuer_accounts",
@@ -1424,6 +1722,17 @@ describe("security substrate", () => {
         roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // SPEC-0005 R1c (0066) — the console's read: whether a person's decision stands on a settlement — the jobs page's awaiting edge. 0065's shape — SELECT alone, to the app alone, the
+        // one predicate; it names no `app.tenant_id`.
+        tbl: "chain_mediation_hands",
+        polname: "chain_mediation_hands_platform_seat_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
+        checkExpr: "",
       },
       {
         // SPEC-0005 chain chore 4 (0063) — the house's tenant policy, 0026's form,
@@ -1638,6 +1947,17 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // SPEC-0005 R1c (0066) — the console's read: the issuer's name beside an asset. 0065's shape — SELECT alone, to the app alone, the
+        // one predicate; it names no `app.tenant_id`.
+        tbl: "legal_entities",
+        polname: "legal_entities_platform_seat_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
+        checkExpr: "",
+      },
+      {
         tbl: "legal_entities",
         polname: "legal_entities_tenant_isolation",
         cmd: "*",
@@ -1721,6 +2041,63 @@ describe("security substrate", () => {
         roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // SPEC-0005 R1c (0066) — an operator invitation issued: by a person who holds a live platform seat, as
+        // themselves, now, pending. FOR INSERT, so it has no USING; the guard reads its WITH CHECK.
+        tbl: "operator_invitations",
+        polname: "operator_invitations_console_issue",
+        cmd: "a",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "",
+        checkExpr:
+          "(( SELECT platform_seat_held() AS platform_seat_held) AND (invited_by = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid) AND (invited_at = now()) AND (state = 'pending'::text))",
+      },
+      {
+        // SPEC-0005 R1c (0066) — every invitation, for a person who holds a live platform seat.
+        tbl: "operator_invitations",
+        polname: "operator_invitations_console_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
+        checkExpr: "",
+      },
+      {
+        // SPEC-0005 R1c (0066) — a PENDING invitation withdrawn by a seated person, as themselves, now: by hand,
+        // and the mint's *expired — reissued* (ruling 3).
+        tbl: "operator_invitations",
+        polname: "operator_invitations_console_withdraw",
+        cmd: "w",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(( SELECT platform_seat_held() AS platform_seat_held) AND (state = 'pending'::text))",
+        checkExpr:
+          "(( SELECT platform_seat_held() AS platform_seat_held) AND (state = 'withdrawn'::text) AND (withdrawn_by = (NULLIF(current_setting('app.user_id'::text, true), ''::text))::uuid) AND (withdrawn_at = now()))",
+      },
+      {
+        // SPEC-0005 R1c (0066; the reading, F3) — the invitee's one write, by the token's hash: a PENDING row
+        // accepted, now, naming the tenant its own transaction binds. Also what lets the redeem lock the row.
+        tbl: "operator_invitations",
+        polname: "operator_invitations_redeem",
+        cmd: "w",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "((token_hash = NULLIF(current_setting('app.invitation_token_hash'::text, true), ''::text)) AND (state = 'pending'::text))",
+        checkExpr:
+          "((state = 'accepted'::text) AND (accepted_at = now()) AND (accepted_tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))",
+      },
+      {
+        // SPEC-0005 R1c (0066) — the ONE invitation whose token the caller holds, by its hash (0016's and 0060's
+        // GUC, `withInvitationToken`): the redeem's read, before any tenant exists. SELECT-only.
+        tbl: "operator_invitations",
+        polname: "operator_invitations_token_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(token_hash = NULLIF(current_setting('app.invitation_token_hash'::text, true), ''::text))",
+        checkExpr: "",
       },
       {
         tbl: "orders",
@@ -1879,6 +2256,20 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // SPEC-0005 R1c (0066) — P-3 AT THE DATABASE (the founder's ruling 2): the app makes a tenant only through
+        // one of two doors — a live platform seat acting, or an operator invitation being redeemed in the same
+        // transaction. RESTRICTIVE, so it narrows: AND'd with `tenants_self_isolation` below. `permissive: false`
+        // is what this row pins — flipped, it would WIDEN the insert to anyone the seat or the invitation admits.
+        tbl: "tenants",
+        polname: "tenants_made_from_the_console",
+        cmd: "a",
+        permissive: false,
+        roles: "fiamora_app",
+        usingExpr: "",
+        checkExpr:
+          "(( SELECT platform_seat_held() AS platform_seat_held) OR ( SELECT operator_invitation_admits(tenants.slug) AS operator_invitation_admits))",
+      },
+      {
         // SPEC-0005 R1a (0065) — the console's read of every operator: the predicate alone, keyed on
         // nothing; the tenant's own policy stays on its id.
         tbl: "tenants",
@@ -1936,6 +2327,9 @@ describe("security substrate", () => {
       // reads every operator under `withUser` alone. SELECT-only, re-derived
       // below; `tenants`' and `events`' among them.
       "assets_platform_seat_read",
+      // SPEC-0005 R1c (0066). The console's five new reads — custody's three, the issuers' names and the
+      // hands — each asking `platform_seat_held()`, 0065's shape. SELECT-only, re-derived below.
+      "chain_asset_seats_platform_seat_read",
       // SPEC-0004 #103. The queue's drain must see the queue: discovery is
       // cross-tenant, action is tenant-scoped. SELECT-only, which is what keeps
       // it inside this list's own second assertion.
@@ -1953,8 +2347,11 @@ describe("security substrate", () => {
       "chain_events_app_read",
       "chain_events_service_write",
       "chain_evidence_service_discovery",
+      "chain_investor_accounts_platform_seat_read",
+      "chain_issuer_accounts_platform_seat_read",
       "chain_jobs_platform_seat_read",
       "chain_jobs_service_drain",
+      "chain_mediation_hands_platform_seat_read",
       // #108's service self-report. Both of its policies widen, because the
       // table has no tenant column to narrow on — see the census entry above.
       "chain_service_status_app_read",
@@ -1969,11 +2366,20 @@ describe("security substrate", () => {
       "invitations_token_read",
       "kyc_cases_provider_ref_read",
       "kyc_cases_self_read",
+      "legal_entities_platform_seat_read",
       "marketplaces_platform_seat_read",
       "marketplaces_public_read",
       "memberships_platform_seat_read",
       "memberships_self_read",
       "offerings_participant_read",
+      // SPEC-0005 R1c (0066). The operator invitation's five: the console's read, issue and withdraw, each
+      // asking the seat; the token's read and the redeem, each keyed on its hash. The table has no tenant
+      // column, so its three writes are lawful under the rule below for `platform_seats`' reason.
+      "operator_invitations_console_issue",
+      "operator_invitations_console_read",
+      "operator_invitations_console_withdraw",
+      "operator_invitations_redeem",
+      "operator_invitations_token_read",
       "orders_participant_read",
       "participations_self_read",
       // SPEC-0005 R1a (0065). The platform seat's own four: a person's own
@@ -2015,9 +2421,19 @@ describe("security substrate", () => {
      * clause is from the substring days; `tenants_self_isolation` says
      * `app.tenant_id` and drops out by its own text, so the exclusion hid
      * nothing but the first widening on `tenants` — 0065's console read.
+     *
+     * A RESTRICTIVE POLICY NARROWS AND MAY BE ADDED; A PERMISSIVE WRITE POLICY
+     * MAY NOT (SPEC-0005 R1c, 0066; the reading, F2). Restrictive policies are
+     * AND'd onto the permissive ones, so they can only take rows away — which
+     * is why `polpermissive` is the rule's first clause. Without it 0066's
+     * `tenants_made_from_the_console` — a WITH CHECK that never says
+     * `app.tenant_id`, on `tenants` — read as a write widening on a
+     * tenant-scoped table. Flipped `AS PERMISSIVE` it would be one, and both
+     * assertions below go red: the catalogue pin holds it at `permissive: false`.
      */
-    const WIDENS = `((p.polqual is not null and pg_get_expr(p.polqual, p.polrelid) not like '%app.tenant_id%')
-               or (p.polwithcheck is not null and pg_get_expr(p.polwithcheck, p.polrelid) not like '%app.tenant_id%'))`;
+    const WIDENS = `(p.polpermissive
+               and ((p.polqual is not null and pg_get_expr(p.polqual, p.polrelid) not like '%app.tenant_id%')
+                 or (p.polwithcheck is not null and pg_get_expr(p.polwithcheck, p.polrelid) not like '%app.tenant_id%')))`;
 
     it("permits exactly the widenings on the allowlist, and keeps them SELECT-only", async () => {
       const { rows } = await owner.query<{ polname: string; cmd: string }>(

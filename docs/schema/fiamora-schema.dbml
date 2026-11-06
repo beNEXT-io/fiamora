@@ -1,14 +1,14 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0065 (66 files), branch run/console-r1a at commit 5 (SPEC-0005 R1a, the review pass), snapshot 0065_snapshot.json sha256 1fc5e78e603d9acc0270b2d370cecc7854a29624293f3aeec8dc35008541aad9
-// Snapshot id 995f3496-50a3-496b-9954-faa02c8824f7 (prev f9f60a35-90c0-4b29-a413-165ab838508e); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0066 (67 files), branch run/console-r1c at commit 0 (SPEC-0005 R1c, migration 0066), snapshot 0066_snapshot.json sha256 bb3b98eed714098bb2a3aac2e302b78b331f46e7b8be6820ed8124dc55c98be5
+// Snapshot id a2a247fd-54d6-466a-ae2e-9784445d2bf6 (prev 995f3496-50a3-496b-9954-faa02c8824f7); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0065 (66 files), branch run/console-r1a at commit 5 (SPEC-0005 R1a, the review pass), snapshot 0065_snapshot.json sha256 1fc5e78e603d9acc0270b2d370cecc7854a29624293f3aeec8dc35008541aad9.
-  39 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
+  Fiamora schema as built — migrations 0000–0066 (67 files), branch run/console-r1c at commit 0 (SPEC-0005 R1c, migration 0066), snapshot 0066_snapshot.json sha256 bb3b98eed714098bb2a3aac2e302b78b331f46e7b8be6820ed8124dc55c98be5.
+  40 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
   Append-only by grant (SELECT, INSERT only): events, verdicts, ledger_entries, chain_evidence, chain_holdings_events, chain_events.
@@ -352,7 +352,7 @@ Table legal_entities {
     - legal_entities_verification_status_check: "legal_entities"."verification_status" in ('unverified','in_progress','verified','rejected')
     - legal_entities_jurisdiction_shape: "legal_entities"."jurisdiction" ~ '^[A-Z]{2}$'
   RLS: E+F (0007).
-  Policies: legal_entities_tenant_isolation.
+  Policies: legal_entities_tenant_isolation; legal_entities_platform_seat_read (0066): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat — the issuer's name beside an asset.
   Grants — fiamora_app: S I U D (0007); fiamora_chain: —.
   '''
 }
@@ -431,6 +431,43 @@ Table offerings {
   RLS: E+F (0001).
   Policies: offerings_tenant_isolation; offerings_participant_read (0019).
   Grants — fiamora_app: S I U D (0001) — the mediator requirement's two columns frozen once published, and a published offering never back to draft, by trigger (0058); fiamora_chain: —.
+  '''
+}
+
+Table operator_invitations {
+  id uuid [pk, default: `gen_random_uuid()`]
+  name text [not null]
+  slug text [not null]
+  owner_email text [not null]
+  note text
+  token_hash text [not null, unique]
+  expires_at "timestamp with time zone" [not null]
+  state text [not null, default: 'pending']
+  invited_by uuid [not null]
+  invited_at "timestamp with time zone" [not null, default: `now()`]
+  accepted_at "timestamp with time zone"
+  accepted_by uuid
+  accepted_tenant_id uuid
+  withdrawn_by uuid
+  withdrawn_at "timestamp with time zone"
+  withdraw_note text
+
+  Indexes {
+    slug [unique, name: 'operator_invitations_one_pending', note: 'WHERE "operator_invitations"."state" = \'pending\'']
+  }
+
+  Note: '''
+  Created: migration 0066.
+  CHECK constraints:
+    - operator_invitations_name_present: btrim("operator_invitations"."name") <> ''
+    - operator_invitations_owner_email_lower: "operator_invitations"."owner_email" = lower("operator_invitations"."owner_email")
+    - operator_invitations_token_shape: "operator_invitations"."token_hash" ~ '^[0-9a-f]{64}$'
+    - operator_invitations_state_check: "operator_invitations"."state" in ('pending', 'accepted', 'withdrawn')
+    - operator_invitations_accepted_shape: ("operator_invitations"."state" = 'accepted') = ("operator_invitations"."accepted_at" is not null and "operator_invitations"."accepted_by" is not null and "operator_invitations"."accepted_tenant_id" is not null)
+    - operator_invitations_withdrawn_shape: ("operator_invitations"."state" = 'withdrawn') = ("operator_invitations"."withdrawn_at" is not null and "operator_invitations"."withdrawn_by" is not null and "operator_invitations"."withdraw_note" is not null and btrim("operator_invitations"."withdraw_note") <> '')
+  RLS: E+F (0066).
+  Policies: operator_invitations_console_read (0066): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())); operator_invitations_console_issue (0066): FOR INSERT TO fiamora_app WITH CHECK ((SELECT platform_seat_held()) AND invited_by = app.user_id AND invited_at = now() AND state = 'pending') — issued by the session's person, now, pending; operator_invitations_console_withdraw (0066): FOR UPDATE TO fiamora_app USING ((SELECT platform_seat_held()) AND state = 'pending') WITH CHECK ((SELECT platform_seat_held()) AND state = 'withdrawn' AND withdrawn_by = app.user_id AND withdrawn_at = now()) — a pending row ended by the session's person, now; operator_invitations_token_read (0066): FOR SELECT TO fiamora_app USING (token_hash = app.invitation_token_hash) — the redeem's one row, before any tenant exists (0016's and 0060's GUC); operator_invitations_redeem (0066): FOR UPDATE TO fiamora_app USING (token_hash = app.invitation_token_hash AND state = 'pending') WITH CHECK (state = 'accepted' AND accepted_at = now() AND accepted_tenant_id = app.tenant_id) — the invitee's one write.
+  Grants — fiamora_app: S I (0066), and U of the life's columns alone — state, accepted_at, accepted_by, accepted_tenant_id, withdrawn_by, withdrawn_at, withdraw_note: never the name, the slug, the address or the token's hash; no DELETE. The invitation door is operator_invitation_admits(slug), SECURITY DEFINER, search_path '', EXECUTE to fiamora_app alone (0066); fiamora_chain: — (the gateway reads no invitation).
   '''
 }
 
@@ -648,7 +685,7 @@ Table tenants {
   Note: '''
   Created: migration 0000.
   RLS: E+F (0001).
-  Policies: tenants_self_isolation; tenants_platform_seat_read (0065): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat.
+  Policies: tenants_self_isolation; tenants_platform_seat_read (0065): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat; tenants_made_from_the_console (0066): AS RESTRICTIVE FOR INSERT TO fiamora_app WITH CHECK ((SELECT platform_seat_held()) OR (SELECT operator_invitation_admits(slug))) — P-3 at the database: the app makes a tenant through a live platform seat or an operator invitation being redeemed, and no third door.
   Grants — fiamora_app: S I U D (0001); fiamora_chain: —.
   '''
 }
@@ -750,7 +787,7 @@ Table chain_asset_seats {
   CHECK constraints:
     - chain_asset_seats_has_a_role: "chain_asset_seats"."is_mediator" or "chain_asset_seats"."is_auditor"
   RLS: E+F (0031).
-  Policies: chain_asset_seats_tenant_isolation; chain_asset_seats_service_discovery (0037): FOR SELECT TO fiamora_chain USING (true).
+  Policies: chain_asset_seats_tenant_isolation; chain_asset_seats_service_discovery (0037): FOR SELECT TO fiamora_chain USING (true); chain_asset_seats_platform_seat_read (0066): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat — custody: the platform's seat on each asset.
   Grants — fiamora_app: S (0031); fiamora_chain: S I U (0031).
   '''
 }
@@ -896,7 +933,7 @@ Table chain_investor_accounts {
     - chain_investor_accounts_account_key_width: octet_length("chain_investor_accounts"."account_public_key") = 32
     - chain_investor_accounts_enc_key_width: octet_length("chain_investor_accounts"."encryption_public_key") = 32
   RLS: E+F (0026).
-  Policies: chain_investor_accounts_tenant_isolation.
+  Policies: chain_investor_accounts_tenant_isolation; chain_investor_accounts_platform_seat_read (0066): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat — custody.
   Grants — fiamora_app: S (0026); fiamora_chain: S I U (0026).
   '''
 }
@@ -922,7 +959,7 @@ Table chain_issuer_accounts {
     - chain_issuer_accounts_account_key_width: octet_length("chain_issuer_accounts"."account_public_key") = 32
     - chain_issuer_accounts_enc_key_width: octet_length("chain_issuer_accounts"."encryption_public_key") = 32
   RLS: E+F (0026).
-  Policies: chain_issuer_accounts_tenant_isolation.
+  Policies: chain_issuer_accounts_tenant_isolation; chain_issuer_accounts_platform_seat_read (0066): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat — custody.
   Grants — fiamora_app: S (0026); fiamora_chain: S I U (0026).
   '''
 }
@@ -987,7 +1024,7 @@ Table chain_mediation_hands {
     - chain_mediation_hands_kind_check: "chain_mediation_hands"."kind" in ('hold', 'decision')
     - chain_mediation_hands_datum_matches_kind: ("chain_mediation_hands"."kind" = 'hold' and "chain_mediation_hands"."until" is not null and "chain_mediation_hands"."verdict_id" is null) or ("chain_mediation_hands"."kind" = 'decision' and "chain_mediation_hands"."verdict_id" is not null and "chain_mediation_hands"."until" is null)
   RLS: E+F (0063).
-  Policies: chain_mediation_hands_tenant_isolation.
+  Policies: chain_mediation_hands_tenant_isolation; chain_mediation_hands_platform_seat_read (0066): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat — whether a person's decision stands, for the jobs page.
   Grants — fiamora_app: S I (0063) — append-only by grant: a laid hand is never revised; 0027's sibling, the desk telling the engine a fact; fiamora_chain: S (0063) — the interpreter reads whether a hand stands, and yields (ruling 9.3).
   '''
 }
@@ -1155,6 +1192,10 @@ Ref memberships_user_id_users_id_fk: memberships.user_id > users.id
 Ref offerings_tenant_id_tenants_id_fk: offerings.tenant_id > tenants.id
 Ref offerings_tenant_asset_fk: offerings.(tenant_id, asset_id) > assets.(tenant_id, id)
 Ref offerings_tenant_marketplace_fk: offerings.(tenant_id, marketplace_id) > marketplaces.(tenant_id, id)
+Ref operator_invitations_invited_by_users_id_fk: operator_invitations.invited_by > users.id
+Ref operator_invitations_accepted_by_users_id_fk: operator_invitations.accepted_by > users.id
+Ref operator_invitations_accepted_tenant_id_tenants_id_fk: operator_invitations.accepted_tenant_id > tenants.id
+Ref operator_invitations_withdrawn_by_users_id_fk: operator_invitations.withdrawn_by > users.id
 Ref orders_tenant_id_tenants_id_fk: orders.tenant_id > tenants.id
 Ref orders_participation_id_participations_id_fk: orders.participation_id > participations.id
 Ref orders_offering_id_offerings_id_fk: orders.offering_id > offerings.id

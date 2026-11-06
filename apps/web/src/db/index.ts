@@ -231,6 +231,76 @@ export async function withTenant<T>(
 }
 
 /**
+ * The door a new operator comes through (SPEC-0005 R1c, 0066's
+ * `tenants_made_from_the_console`) — the only two there are:
+ *
+ *   `seat` — a person who holds a live platform seat is acting: the console's
+ *     *New operator*. Sets `app.user_id`, which `platform_seat_held()` asks.
+ *   `invitation` — an operator invitation is being redeemed: the invitee's
+ *     sign-in. Sets `app.operator_invitation` (its id) and
+ *     `app.invitation_token_hash` (the hash of the token the invitee holds),
+ *     which `operator_invitation_admits(slug)` asks together.
+ */
+export type TenantDoor =
+  | { readonly by: "seat"; readonly userId: string }
+  | { readonly by: "invitation"; readonly invitationId: string; readonly tokenHash: string };
+
+/**
+ * MAKES AN OPERATOR'S TENANT, THROUGH ONE DOOR (SPEC-0005 R1c, 0066; P-3 at
+ * the database) — `withTenant`'s bootstrap shape with the door the database
+ * now asks for: `app.tenant_id` set to the new id, so 0001's
+ * `tenants_self_isolation` admits the row, and the door's own settings, so the
+ * restrictive `tenants_made_from_the_console` does. Without a door the app
+ * makes no tenant at all; there is no third.
+ *
+ * NOT `withTenant` WITH AN OPTION: `withTenant` is the one path to every
+ * tenant query (A4), and an actor one argument away there is an actor every
+ * caller could pass. NOT `withUser` NESTED: it refuses a bound tenant
+ * (`TenantContextLeakError`), and a nested transaction takes another
+ * connection, which inherits nothing.
+ *
+ * THE ONE TRANSACTION WHERE TWO CONTEXTS STAND TOGETHER, and why that is not
+ * the widening `withUser` exists to refuse ("never establish a broad context
+ * in order to narrow it with policy", SPEC-0003 C1): with a seat held,
+ * `platform_seat_held()` admits every operator's rows on the console's
+ * tables, so a read here would see more than the new tenant. The callers'
+ * bodies read nothing but `users` — global and unpolicied — and write the new
+ * tenant's four rows; this docblock is where that limit is said, and the
+ * console's own reads never come through here.
+ *
+ * Every value is validated before the transaction opens (A4) and bound as a
+ * parameter; every `set_config` is transaction-local, so nothing outlives the
+ * transaction on a pooled connection.
+ */
+export async function withTenantMade<T>(
+  tenantId: string,
+  door: TenantDoor,
+  fn: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<T>,
+): Promise<T> {
+  const validTenantId = assertTenantId(tenantId);
+  const settings: [string, string][] =
+    door.by === "seat"
+      ? [["app.user_id", assertUuid(door.userId, "User id")]]
+      : door.by === "invitation"
+        ? [
+            ["app.operator_invitation", assertUuid(door.invitationId, "Operator invitation id")],
+            ["app.invitation_token_hash", assertTokenHash(door.tokenHash)],
+          ]
+        : unknownDoor(door);
+
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('app.tenant_id', ${validTenantId}, true)`);
+    for (const [name, value] of settings) await tx.execute(sql`select set_config(${name}, ${value}, true)`);
+    return fn(tx);
+  });
+}
+
+/** A door the type does not name opens nothing — refused before any transaction. */
+function unknownDoor(door: never): never {
+  throw new Error(`withTenantMade: no such door ${JSON.stringify((door as { by?: unknown }).by)}`);
+}
+
+/**
  * The identity counterpart to `withTenant`: sets `app.user_id` so a user can
  * read their OWN membership rows before any tenant is known (migration 0004).
  *
@@ -398,17 +468,26 @@ export async function withInvitationToken<T>(
   tokenHash: string,
   fn: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<T>,
 ): Promise<T> {
-  // Compared as text by the policy, so an unexpected value matches no rows
-  // rather than failing deep in Postgres — the same guard shape as a slug. What
-  // is rejected here is nonsense, not injection: the value is bound either way.
+  const validTokenHash = assertTokenHash(tokenHash);
+
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('app.invitation_token_hash', ${validTokenHash}, true)`);
+    return fn(tx);
+  });
+}
+
+/**
+ * A token's hash as `app.invitation_token_hash` carries it: SHA-256 hex. Compared
+ * as text by the policies, so an unexpected value would match no rows rather
+ * than fail deep in Postgres — the same guard shape as a slug. What is
+ * rejected here is nonsense, not injection: the value is bound either way.
+ * One text for `withInvitationToken` and `withTenantMade`'s invitation door.
+ */
+function assertTokenHash(tokenHash: string): string {
   if (typeof tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(tokenHash)) {
     throw new InvalidInvitationTokenError(tokenHash);
   }
-
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`select set_config('app.invitation_token_hash', ${tokenHash}, true)`);
-    return fn(tx);
-  });
+  return tokenHash;
 }
 
 /** Thrown when a token hash is not a SHA-256 hex digest. Typed so callers can 404. */
