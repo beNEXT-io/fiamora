@@ -511,7 +511,7 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     expect((await operatorsFile(new Request("http://localhost/console/operators.csv"))).status).toBe(404);
   });
 
-  it("an operator's own page: its facts, its asset with supply, denomination and chain half, the entity gap said, its marketplace, its people with their roles and seats, its jobs — and no way into its desk (stop 5; P-4)", async () => {
+  it("an operator's own page: its facts, its asset with its issuer (R1c), supply, denomination and chain half, its marketplace, its people with their roles and seats, its jobs — and no way into its desk (stop 5; P-4)", async () => {
     as("sam", `/console/operators/${SLUG_R1B.owned}`);
     const html = await operatorPage(SLUG_R1B.owned);
     const seen = words(html);
@@ -523,21 +523,21 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     expect(seen).toContain("R1b Pages Ordinaries");
     expect(seen).toContain("5,000");
     expect(seen).toContain("GBP");
-    // THE CHAIN HALF IN THREE COLUMNS (the founder at the walk): Chain id, Code, Tokenisation — the asset's row, cell by cell.
+    // THE ISSUER BESIDE ITS ASSET (R1c, stop 1 (c): 0066's console read on `legal_entities`), then the chain half in
+    // three columns (the founder at R1b's walk): Chain id, Code, Tokenisation — the asset's row, cell by cell.
     for (const column of OPERATOR_PAGE_WORDS.assetColumns) expect(seen, column).toContain(column);
     const asset = assetRow(html, "R1b Pages Ordinaries");
     expect(asset).toEqual(
       UNDER_GATE
-        ? ["R1b Pages Ordinaries", "5,000", "GBP", `#${ON_CHAIN_SPANS.consolePages.from + 1}`, `ZZ${ON_CHAIN_SPANS.consolePages.from + 1}`, "complete"]
-        : ["R1b Pages Ordinaries", "5,000", "GBP", "—", "—", "not started"],
+        ? ["R1b Pages Ordinaries", "R1b Pages Issuer Ltd", "5,000", "GBP", `#${ON_CHAIN_SPANS.consolePages.from + 1}`, `ZZ${ON_CHAIN_SPANS.consolePages.from + 1}`, "complete"]
+        : ["R1b Pages Ordinaries", "R1b Pages Issuer Ltd", "5,000", "GBP", "—", "—", "not started"],
     );
     expect(seen).not.toContain("not tokenised");
-    expect(seen).toContain(OPERATOR_PAGE_WORDS.issuersGap);
-    expect(seen).not.toContain("R1b Pages Issuer Ltd");
+    expect(seen).not.toContain("issuers not shown yet");
     expect(seen).toContain("R1b Pages Market");
     expect(seen).toContain("issuer on R1b Pages Ordinaries");
-    // A job's reference short, and whole in its hover title.
-    expect(html).toContain('<span title="r1a-pages-r1b:failing">r1a-page…</span>');
+    // A job's SUBJECT short, the whole reference in its hover title, a link to the jobs about it (R1c, stop 1 (a)).
+    expect(html).toContain('<a href="/console/jobs?subject=r1a-pages-r1b" title="r1a-pages-r1b:failing" class="whitespace-nowrap underline underline-offset-4">r1a-page…</a>');
     expect(anchors(html).filter(([href]) => href.startsWith("/o")), "the console reads an operator, it never enters one").toEqual([]);
   });
 
@@ -548,13 +548,13 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     expect(words(await render(async () => ConsoleOperatorNotFound()))).toEqual([OPERATOR_PAGE_WORDS.noOperator]);
   });
 
-  it("the jobs page: every operator's, newest first, the operator named and a link to its page; by state, by kind, by operator, the 24 hours' failures; a yield told apart — awaiting or decided; a wait's reason muted (stop 6; addendum 1, G, N)", async () => {
+  it("the jobs page: every operator's, newest first, the operator named and a link to its page; by state, by kind, by operator, by subject, the 24 hours' failures; a yield read by the hands; a failing job's retry folded into State; a wait's reason muted (stop 6; addendum 1, G, N; R1c, stop 1)", async () => {
     as("sam", "/console/jobs");
     const mine = await jobs({ operator: SLUG_R1B.owned });
-    // EACH ROW'S REFERENCE, WHOLE, FROM ITS CELL'S HOVER TITLE — the cell shows it short (the founder at the walk), and
-    // the planted ids share their first eight characters, so the short form alone could not tell the rows apart.
+    // EACH ROW'S REFERENCE, WHOLE, FROM ITS SUBJECT'S HOVER TITLE — the cell shows the subject short (R1c), and the
+    // planted ids share their first eight characters, so the short form alone could not tell the rows apart.
     const refs = (html: string) =>
-      [...html.matchAll(/<span title="([^"]+)">[^<]*<\/span>/g)]
+      [...html.matchAll(/ title="([^"]+)" class="whitespace-nowrap underline/g)]
         .map((match) => match[1] ?? "")
         .filter((title) => title.startsWith(SETTLE.held) || title.startsWith(SETTLE.decided) || title.startsWith("r1a-pages-r1b:"));
     expect(refs(mine)).toEqual([
@@ -565,25 +565,37 @@ describe("R1b — the console's pages in the founder's words and registers", () 
       `${SETTLE.decided}:${VERDICT.engine}`,
     ]);
     const seen = words(mine);
-    // SHORT ON THE PAGE: a mediation's each half's first eight, any other reference's first eight — never the whole.
-    expect(seen).toContain(`${SETTLE.held.slice(0, 8)}…:${VERDICT.engine.slice(0, 8)}…`);
+    // SHORT ON THE PAGE: the subject — a mediation's settlement, its first eight; any other reference's first eight —
+    // never the whole.
+    expect(seen).toContain(`${SETTLE.held.slice(0, 8)}…`);
     expect(seen).toContain("r1a-page…");
     expect(seen).not.toContain(`${SETTLE.held}:${VERDICT.engine}`);
     expect(seen).not.toContain("r1a-pages-r1b:failing");
-    // EVERY CLOCK ON ONE LINE: the Last attempt, Next attempt and Created cells, never wrapped.
+    // EVERY CLOCK ON ONE LINE: the Last attempt and Created cells, never wrapped — Next attempt folded into State (R1c).
     // (The day as `\d\d?`: the money boundary's guard refuses any `{1,n}` count in a regex, rightly — rule 1.)
     expect(mine).toMatch(/<span class="whitespace-nowrap">\d\d? [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}:\d{2} UTC<\/span>/);
-    expect([...mine.matchAll(/<span class="whitespace-nowrap">[^<]*<\/span>/g)].length, "three clocks a row, five rows").toBe(15);
+    const clocks = [...mine.matchAll(/<span class="whitespace-nowrap">(?:—|\d\d? [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}:\d{2} UTC)<\/span>/g)];
+    expect(clocks.length, "two clocks a row, five rows").toBe(10);
     for (const column of JOBS_WORDS.columns) expect(seen, column).toContain(column);
+    expect(seen).not.toContain("Next attempt");
+    expect(seen).not.toContain("Reference");
+    // THE STATE, ITS RETRY FOLDED IN: the failing job's clock, to the second, on one line.
+    expect(mine).toMatch(/<span class="whitespace-nowrap">failed — retry at \d{2}:\d{2}:\d{2} UTC<\/span>/);
+    // BOTH YIELDS AWAIT A MEDIATOR: this page's plant is jobs alone — no settlement, no hand — so neither is decided;
+    // a yield read by the hands is proved at the seam on real ones (`reads.test.ts`, R1c).
     expect(seen).toContain(JOBS_WORDS.standings.awaiting);
-    expect(seen).toContain(JOBS_WORDS.standings.decided);
+    expect(seen).not.toContain(JOBS_WORDS.standings.decided);
     expect(seen).toContain(JOBS_WORDS.standings.failed);
     expect(seen).toContain("NodeUnreachable");
     expect(mine).toMatch(/<span class="text-neutral-600">waiting — the investor&#x27;s account is not provisioned yet<\/span>/);
     expect(anchors(mine)).toContainEqual([`/console/operators/${SLUG_R1B.owned}`, NAME_R1B.owned]);
     expect(anchors(mine).filter(([href]) => href.startsWith("/o")), "the console never enters an operator").toEqual([]);
 
-    expect(refs(await jobs({ operator: SLUG_R1B.owned, state: "awaiting" }))).toEqual([`${SETTLE.held}:${VERDICT.engine}`]);
+    expect(refs(await jobs({ operator: SLUG_R1B.owned, state: "awaiting" }))).toEqual([`${SETTLE.held}:${VERDICT.engine}`, `${SETTLE.decided}:${VERDICT.engine}`]);
+    // THE FIFTH FILTER (R1c, stop 1 (a)): a subject's link lists every job about it — the decided case's yield and its
+    // decision's own job — and a subject's link is on the page.
+    expect(anchors(mine).map(([href]) => href)).toContain(`/console/jobs?subject=${SETTLE.decided}`);
+    expect(refs(await jobs({ subject: SETTLE.decided }))).toEqual([`${SETTLE.decided}:${VERDICT.person}`, `${SETTLE.decided}:${VERDICT.engine}`]);
     expect(refs(await jobs({ operator: SLUG_R1B.owned, state: "failed" })), "a yield is not a failing job").toEqual(["r1a-pages-r1b:failing"]);
     expect(refs(await jobs({ operator: SLUG_R1B.owned, kind: "settle" }))).toEqual(["r1a-pages-r1b:waiting"]);
     expect(refs(await jobs({ operator: SLUG_R1B.owned, failures: "24h" }))).toEqual(["r1a-pages-r1b:failing"]);

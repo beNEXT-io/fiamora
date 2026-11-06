@@ -18,13 +18,14 @@
  * The charter's §2a carries the rule.
  */
 import type { GatewayInstance, QueueAcross } from "@/modules/chain";
-import type { ConsoleHome, OperatorCreation, OperatorRefusalCode, OperatorRow } from "@/modules/platform";
+import type { ConsoleHome, JobSubject, OperatorCreation, OperatorRefusalCode, OperatorRow } from "@/modules/platform";
 import {
   ON_CHAIN_WORDS,
   type StackedCell,
   type ToneRow,
   clock,
   clockSeconds,
+  count,
   exactDuration,
   num,
   secondsSince,
@@ -128,12 +129,13 @@ export const OPERATOR_PAGE_WORDS = {
   marketplaces: "Marketplaces",
   people: "People",
   jobs: "Jobs",
-  /** The chain half in three columns (R1b, the founder at the walk): its id, its code, how far its tokenisation has come. */
-  assetColumns: ["Asset", "Supply", "Currency", "Chain id", "Code", "Tokenisation"],
+  /**
+   * The asset, its ISSUER — the legal entity's name (R1c, stop 1 (c): the founder's column at R1b's walk, through
+   * 0066's console read) — then the chain half in three columns (R1b): its id, its code, how far its tokenisation has come.
+   */
+  assetColumns: ["Asset", "Issuer", "Supply", "Currency", "Chain id", "Code", "Tokenisation"],
   marketplaceColumns: ["Marketplace", "Slug"],
   peopleColumns: ["Person", "Membership", "Seats"],
-  /** The Assets table's muted line, under it: no issuer has a console read until R1c's 0066 (the founder at the walk). */
-  issuersGap: "issuers not shown yet",
   /**
    * TOKENISATION, from the chain row's `burst_state` (the founder at the walk): his five words for the burst's
    * steps, and *not started* — where there is no chain row, and where one stands at `pending`, nothing yet begun.
@@ -175,7 +177,15 @@ export const JOBS_WORDS = {
     decided: "stepped aside — decided",
   },
   failures24h: "failures, last 24 h",
-  columns: ["Operator", "Kind", "Reference", "State", "Attempts", "Last attempt", "Next attempt", "Error", "Created"],
+  /**
+   * EIGHT FROM NINE (R1c, stop 1 (a), (b); the founder at R1b's walk): Subject in place of Reference — what the job is
+   * about, a link to the jobs about it — and Next attempt folded into State, so the table fits 1280 px.
+   */
+  columns: ["Operator", "Kind", "Subject", "State", "Attempts", "Last attempt", "Error", "Created"],
+  /** A failing job's State cell: the retry's clock folded in — `failed — retry at 14:03:20 UTC`. */
+  retryAt: "failed — retry at",
+  /** The Subject cell's word before a short id, where the subject is neither an asset nor a settlement (the reading, F6). */
+  subjectWords: { order: "order", participation: "participation" },
   none: "No jobs.",
   earlier: "earlier",
   later: "later",
@@ -273,6 +283,28 @@ export function shortReference(kind: string, reference: string): string {
   if (kind === "mediate" && colon !== -1) return `${firstEight(reference.slice(0, colon))}:${firstEight(reference.slice(colon + 1))}`;
   return firstEight(reference);
 }
+
+/**
+ * A JOB'S SUBJECT IN WORDS (R1c, stop 1 (a); the reading, F6): an asset by its
+ * name (its first eight where the console could not name it); a settlement by
+ * its short reference, as R1b's commit 7 made it — the first eight; an order
+ * or a participation the same, with the word before it.
+ */
+export function subjectText(about: JobSubject): string {
+  switch (about.kind) {
+    case "asset":
+      return about.name ?? firstEight(about.id);
+    case "settlement":
+      return firstEight(about.id);
+    case "order":
+      return `${JOBS_WORDS.subjectWords.order} ${firstEight(about.id)}`;
+    case "participation":
+      return `${JOBS_WORDS.subjectWords.participation} ${firstEight(about.id)}`;
+  }
+}
+
+/** The jobs page's heading line where the jobs listed and the settlements they stand on differ: `3 jobs on 2 settlements`. */
+export const jobsOnSettlements = (jobs: number, settlements: number): string => `${count(jobs, "job")} on ${count(settlements, "settlement")}`;
 
 /** An asset's Tokenisation cell: the chain row's `burst_state` in the founder's words — *not started* where there is no row. */
 export function tokenisationWords(burstState: string | null): string {

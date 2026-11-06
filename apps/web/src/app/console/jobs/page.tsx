@@ -43,6 +43,7 @@ export default async function ConsoleJobsPage({
     ...(state.kind ? { kind: state.kind } : {}),
     ...(state.operator ? { operatorSlug: state.operator } : {}),
     ...(state.failures24h ? { failures24h: true } : {}),
+    ...(state.subject ? { subject: state.subject } : {}),
     page: state.page,
   });
   const view = jobsView(jobs, state);
@@ -50,6 +51,7 @@ export default async function ConsoleJobsPage({
   return (
     <main className="flex flex-col gap-4">
       <h1 className="text-2xl font-semibold tracking-tight">{JOBS_WORDS.title}</h1>
+      {view.heading !== null ? <p className="text-sm text-neutral-600">{view.heading}</p> : null}
       <p className="flex flex-wrap items-center gap-3 text-sm text-neutral-600">
         <span>{JOBS_WORDS.state}</span>
         {view.states.map((link) => (

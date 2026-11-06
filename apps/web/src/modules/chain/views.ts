@@ -159,13 +159,11 @@ export interface QueueAcross {
   /** Failed with a retry scheduled — failing, and the gateway will try again. */
   readonly failed: number;
   /**
-   * AWAITING A MEDIATOR (R1b; addendum 1, F): the distinct settlements whose
+   * AWAITING A MEDIATOR (R1b; R1c, stop 1 (d)): the distinct settlements whose
    * engine job stepped aside for a person's hand — `failed` with no retry, which
-   * only `mediate` ever is (`jobs::yielded`) — and whose person has not decided:
-   * no other `mediate` on that settlement is anything but such a yield (a
-   * decision raises its own, under its verdict, while the settlement is
-   * pending). From `chain_jobs` alone: the console reads no hand, settlement
-   * or decision (0065's eight policies).
+   * only `mediate` ever is (`jobs::yielded`) — and on which no person's
+   * DECISION is laid (`chain_mediation_hands`, kind `decision`, 0066's console
+   * read). A hold is a person who has not yet decided: still awaiting.
    */
   readonly awaitingMediator: number;
   /**
@@ -193,6 +191,15 @@ export interface JobRead {
   readonly tenantId: string;
   readonly kind: string;
   readonly domainRef: string;
+  /** The settlement the job serves, where it names one — the column the hands are keyed on (R1c). */
+  readonly settlementId: string | null;
+  /**
+   * WHAT THE JOB IS ABOUT (R1c, stop 1 (a)): its settlement where it names one,
+   * else `domain_ref`'s first part — a `tokenize`'s asset, a `settle`'s order
+   * before its settlement exists, a `provision_investor_account`'s
+   * participation. The jobs page's Subject and its `?subject=` filter.
+   */
+  readonly subject: string;
   readonly standing: JobStanding;
   readonly attempts: number;
   readonly lastAttemptAt: Date | null;
@@ -202,18 +209,21 @@ export interface JobRead {
   readonly createdAt: Date;
 }
 
-/** What the jobs page asks for (R1b, stop 6): a standing (never `decided` — it has no filter), a kind, an operator, the 24 hours' failures. */
+/** What the jobs page asks for (R1b, stop 6; R1c): a standing (never `decided` — it has no filter), a kind, an operator, the 24 hours' failures, a subject. */
 export interface JobsFilter {
   readonly standing?: Exclude<JobStanding, "decided">;
   readonly kind?: string;
   readonly tenantId?: string;
   readonly failures24h?: boolean;
+  /** A subject's id — a uuid, as the Subject column carries it; anything else matches nothing. */
+  readonly subject?: string;
 }
 
-/** A page of jobs, newest first, and how many the filter matched. */
+/** A page of jobs, newest first, how many the filter matched, and how many distinct subjects — on a `mediate`, its settlement (R1c). */
 export interface JobsRead {
   readonly rows: JobRead[];
   readonly total: number;
+  readonly subjects: number;
 }
 
 /** An asset's chain half as an operator's page reads it (R1b, stop 5): the id where it has one, the code, the burst's state. */

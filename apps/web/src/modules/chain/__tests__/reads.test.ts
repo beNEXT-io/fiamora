@@ -16,6 +16,7 @@ import {
   seedTwoTenants,
 } from "@/db/__tests__/helpers";
 import { UNDER_GATE } from "@/test/gate";
+import { liveSeat, mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
 import { SUPPLY_CEILING } from "../ceiling";
 import { ChainSeam } from "../seam";
 
@@ -1670,13 +1671,8 @@ describe("R1a: the console's four reads — under withUser, admitted by the seat
  * console policies — from `chain_jobs` alone where the console reads no hand,
  * settlement or decision.
  *
- * AWAITING A MEDIATOR, PROVED BY ITS DECIDED CASE (addendum 1, F): a held
- * case's engine job stepped aside and nobody has decided; a decided case's
- * engine job stepped aside and the person's decision raised its own `mediate`
- * under its verdict. The decided case's yield is planted FIRST, so a read that
- * counted every yield — R1a's — counts it. The decision's job moving to `done`
- * keeps it decided; the held case's decision arriving takes it out; the
- * decision's job taken away puts the decided case back.
+ * AWAITING A MEDIATOR is R1c's now, by the hands (stop 1 (d)): its proof is
+ * the describe at this file's end.
  *
  * FAILURES, LAST 24 H — THE NUMBER AND THE LIST ARE ONE PREDICATE (addendum
  * 1, G): the card's count equals the jobs page's `?failures=24h` total, asked
@@ -1760,36 +1756,8 @@ describe("R1b: the queue card's predicates, the jobs read, an operator's chain h
     await owner.end();
   });
 
-  const standings = async (tenantId: string) =>
-    (await seam.jobsAcrossOperators(VIEWER.seated, { tenantId }, { limit: 100, offset: 0 })).rows.map((row) => [row.domainRef, row.standing]);
-
-  it("the jobs page names each: the held case's yield awaiting, the decided case's yield decided, the decision's own job by its state (addendum 1, F, N)", async () => {
-    expect(await standings(T.x)).toEqual([
-      [ref(S.decided, V.person), "queued"],
-      [ref(S.held, V.engine), "awaiting"],
-      [ref(S.decided, V.engine), "decided"],
-    ]);
-    const awaiting = await seam.jobsAcrossOperators(VIEWER.seated, { standing: "awaiting", tenantId: T.x }, { limit: 100, offset: 0 });
-    expect(awaiting.rows.map((row) => row.domainRef)).toEqual([ref(S.held, V.engine)]);
-    expect(awaiting.total).toBe(1);
-  });
-
-  it("awaiting a mediator — the queue card's count — counts the held case and not the decided one; the decision's own job tells them apart, whatever its state (addendum 1, F)", async () => {
-    const before = (await seam.queueAcrossOperators(VIEWER.seated)).awaitingMediator;
-    expect(before, "the held case at least").toBeGreaterThanOrEqual(1);
-    // The decision's job lands: still decided — `done` is no yield.
-    await owner.query(`update chain_jobs set state = 'done', attempts = 1, last_attempt_at = now() where domain_ref = $1`, [ref(S.decided, V.person)]);
-    expect((await seam.queueAcrossOperators(VIEWER.seated)).awaitingMediator).toBe(before);
-    // The held case is decided: its decision's job raised — one fewer awaiting.
-    await job(T.x, "mediate", ref(S.held, V.heldPerson), "queued");
-    expect((await seam.queueAcrossOperators(VIEWER.seated)).awaitingMediator).toBe(before - 1);
-    // THE DECIDED CASE WITHOUT ITS DECISION'S JOB reads as awaiting — the job is the whole of the evidence.
-    await owner.query(`delete from chain_jobs where domain_ref = any($1::text[])`, [[ref(S.decided, V.person), ref(S.held, V.heldPerson)]]);
-    expect((await seam.queueAcrossOperators(VIEWER.seated)).awaitingMediator).toBe(before + 1);
-    // Back as planted, for the tests after.
-    await job(T.x, "mediate", ref(S.decided, V.person), "queued", { created: "now() - interval '1 hour'" });
-    expect((await seam.queueAcrossOperators(VIEWER.seated)).awaitingMediator).toBe(before);
-  });
+  // AWAITING A MEDIATOR moved to the hands at R1c (stop 1 (d)): its proof is the describe at this file's end, on real
+  // settlements and hands. This describe's two yields carry no settlement, so both read awaiting there.
 
   it("failures, last 24 h: the card's number is the jobs page's ?failures=24h total — one predicate; a retried job that finished counts, a failing one counts, a yield, a single clean attempt and a day-old retry do not (addendum 1, G)", async () => {
     const queue = await seam.queueAcrossOperators(VIEWER.seated);
@@ -1826,7 +1794,7 @@ describe("R1b: the queue card's predicates, the jobs read, an operator's chain h
     expect(page.total).toBe(6);
     expect(page.rows.map((row) => row.domainRef)).toEqual(y.rows.slice(2, 4).map((row) => row.domainRef));
 
-    expect(await seam.jobsAcrossOperators(VIEWER.unseated, {}, { limit: 100, offset: 0 })).toEqual({ rows: [], total: 0 });
+    expect(await seam.jobsAcrossOperators(VIEWER.unseated, {}, { limit: 100, offset: 0 })).toEqual({ rows: [], total: 0, subjects: 0 });
   });
 
   it.runIf(UNDER_GATE)("chainHalvesOf: one operator's halves by domain asset id — the id, the code, the burst's state; nothing for a person with no seat", async () => {
@@ -1836,5 +1804,143 @@ describe("R1b: the queue card's predicates, the jobs read, an operator's chain h
     expect(halves.get(ASSET.x1)).toEqual({ onChainAssetId: ON_CHAIN_SPANS.consoleReads.from + 21, code: `ZZ${ON_CHAIN_SPANS.consoleReads.from + 21}`, burstState: "complete" });
     expect((await seam.chainHalvesOf(VIEWER.seated, T.y)).size).toBe(0);
     expect((await seam.chainHalvesOf(VIEWER.unseated, T.x)).size).toBe(0);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * SPEC-0005 R1c — AWAITING A MEDIATOR, BY THE HANDS (the order's stop 1 (d);
+ * the reading, F1): a `mediate` that stepped aside is DECIDED where a person's
+ * decision is laid on its settlement (`chain_mediation_hands`, kind
+ * `decision`, keyed on `chain_jobs.settlement_id`, 0066's console read), and
+ * AWAITING otherwise — a hold is a person who has not yet decided.
+ *
+ *   THE HELD CASE, TWO YIELDS: both read awaiting; the card counts the
+ *     settlement once, the page lists both jobs, and the read says on how many
+ *     settlements they stand.
+ *   THE DECIDED CASE: its yield reads decided; its decision's own job by its
+ *     state. Its decision hand is planted FIRST — the decoy (rule 16): a
+ *     predicate that lost `settlement_id` would call the held case decided.
+ *   THE EDGE, CLOSED: a settlement no longer pending, a decision laid, and no
+ *     decision job — R1b's predicate, from `chain_jobs` alone, read it
+ *     awaiting; the hands read it decided.
+ *
+ * Real settlements, real hands: the mediation world's chain asset B, Priya's
+ * mediator seat on B, a verdict of Halford's. UNDER THE GATE ONLY, as every
+ * world with chain rows. This describe's own namespace (rule 27): ids
+ * `5e771ed1-…`, slugs `r1c-hands-…`, addresses `…@r1c-hands.invalid`.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe.runIf(UNDER_GATE)("R1c: awaiting a mediator, by the hands — a decision decides, a hold still awaits; the edge closed (stop 1 (d)) — under the gate only", () => {
+  const W = mediationWorld(
+    { prefix: "5e771ed1", slug: "r1c-hands", domain: "r1c-hands.invalid", code: "R1CHND", name: "R1c Hands" },
+    Date.now() - 10 * 3_600_000,
+  );
+  const H = W.tenants.halford.id;
+  const hid = (group: string, n: string) => `5e771ed1-${group}-4000-8000-0000000000${n}`;
+  const S = { held: hid("00a1", "01"), decided: hid("00a1", "02"), edge: hid("00a1", "03") };
+  const V = { e1: hid("00a2", "01"), e2: hid("00a2", "02"), e3: hid("00a2", "03"), e4: hid("00a2", "04"), person: hid("00a2", "05") };
+  const ref = (settlement: string, verdict: string) => `${settlement}:${verdict}`;
+  /** A world person given a live platform seat for this describe — the console's reader. */
+  const SEATED = W.people.lee.id;
+  let owner: Pool;
+  let seam: ChainSeam;
+  let seat: string;
+  let verdict: string;
+
+  const yieldJob = (settlement: string, engine: string, ago: string) =>
+    owner.query(
+      `insert into chain_jobs (tenant_id, kind, domain_ref, state, attempts, last_attempt_at, next_attempt_at, last_error, settlement_id, created_at)
+       values ($1, 'mediate', $2, 'failed', 1, now() - $3::interval, null, 'mediate job yields — a person''s hand', $4, now() - $3::interval)`,
+      [H, ref(settlement, engine), ago, settlement],
+    );
+  const hand = (settlement: string, kind: "hold" | "decision") =>
+    owner.query(
+      `insert into chain_mediation_hands (tenant_id, settlement_id, kind, verdict_id, until, seat_id, user_id)
+       values ($1, $2, $3, $4, $5, $6, $7) returning id`,
+      [H, settlement, kind, kind === "decision" ? verdict : null, kind === "hold" ? new Date(Date.now() + 86_400_000) : null, seat, W.people.priya.id],
+    );
+
+  beforeAll(async () => {
+    owner = ownerPool();
+    seam = new ChainSeam();
+    await plantMediationWorld(owner, W);
+    await plantDeskWorld(owner, W);
+    await owner.query(`insert into platform_seats (user_id, note) values ($1, 'the R1c hands test')`, [SEATED]);
+    seat = await liveSeat(owner, W, "b", "priya", "mediator");
+    const { rows } = await owner.query<{ id: string }>(`select id from verdicts where tenant_id = $1 order by id limit 1`, [H]);
+    verdict = rows[0]!.id;
+    await owner.query(
+      `insert into chain_settlements (id, tenant_id, origin, chain_asset_id, domain_state) values
+         ($1, $4, 'external', $5, 'pending'), ($2, $4, 'external', $5, 'pending'), ($3, $4, 'external', $5, 'settled')`,
+      [S.held, S.decided, S.edge, H, W.assets.b.chainId],
+    );
+    // THE DECOY FIRST (rule 16): the decided case's decision, laid before the held case's hold.
+    await hand(S.decided, "decision");
+    await yieldJob(S.decided, V.e3, "3 hours");
+    await owner.query(
+      `insert into chain_jobs (tenant_id, kind, domain_ref, state, settlement_id, created_at) values ($1, 'mediate', $2, 'queued', $3, now() - interval '1 hour')`,
+      [H, ref(S.decided, V.person), S.decided],
+    );
+    // The held case: a hold, and two engine jobs that stepped aside for it.
+    await hand(S.held, "hold");
+    await yieldJob(S.held, V.e1, "2 hours");
+    await yieldJob(S.held, V.e2, "90 minutes");
+    // THE EDGE: settled already, a decision laid — and no decision job raised, because the settlement was not pending.
+    await hand(S.edge, "decision");
+    await yieldJob(S.edge, V.e4, "4 hours");
+  });
+
+  afterAll(async () => {
+    try {
+      await owner.query(`delete from platform_seats where user_id = $1`, [SEATED]);
+      const left = await sweepDeskWorld(owner, W);
+      expect(left, "this describe leaves nothing behind").toEqual(Object.fromEntries(Object.keys(left).map((key) => [key, 0])));
+    } finally {
+      await owner.end();
+    }
+  });
+
+  const standingsOf = async (subject: string) =>
+    (await seam.jobsAcrossOperators(SEATED, { subject }, { limit: 100, offset: 0 })).rows.map((row) => [row.domainRef, row.standing]);
+
+  it("the held case: both yields await a mediator — a hold is a person who has not decided", async () => {
+    expect(await standingsOf(S.held)).toEqual([
+      [ref(S.held, V.e2), "awaiting"],
+      [ref(S.held, V.e1), "awaiting"],
+    ]);
+  });
+
+  it("the decided case: its yield stepped aside — decided; its decision's own job by its state", async () => {
+    expect(await standingsOf(S.decided)).toEqual([
+      [ref(S.decided, V.person), "queued"],
+      [ref(S.decided, V.e3), "decided"],
+    ]);
+  });
+
+  it("THE EDGE: a decision on a settlement no longer pending raised no job — and its yield reads decided, not awaiting", async () => {
+    expect(await standingsOf(S.edge)).toEqual([[ref(S.edge, V.e4), "decided"]]);
+    const awaiting = await seam.jobsAcrossOperators(SEATED, { standing: "awaiting", subject: S.edge }, { limit: 100, offset: 0 });
+    expect(awaiting.total).toBe(0);
+  });
+
+  it("the card counts the held case ONCE for its two yields; the page lists both, and says they stand on one settlement", async () => {
+    const page = await seam.jobsAcrossOperators(SEATED, { standing: "awaiting", subject: S.held }, { limit: 100, offset: 0 });
+    expect([page.total, page.subjects]).toEqual([2, 1]);
+    const before = (await seam.queueAcrossOperators(SEATED)).awaitingMediator;
+    // The held case decided: ONE fewer awaiting, not two — a case is one, however many engine jobs stepped aside for it.
+    const { rows } = await hand(S.held, "decision");
+    try {
+      expect((await seam.queueAcrossOperators(SEATED)).awaitingMediator).toBe(before - 1);
+      expect(await standingsOf(S.held)).toEqual([
+        [ref(S.held, V.e2), "decided"],
+        [ref(S.held, V.e1), "decided"],
+      ]);
+    } finally {
+      await owner.query(`delete from chain_mediation_hands where id = $1`, [rows[0].id]);
+    }
+    expect((await seam.queueAcrossOperators(SEATED)).awaitingMediator).toBe(before);
+  });
+
+  it("a subject that is no uuid matches nothing — never every job", async () => {
+    expect(await seam.jobsAcrossOperators(SEATED, { subject: "not-a-subject" }, { limit: 100, offset: 0 })).toEqual({ rows: [], total: 0, subjects: 0 });
   });
 });

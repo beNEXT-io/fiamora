@@ -28,7 +28,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { withTenantMade, withUser } from "@/db";
-import { assets, marketplaces, memberships, platformSeats, seats, tenants, users } from "@/db/schema";
+import { assets, legalEntities, marketplaces, memberships, platformSeats, seats, tenants, users } from "@/db/schema";
 import { ChainSeam } from "@/modules/chain";
 import type { ChainHalfRead, GatewayInstance, JobRead, JobsFilter, QueueAcross } from "@/modules/chain";
 import { type TenantCreation, recordEventIn, tenantCreations } from "@/modules/ledger";
@@ -129,16 +129,32 @@ export interface ConsoleHome {
   lastCreated: OperatorRow | null;
 }
 
+/**
+ * A JOB'S SUBJECT, NAMED (SPEC-0005 R1c, stop 1 (a); the reading, F6): an
+ * asset by its name — a `tokenize`'s; a settlement — every kind that serves
+ * one, `settle` once the worker made it; a `settle`'s order before then; a
+ * `provision_investor_account`'s participation. The id is the seam's
+ * `subject`, the jobs page's `?subject=`.
+ */
+export type JobSubject =
+  | { kind: "asset"; id: string; name: string | null }
+  | { kind: "settlement"; id: string }
+  | { kind: "order"; id: string }
+  | { kind: "participation"; id: string };
+
+/** A job as the console's pages draw it: the seam's row, its subject named. */
+export type ConsoleJob = JobRead & { about: JobSubject };
+
 /** An operator's own page (R1b, stop 5): its row, its assets with their chain halves, marketplaces, people and jobs. */
 export interface OperatorPage {
   row: OperatorRow;
-  /** Each asset by name, its supply and denomination, its chain half — no entity's name until R1c's console read on `legal_entities`. */
-  assets: { id: string; name: string; totalSupply: bigint; currency: string; chain: ChainHalfRead | null }[];
+  /** Each asset by name, its issuer's name (R1c: 0066's console read on `legal_entities`), its supply and denomination, its chain half. */
+  assets: { id: string; name: string; issuer: string | null; totalSupply: bigint; currency: string; chain: ChainHalfRead | null }[];
   marketplaces: { id: string; name: string; slug: string }[];
   /** Each person once — their membership's role where they hold one, and every live seat by asset and role. */
   people: { userId: string; person: ConsolePerson; membership: "owner" | "admin" | "member" | null; seats: { assetName: string; role: "issuer" | "mediator" | "auditor" }[] }[];
   /** Its jobs, newest first — the jobs page's rows, read by the seam: the first `CONSOLE_PAGE_SIZE` of them. */
-  jobs: JobRead[];
+  jobs: ConsoleJob[];
   /** How many jobs it has in all — so a page that shows the first hundred says so (the review). */
   jobsTotal: number;
 }
@@ -146,22 +162,26 @@ export interface OperatorPage {
 /** A hundred rows a page — the jobs page's cut, in SQL (R1b, stop 6; addendum 1, N). */
 export const CONSOLE_PAGE_SIZE = 100;
 
-/** What the jobs page asks for (R1b, stop 6; addendum 1, G, N): a standing, a kind, an operator by slug, the 24 hours' failures, a page. */
+/** What the jobs page asks for (R1b, stop 6; addendum 1, G, N; R1c): a standing, a kind, an operator by slug, the 24 hours' failures, a subject, a page. */
 export interface JobsQuery {
   standing?: JobsFilter["standing"];
   kind?: string;
   operatorSlug?: string;
   failures24h?: boolean;
+  /** A subject's id, as the Subject column links it (R1c). */
+  subject?: string;
   page: number;
 }
 
-/** One job with its operator named — null where the operator's row is gone. */
-export type ConsoleJobRow = JobRead & { operator: { name: string; slug: string } | null };
+/** One job with its operator named — null where the operator's row is gone — and its subject. */
+export type ConsoleJobRow = ConsoleJob & { operator: { name: string; slug: string } | null };
 
 /** The jobs page's read: its page of rows, how many matched, the page it is and its size, and every operator for the filter. */
 export interface ConsoleJobs {
   rows: ConsoleJobRow[];
   total: number;
+  /** How many distinct subjects the matched jobs are about — under *awaiting a mediator*, settlements (R1c, stop 1 (d)). */
+  subjects: number;
   page: number;
   /** The cut the read made — `CONSOLE_PAGE_SIZE` — said by the read, so the page's arithmetic never retypes it (rule 9). */
   pageSize: number;
@@ -244,9 +264,10 @@ const MEMBERSHIP_ORDER = ["owner", "admin", "member"] as const;
  * with their chain halves from the seam (`chainHalvesOf`, never `platform`
  * reading `chain_assets`, rule 5); its marketplaces; its people, each once,
  * with their membership's role and every LIVE seat by asset and role; its
- * jobs, the seam's rows. Every read under `withUser` alone through 0065's
- * policies; nothing new admitted. No entity's name: `legal_entities` has no
- * console read until R1c's 0066, and the page says so.
+ * jobs, the seam's rows, each subject named. Every read under `withUser`
+ * alone through 0065's and 0066's policies. THE ISSUER (R1c, stop 1 (c)):
+ * each asset's legal entity's name, through 0066's console read on
+ * `legal_entities` — the founder's column at R1b's walk.
  */
 export async function readOperator(viewerUserId: string, slug: string): Promise<OperatorPage | null> {
   const { userId } = await resolveConsole(viewerUserId);
@@ -257,8 +278,11 @@ export async function readOperator(viewerUserId: string, slug: string): Promise<
   const [detail, halves, jobs] = await Promise.all([
     withUser(userId, async (tx) => ({
       assets: await tx
-        .select({ id: assets.id, name: assets.name, totalSupply: assets.totalSupply, currency: assets.denominationCurrency })
+        .select({ id: assets.id, name: assets.name, issuer: legalEntities.legalName, totalSupply: assets.totalSupply, currency: assets.denominationCurrency })
         .from(assets)
+        // The composite key the asset carries (ADR-0015): an entity of its own tenant. A left join, so an asset whose
+        // entity the read could not see would still be listed — with no issuer — rather than vanish.
+        .leftJoin(legalEntities, and(eq(legalEntities.tenantId, assets.tenantId), eq(legalEntities.id, assets.legalEntityId)))
         .where(eq(assets.tenantId, row.tenantId))
         .orderBy(asc(assets.name), asc(assets.id)),
       marketplaces: await tx
@@ -304,9 +328,46 @@ export async function readOperator(viewerUserId: string, slug: string): Promise<
     assets: detail.assets.map((asset) => ({ ...asset, chain: halves.get(asset.id) ?? null })),
     marketplaces: detail.marketplaces,
     people,
-    jobs: jobs.rows,
+    jobs: await withSubjects(userId, jobs.rows),
     jobsTotal: jobs.total,
   };
+}
+
+/**
+ * EACH JOB'S SUBJECT, NAMED (R1c, stop 1 (a)): the seam says what a job is
+ * about by id; this says what that id is — by the job's kind and whether it
+ * names a settlement — and names a `tokenize`'s asset, read under `withUser`
+ * through 0065's console read on `assets`. `platform` reads its own table;
+ * the chain's stay the seam's (rule 5).
+ */
+async function withSubjects<J extends JobRead>(userId: string, jobs: readonly J[]): Promise<(J & { about: JobSubject })[]> {
+  const assetIds = [...new Set(jobs.filter((job) => job.settlementId === null && job.kind === "tokenize").map((job) => job.subject))].filter((id) =>
+    person.safeParse(id).success,
+  );
+  const named =
+    assetIds.length === 0
+      ? new Map<string, string>()
+      : new Map(
+          (await withUser(userId, (tx) => tx.select({ id: assets.id, name: assets.name }).from(assets).where(inArray(assets.id, assetIds)))).map(
+            (asset) => [asset.id, asset.name] as const,
+          ),
+        );
+  return jobs.map((job) => ({ ...job, about: subjectOf(job, named) }));
+}
+
+function subjectOf(job: JobRead, assetNames: ReadonlyMap<string, string>): JobSubject {
+  if (job.settlementId !== null) return { kind: "settlement", id: job.settlementId };
+  switch (job.kind) {
+    case "tokenize":
+      return { kind: "asset", id: job.subject, name: assetNames.get(job.subject) ?? null };
+    case "settle":
+      return { kind: "order", id: job.subject };
+    case "provision_investor_account":
+      return { kind: "participation", id: job.subject };
+    default:
+      // Every other kind keys on its settlement (`<settlement>` or `<settlement>:<…>`), and fills the column besides.
+      return { kind: "settlement", id: job.subject };
+  }
 }
 
 /**
@@ -325,13 +386,14 @@ export async function listJobs(viewerUserId: string, query: JobsQuery): Promise<
   let tenantId: string | undefined;
   if (query.operatorSlug !== undefined) {
     tenantId = operators.find((operator) => operator.slug === query.operatorSlug)?.id;
-    if (tenantId === undefined) return { rows: [], total: 0, page: 1, pageSize: CONSOLE_PAGE_SIZE, operators: offered };
+    if (tenantId === undefined) return { rows: [], total: 0, subjects: 0, page: 1, pageSize: CONSOLE_PAGE_SIZE, operators: offered };
   }
   const filter: JobsFilter = {
     ...(query.standing ? { standing: query.standing } : {}),
     ...(query.kind ? { kind: query.kind } : {}),
     ...(tenantId ? { tenantId } : {}),
     ...(query.failures24h ? { failures24h: true } : {}),
+    ...(query.subject !== undefined ? { subject: query.subject } : {}),
   };
   const seam = new ChainSeam();
   const read = async (page: number) => seam.jobsAcrossOperators(userId, filter, { limit: CONSOLE_PAGE_SIZE, offset: (page - 1) * CONSOLE_PAGE_SIZE });
@@ -344,8 +406,9 @@ export async function listJobs(viewerUserId: string, query: JobsQuery): Promise<
   }
   const named = new Map(operators.map((operator) => [operator.id, { name: operator.name, slug: operator.slug }] as const));
   return {
-    rows: jobs.rows.map((job) => ({ ...job, operator: named.get(job.tenantId) ?? null })),
+    rows: (await withSubjects(userId, jobs.rows)).map((job) => ({ ...job, operator: named.get(job.tenantId) ?? null })),
     total: jobs.total,
+    subjects: jobs.subjects,
     page,
     pageSize: CONSOLE_PAGE_SIZE,
     operators: offered,

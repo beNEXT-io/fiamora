@@ -27,10 +27,12 @@ export {
 export type {
   ConsoleGateway,
   ConsoleHome,
+  ConsoleJob,
   ConsoleJobRow,
   ConsoleJobs,
   ConsolePerson,
   ConsoleSeat,
+  JobSubject,
   JobsQuery,
   OperatorCreation,
   OperatorMade,

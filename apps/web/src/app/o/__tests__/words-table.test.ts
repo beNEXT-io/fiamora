@@ -67,6 +67,8 @@ import {
   platformCard,
   queueCard,
   shortReference,
+  subjectText,
+  jobsOnSettlements,
   tokenisationWords,
 } from "@/app/console/_components/words";
 import { BANNERS, truncate } from "../_components/shared";
@@ -3380,6 +3382,20 @@ describe("R1b — who created an operator, four ways, by the event's payload (st
     expect(createdCell(operatorRow({ created: { kind: "none" } }))).toEqual({ lines: [], beneath: ["before the console"] });
   });
 
+  it("subjectText — an asset by its name, else its first eight; a settlement by its first eight; an order and a participation by their word (R1c, stop 1 (a))", () => {
+    const id = "4835d184-0000-4000-8000-000000000001";
+    expect(subjectText({ kind: "asset", id, name: "Riverside Loan Notes" })).toBe("Riverside Loan Notes");
+    expect(subjectText({ kind: "asset", id, name: null })).toBe("4835d184…");
+    expect(subjectText({ kind: "settlement", id })).toBe("4835d184…");
+    expect(subjectText({ kind: "order", id })).toBe("order 4835d184…");
+    expect(subjectText({ kind: "participation", id })).toBe("participation 4835d184…");
+  });
+
+  it("jobsOnSettlements — the awaiting heading's two numbers (R1c, stop 1 (d))", () => {
+    expect(jobsOnSettlements(3, 2)).toBe("3 jobs on 2 settlements");
+    expect(jobsOnSettlements(2, 1)).toBe("2 jobs on 1 settlement");
+  });
+
   it("shortReference — a job's reference, its first eight and `…`; a mediation's settlement:verdict, each half's first eight (the founder at the walk)", () => {
     const settlement = "4835d184-0e5b-4c1d-9a51-2f7e0c6b8d10";
     const verdict = "9b1e77a0-3c2d-4e8f-a6b5-0d1c2e3f4a5b";
@@ -3483,17 +3499,16 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
     });
   });
 
-  it("an operator's page — its keys, its four sections, the chain half in three columns, the issuers' gap said honestly (the founder at the walk)", () => {
+  it("an operator's page — its keys, its four sections, the Issuer beside the asset (R1c), the chain half in three columns (the founder at the walk)", () => {
     expect(OPERATOR_PAGE_WORDS).toEqual({
       keys: { name: "name", slug: "slug", created: "created", owners: "owner", people: "people", openJobs: "open jobs" },
       assets: "Assets",
       marketplaces: "Marketplaces",
       people: "People",
       jobs: "Jobs",
-      assetColumns: ["Asset", "Supply", "Currency", "Chain id", "Code", "Tokenisation"],
+      assetColumns: ["Asset", "Issuer", "Supply", "Currency", "Chain id", "Code", "Tokenisation"],
       marketplaceColumns: ["Marketplace", "Slug"],
       peopleColumns: ["Person", "Membership", "Seats"],
-      issuersGap: "issuers not shown yet",
       tokenisation: {
         pending: "not started",
         registering: "registering",
@@ -3512,7 +3527,7 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
     });
   });
 
-  it("the jobs page — its filters, its nine columns, a job's standing in words: the yield told apart, decided or awaiting (addendum 1, N)", () => {
+  it("the jobs page — its filters, its eight columns (R1c: Subject for Reference, Next attempt folded into State), a job's standing in words: the yield told apart, decided or awaiting (addendum 1, N)", () => {
     expect(JOBS_WORDS).toEqual({
       title: "Jobs",
       state: "State:",
@@ -3531,7 +3546,9 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
         decided: "stepped aside — decided",
       },
       failures24h: "failures, last 24 h",
-      columns: ["Operator", "Kind", "Reference", "State", "Attempts", "Last attempt", "Next attempt", "Error", "Created"],
+      columns: ["Operator", "Kind", "Subject", "State", "Attempts", "Last attempt", "Error", "Created"],
+      retryAt: "failed — retry at",
+      subjectWords: { order: "order", participation: "participation" },
       none: "No jobs.",
       earlier: "earlier",
       later: "later",
