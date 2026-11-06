@@ -36,6 +36,7 @@ import type {
   ChainHalfRead,
   ChainPanelView,
   ChainPartyRef,
+  CustodyRead,
   EvidenceRow,
   GatewayInstance,
   HoldingPosition,
@@ -1885,6 +1886,60 @@ export class ChainSeam {
         .where(eq(chainAssets.tenantId, tenantId)),
     );
     return new Map(halves.map(({ assetId, ...half }) => [assetId, half] as const));
+  }
+
+  /**
+   * CUSTODY ACROSS EVERY OPERATOR (SPEC-0005 R1c, stop 2; the brief's 2.3) —
+   * read here so `platform` never reads the chain's tables (rule 5): each
+   * issuer account and investor account with its label and whether the chain
+   * registered it, and the platform's seat 0 on each asset with the domain
+   * asset it is on. Under `withUser` alone, through 0066's console reads on
+   * the three tables and 0065's on `chain_assets`. Keys as `0x`-hex; no secret
+   * exists in any of these tables to be read (C8).
+   */
+  async custodyAcrossOperators(viewerUserId: string): Promise<CustodyRead> {
+    const hex = (b: Buffer): string => `0x${b.toString("hex")}`;
+    return withUser(viewerUserId, async (tx) => {
+      const issuers = await tx
+        .select({
+          tenantId: chainIssuerAccounts.tenantId,
+          legalEntityId: chainIssuerAccounts.legalEntityId,
+          accountKey: chainIssuerAccounts.accountPublicKey,
+          label: chainIssuerAccounts.derivationLabel,
+          registeredAt: chainIssuerAccounts.registeredAt,
+        })
+        .from(chainIssuerAccounts)
+        .orderBy(asc(chainIssuerAccounts.createdAt), asc(chainIssuerAccounts.id));
+      const investors = await tx
+        .select({
+          tenantId: chainInvestorAccounts.tenantId,
+          participationId: chainInvestorAccounts.participationId,
+          accountKey: chainInvestorAccounts.accountPublicKey,
+          label: chainInvestorAccounts.derivationLabel,
+          registeredAt: chainInvestorAccounts.registeredAt,
+        })
+        .from(chainInvestorAccounts)
+        .orderBy(asc(chainInvestorAccounts.createdAt), asc(chainInvestorAccounts.id));
+      // SEAT 0 IS THE PLATFORM'S: `create_asset` names the Tier-0 key at index 0, mediator and auditor (ADR-0019).
+      const seats = await tx
+        .select({
+          tenantId: chainAssetSeats.tenantId,
+          assetId: chainAssets.assetId,
+          onChainAssetId: chainAssets.onChainAssetId,
+          isMediator: chainAssetSeats.isMediator,
+          isAuditor: chainAssetSeats.isAuditor,
+          encryptionKey: chainAssetSeats.encryptionKey,
+        })
+        .from(chainAssetSeats)
+        .innerJoin(chainAssets, and(eq(chainAssets.tenantId, chainAssetSeats.tenantId), eq(chainAssets.id, chainAssetSeats.chainAssetId)))
+        .where(eq(chainAssetSeats.seatIndex, 0))
+        .orderBy(asc(chainAssets.onChainAssetId), asc(chainAssetSeats.id));
+      return {
+        issuers: issuers.map((row) => ({ ...row, accountKey: hex(row.accountKey) })),
+        investors: investors.map((row) => ({ ...row, accountKey: hex(row.accountKey) })),
+        platformSeats: seats.map((row) => ({ ...row, encryptionKey: hex(row.encryptionKey) })),
+      };
+    });
   }
 
   /** EACH OPERATOR'S OPEN JOBS, by tenant: queued, running, and failed with a retry scheduled — never done, never a hand's. */

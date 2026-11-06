@@ -21,10 +21,13 @@ export {
   listOperators,
   readConsoleGateway,
   readConsoleHome,
+  readCustody,
   readOperator,
   resolveConsole,
 } from "./console";
 export type {
+  ConsoleCustody,
+  CustodyOperator,
   ConsoleGateway,
   ConsoleHome,
   ConsoleJob,

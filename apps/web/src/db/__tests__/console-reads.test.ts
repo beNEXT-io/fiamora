@@ -25,6 +25,7 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { withUser } from "@/db";
 import { ownerPool } from "@/db/__tests__/helpers";
+import { ConsoleRefusal, readCustody } from "@/modules/platform";
 import { UNDER_GATE } from "@/test/gate";
 import { liveSeat, mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
 
@@ -131,5 +132,33 @@ describe.runIf(UNDER_GATE)("R1c (0066), stop 2 — custody, the issuers and the 
 
   it("the person who laid the hand reads NONE of it under withUser alone — a desk seat is not a platform seat", async () => {
     expect(await readAs(W.people.priya.id)).toEqual(NOTHING);
+  });
+
+  /**
+   * CUSTODY, AS THE PAGE READS IT (R1c, stop 2): `readCustody` through these
+   * reads — each operator, its issuer accounts by their entity's name, its
+   * investor accounts, and the platform's seat 0 on each asset by the asset's
+   * name; keys as `0x`-hex. The world's own rows are counted as the owner and
+   * the read must say the same.
+   */
+  it("readCustody — Halford's two issuer accounts by their entities' names, every investor account the world planted, the platform's seat on asset A by name, mediator and auditor; ABC's sections empty", async () => {
+    const custody = await readCustody(STAFF.seated);
+    const halford = custody.operators.find((operator) => operator.tenantId === W.tenants.halford.id);
+    const abc = custody.operators.find((operator) => operator.tenantId === W.tenants.abc.id);
+    expect(halford?.issuers.map((row) => row.entity).sort()).toEqual([W.entities.riverside.name, W.entities.walkthrough.name].sort());
+    expect(halford?.issuers.every((row) => /^0x[0-9a-f]{64}$/.test(row.accountKey) && row.label.startsWith("issuer/") && row.registeredAt !== null)).toBe(true);
+    // THE INVESTOR ACCOUNTS AS THE OWNER COUNTS THEM — the base world's two and the desk world's own — never a list typed here.
+    const { rows: planted } = await owner.query<{ label: string }>(`select derivation_label as label from chain_investor_accounts where tenant_id = $1`, [W.tenants.halford.id]);
+    expect(planted.length).toBeGreaterThan(1);
+    expect(halford?.investors.map((row) => row.label).sort()).toEqual(planted.map((row) => row.label).sort());
+    expect(halford?.platformSeats).toEqual([
+      { asset: W.assets.a.name, onChainAssetId: null, isMediator: true, isAuditor: true, encryptionKey: `0x${"66".repeat(32)}` },
+    ]);
+    expect(abc).toMatchObject({ name: W.tenants.abc.name, issuers: [], investors: [], platformSeats: [] });
+  });
+
+  it("readCustody refuses a person with no live platform seat — the one sentence, before anything is read", async () => {
+    await expect(readCustody(STAFF.revoked)).rejects.toBeInstanceOf(ConsoleRefusal);
+    await expect(readCustody(W.people.ade.id)).rejects.toBeInstanceOf(ConsoleRefusal);
   });
 });

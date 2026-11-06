@@ -6,7 +6,8 @@
  * unfinished. Framework-free.
  */
 import { CHAIN_JOB_KINDS } from "@/modules/chain";
-import type { ConsoleJob, ConsoleJobs, OperatorPage, OperatorRow } from "@/modules/platform";
+import type { ConsoleCustody, ConsoleJob, ConsoleJobs, OperatorPage, OperatorRow } from "@/modules/platform";
+import { truncate } from "@/app/o/_components/shared";
 import { type HiddenField, type StackedCell, type ToneLine, clockSeconds, count, num } from "@/app/o/_components/words";
 import { pageNumberOf, pageOf, queryValue as one } from "@/app/o/_components/register";
 import {
@@ -22,6 +23,7 @@ import {
 import {
   CONSOLE_PATHS,
   CREATED_WORDS,
+  CUSTODY_WORDS,
   JOBS_WORDS,
   OPERATOR_COLUMNS,
   OPERATOR_PAGE_WORDS,
@@ -32,6 +34,7 @@ import {
   jobsOnSettlements,
   operatorCreatedBanner,
   personWords,
+  registeredCount,
   subjectText,
   tokenisationWords,
 } from "./words";
@@ -378,5 +381,99 @@ export function operatorPageView(page: OperatorPage): OperatorPageView {
                 ? { line: jobsCut(1, page.jobs.length, page.jobsTotal), href: jobsHref({ operator: row.slug, kind: null, standing: null, failures24h: false }) }
                 : null,
           },
+  };
+}
+
+/* ─── CUSTODY (R1c, stop 2) ──────────────────────────────────────────────────── */
+
+/** A key as the Holders register draws one: short on the page, the whole as its hover title. */
+export interface KeyCell {
+  text: string;
+  title: string;
+}
+
+/** A Registered cell: the chain's clock, to the second — or *not registered*, muted. */
+export type RegisteredCell = { text: string } | { muted: string };
+
+/** CUSTODY, FINISHED: the tier-0 label and the sentence above it all, then each operator's three sections. */
+export interface CustodyView {
+  tier0: { line: string; label: string };
+  sentence: string;
+  operators:
+    | {
+        key: string;
+        name: string;
+        /** Its slug, the link to its page in the console. */
+        slug: string;
+        href: string;
+        issuers: { count: string; rows: { key: string; entity: string; account: KeyCell; label: string; registered: RegisteredCell }[] } | { empty: string };
+        investors: { count: string; rows: { key: string; account: KeyCell; label: string; registered: RegisteredCell }[] } | { empty: string };
+        seats: { rows: { key: string; asset: string; chainId: string; roles: string; seatKey: KeyCell }[] } | { empty: string };
+      }[]
+    | { empty: string };
+}
+
+const keyCell = (hex: string): KeyCell => ({ text: truncate(hex), title: hex });
+const registeredCell = (at: Date | null): RegisteredCell => (at === null ? { muted: CUSTODY_WORDS.notRegistered } : { text: clockSeconds(at) });
+const rolesOf = (seat: { isMediator: boolean; isAuditor: boolean }): string =>
+  seat.isMediator && seat.isAuditor ? CUSTODY_WORDS.roles.both : seat.isMediator ? CUSTODY_WORDS.roles.mediator : CUSTODY_WORDS.roles.auditor;
+
+/**
+ * THE CUSTODY PAGE'S VIEW. Each account section says how many are registered
+ * and how many are not, counted from its own rows; every operator is listed,
+ * its slug a link to its page in the console, never its desk (P-4).
+ */
+export function custodyView(custody: ConsoleCustody): CustodyView {
+  const counted = <T extends { registeredAt: Date | null }>(rows: readonly T[]) =>
+    registeredCount(rows.filter((row) => row.registeredAt !== null).length, rows.filter((row) => row.registeredAt === null).length);
+  return {
+    tier0: { line: CUSTODY_WORDS.tier0, label: CUSTODY_WORDS.tier0Label },
+    sentence: CUSTODY_WORDS.sentence,
+    operators:
+      custody.operators.length === 0
+        ? { empty: CUSTODY_WORDS.noOperators }
+        : custody.operators.map((operator) => ({
+            key: operator.tenantId,
+            name: operator.name,
+            slug: operator.slug,
+            href: consoleOperatorPath(operator.slug),
+            issuers:
+              operator.issuers.length === 0
+                ? { empty: CUSTODY_WORDS.noIssuers }
+                : {
+                    count: counted(operator.issuers),
+                    rows: operator.issuers.map((row) => ({
+                      key: row.label,
+                      entity: row.entity ?? "—",
+                      account: keyCell(row.accountKey),
+                      label: row.label,
+                      registered: registeredCell(row.registeredAt),
+                    })),
+                  },
+            investors:
+              operator.investors.length === 0
+                ? { empty: CUSTODY_WORDS.noInvestors }
+                : {
+                    count: counted(operator.investors),
+                    rows: operator.investors.map((row) => ({
+                      key: row.label,
+                      account: keyCell(row.accountKey),
+                      label: row.label,
+                      registered: registeredCell(row.registeredAt),
+                    })),
+                  },
+            seats:
+              operator.platformSeats.length === 0
+                ? { empty: CUSTODY_WORDS.noSeats }
+                : {
+                    rows: operator.platformSeats.map((seat, i) => ({
+                      key: `${seat.encryptionKey}:${i}`,
+                      asset: seat.asset ?? "—",
+                      chainId: seat.onChainAssetId === null ? "—" : `#${seat.onChainAssetId}`,
+                      roles: rolesOf(seat),
+                      seatKey: keyCell(seat.encryptionKey),
+                    })),
+                  },
+          })),
   };
 }

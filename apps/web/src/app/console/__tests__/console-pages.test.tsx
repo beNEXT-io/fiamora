@@ -35,6 +35,7 @@ import {
   CONSOLE_MESSAGES,
   CONSOLE_WORDS,
   CREATED_WORDS,
+  CUSTODY_WORDS,
   JOBS_WORDS,
   OPERATOR_COLUMNS,
   OPERATOR_FORM,
@@ -77,6 +78,7 @@ import { makeOperator } from "../operators/new/actions";
 import ConsoleOperatorPage from "../operators/[slug]/page";
 import ConsoleOperatorNotFound from "../operators/[slug]/not-found";
 import ConsoleJobsPage from "../jobs/page";
+import ConsoleCustodyPage from "../custody/page";
 import { GET as operatorsFile } from "../operators.csv/route";
 
 const id = (group: string, n: string) => `c0a502e0-${group}-4000-8000-0000000000${n}`;
@@ -126,6 +128,7 @@ const operators = (query: Query = {}) => render(() => ConsoleOperatorsPage({ sea
 const operatorPage = (slug: string) => render(() => ConsoleOperatorPage({ params: Promise.resolve({ slug }) }));
 const jobs = (query: Query = {}) => render(() => ConsoleJobsPage({ searchParams: Promise.resolve(query) }));
 const newOperator = (query: Query = {}) => render(() => NewOperatorPage({ searchParams: Promise.resolve(query) }));
+const custody = () => render(() => ConsoleCustodyPage());
 const shellAround = (children: ReactNode) => render(() => ConsoleShell({ children }));
 
 /** Posts the New operator form's fields as a browser would, and returns where the action sent it. */
@@ -198,17 +201,32 @@ describe("R1a — the console's pages, for a person who holds a live platform se
     expect(html).toContain('<nav aria-label="Menu"');
     expect(html).toContain("<main>the page itself</main>");
     const menu = html.slice(html.indexOf("</details>"), html.indexOf("</nav>"));
-    // R1b (stop 6): the jobs page, the menu's third word.
-    expect(words(menu)).toEqual([CONSOLE_WORDS.section, CONSOLE_WORDS.home, CONSOLE_WORDS.operators, CONSOLE_WORDS.jobs]);
+    // R1b (stop 6): the jobs page, the menu's third word; R1c (stop 2): custody, its fourth.
+    expect(words(menu)).toEqual([CONSOLE_WORDS.section, CONSOLE_WORDS.home, CONSOLE_WORDS.operators, CONSOLE_WORDS.jobs, CONSOLE_WORDS.custody]);
     expect(menu).toMatch(new RegExp(`<span aria-current="page"[^>]*>${CONSOLE_WORDS.home}</span>`));
     expect(anchors(menu)).toEqual([
       ["/console/operators", CONSOLE_WORDS.operators],
       ["/console/jobs", CONSOLE_WORDS.jobs],
+      ["/console/custody", CONSOLE_WORDS.custody],
     ]);
     const block = html.slice(html.indexOf("<details"), html.indexOf("</details>"));
     expect(words(block)).toEqual([CONSOLE_WORDS.platform, "Sam P.", "Sam P.", EMAIL.sam, CONSOLE_WORDS.role, SHELL_WORDS.signOut]);
     expect(block).not.toContain(SHELL_WORDS.operator);
     expect(block).toContain('action="/api/auth/sign-out"');
+  });
+
+  it("custody: the tier-0 label and the one sentence above it all, then every operator — its name, its slug the way to its page in the console — and each of its three sections, said empty where it is (R1c, stop 2)", async () => {
+    as("sam", "/console/custody");
+    const html = await custody();
+    const seen = words(html);
+    expect(html).toMatch(new RegExp(`<h1[^>]*>${CUSTODY_WORDS.title}</h1>`));
+    expect(html).toContain(`<code>${CUSTODY_WORDS.tier0Label}</code>`);
+    expect(seen).toContain(CUSTODY_WORDS.sentence);
+    for (const name of [NAME.one, NAME.two]) expect(seen, name).toContain(name);
+    expect(anchors(html)).toContainEqual([`/console/operators/${SLUG.one}`, SLUG.one]);
+    // This file's operators hold no account and no seat: each section its one sentence.
+    for (const empty of [CUSTODY_WORDS.noIssuers, CUSTODY_WORDS.noInvestors, CUSTODY_WORDS.noSeats]) expect(seen, empty).toContain(empty);
+    expect(anchors(html).filter(([href]) => href.startsWith("/o")), "the console reads an operator, it never enters one").toEqual([]);
   });
 
   it("the home: three cards — the gateway per instance in its rows, the queue's six rows, the platform's six with the way to the Operators register (R1b, stops 1–3)", async () => {
@@ -325,6 +343,8 @@ describe("R1a — the console's pages, for a person with no platform seat", () =
     // R1b: the operator's page and the jobs page, the same one answer; an operator's page's not-found the console's one sentence for him.
     expect(await operatorPage(SLUG.one)).toBe("NEXT_NOT_FOUND");
     expect(await jobs()).toBe("NEXT_NOT_FOUND");
+    // R1c (stop 2): custody, the same one answer.
+    expect(await custody()).toBe("NEXT_NOT_FOUND");
     expect(words(await render(async () => ConsoleOperatorNotFound()))).toEqual([NO_PLATFORM_SEAT]);
     expect(words(await render(async () => ConsoleNotFound()))).toEqual([NO_PLATFORM_SEAT]);
     // THE LAYOUT NEVER REFUSES: the page bare, nothing of the console drawn.
@@ -337,6 +357,7 @@ describe("R1a — the console's pages, for a person with no platform seat", () =
     expect(await operators()).toBe("NEXT_REDIRECT /sign-in");
     expect(await operatorPage(SLUG.one)).toBe("NEXT_REDIRECT /sign-in");
     expect(await jobs()).toBe("NEXT_REDIRECT /sign-in");
+    expect(await custody()).toBe("NEXT_REDIRECT /sign-in");
   });
 
   it("a crafted post from an unseated session writes nothing and is sent back to the form, whose gate answers the one sentence", async () => {

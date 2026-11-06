@@ -43,6 +43,8 @@ export default async function ConsoleShell({ children }: { children: ReactNode }
         { href: CONSOLE_PATHS.operators, text: CONSOLE_WORDS.operators, beneath: [`${CONSOLE_PATHS.operators}/`] },
         // R1b (stop 6): the jobs page, every operator's — the queue card's *see the jobs* lands here too.
         { href: CONSOLE_PATHS.jobs, text: CONSOLE_WORDS.jobs },
+        // R1c (stop 2): what the platform holds, per operator.
+        { href: CONSOLE_PATHS.custody, text: CONSOLE_WORDS.custody },
       ],
     },
   ];

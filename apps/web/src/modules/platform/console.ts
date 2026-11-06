@@ -415,6 +415,69 @@ export async function listJobs(viewerUserId: string, query: JobsQuery): Promise<
   };
 }
 
+/** One operator's custody as the console's page draws it (R1c, stop 2): its accounts registered and not, and the platform's seat on each asset. */
+export interface CustodyOperator {
+  tenantId: string;
+  name: string;
+  slug: string;
+  /** Each legal entity's issuer account — the entity by name (0066's read on `legal_entities`), its key and label, when registered. */
+  issuers: { entity: string | null; accountKey: string; label: string; registeredAt: Date | null }[];
+  /** Each participation's investor account — its key and label, when registered. */
+  investors: { accountKey: string; label: string; registeredAt: Date | null }[];
+  /** Each asset under the platform's seat — the asset by name, its chain id, seat 0's roles and key. */
+  platformSeats: { asset: string | null; onChainAssetId: number | null; isMediator: boolean; isAuditor: boolean; encryptionKey: string }[];
+}
+
+/** The custody page's read: every operator, in the register's order of name. */
+export interface ConsoleCustody {
+  operators: CustodyOperator[];
+}
+
+/**
+ * CUSTODY, PER OPERATOR (SPEC-0005 R1c, stop 2; the brief's 2.3) — read-only:
+ * the seam's rows (the accounts and seats are the chain module's tables,
+ * rule 5), each operator, entity and asset named here from `platform`'s own,
+ * under `withUser` alone through 0065's and 0066's console reads. Every
+ * number the page shows is counted from these rows in the request that draws
+ * it; nothing is stored twice. Every operator is listed, an operator with
+ * nothing on chain among them.
+ */
+export async function readCustody(viewerUserId: string): Promise<ConsoleCustody> {
+  const { userId } = await resolveConsole(viewerUserId);
+  const [custody, named] = await Promise.all([
+    new ChainSeam().custodyAcrossOperators(userId),
+    withUser(userId, async (tx) => ({
+      tenants: await tx.select({ id: tenants.id, name: tenants.name, slug: tenants.slug }).from(tenants).orderBy(asc(tenants.name), asc(tenants.slug)),
+      entities: await tx.select({ id: legalEntities.id, name: legalEntities.legalName }).from(legalEntities),
+      assets: await tx.select({ id: assets.id, name: assets.name }).from(assets),
+    })),
+  ]);
+  const entity = new Map(named.entities.map((row) => [row.id, row.name] as const));
+  const asset = new Map(named.assets.map((row) => [row.id, row.name] as const));
+  return {
+    operators: named.tenants.map((tenant) => ({
+      tenantId: tenant.id,
+      name: tenant.name,
+      slug: tenant.slug,
+      issuers: custody.issuers
+        .filter((row) => row.tenantId === tenant.id)
+        .map((row) => ({ entity: entity.get(row.legalEntityId) ?? null, accountKey: row.accountKey, label: row.label, registeredAt: row.registeredAt })),
+      investors: custody.investors
+        .filter((row) => row.tenantId === tenant.id)
+        .map((row) => ({ accountKey: row.accountKey, label: row.label, registeredAt: row.registeredAt })),
+      platformSeats: custody.platformSeats
+        .filter((row) => row.tenantId === tenant.id)
+        .map((row) => ({
+          asset: asset.get(row.assetId) ?? null,
+          onChainAssetId: row.onChainAssetId,
+          isMediator: row.isMediator,
+          isAuditor: row.isAuditor,
+          encryptionKey: row.encryptionKey,
+        })),
+    })),
+  };
+}
+
 /** THE HOME'S GATEWAY: each continuous worker, ordered by instance, and the queue across every operator — the card's six rows' facts. */
 export async function readConsoleGateway(viewerUserId: string): Promise<ConsoleGateway> {
   const { userId } = await resolveConsole(viewerUserId);

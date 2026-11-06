@@ -50,6 +50,8 @@ import type { ConsoleHome, OperatorRow } from "@/modules/platform";
 import {
   CONSOLE_MESSAGES,
   CONSOLE_WORDS,
+  CUSTODY_WORDS,
+  registeredCount,
   CREATED_WORDS,
   JOBS_WORDS,
   OPERATOR_COLUMNS,
@@ -3071,12 +3073,13 @@ describe("R1a — the console's sentences, by name", () => {
     for (const sentence of Object.values(CONSOLE_MESSAGES)) expect(sentence).not.toMatch(/\bmade\b/);
   });
 
-  it("the console's words, and the profile block's two lines above the name — The platform, platform seat (addendum 1, G); the menu's third word, Jobs (R1b)", () => {
+  it("the console's words, and the profile block's two lines above the name — The platform, platform seat (addendum 1, G); the menu's third word, Jobs (R1b); its fourth, Custody (R1c)", () => {
     expect(CONSOLE_WORDS).toEqual({
       section: "Console",
       home: "Home",
       operators: "Operators",
       jobs: "Jobs",
+      custody: "Custody",
       newOperator: "New operator",
       platform: "The platform",
       role: "platform seat",
@@ -3086,6 +3089,29 @@ describe("R1a — the console's sentences, by name", () => {
       // The card's own head where no worker ever reported — the Desk's words, read, never retyped (rule 9).
       noInstance: ON_CHAIN_WORDS.noWorker,
     });
+  });
+
+  it("custody's words (R1c, stop 2): the tier-0 label and its sentence, the three sections and their columns, a count, the empties", () => {
+    expect(CUSTODY_WORDS).toEqual({
+      title: "Custody",
+      tier0Label: "platform/tier0-mediator-auditor",
+      tier0: "The platform's key:",
+      sentence: "The keys are derived from one seed the gateway holds and the app never sees — key-of names a public key by label, from the host.",
+      issuers: "Issuer accounts",
+      investors: "Investor accounts",
+      platformSeats: "Assets under the platform's seat",
+      issuerColumns: ["Issuer", "Account", "Label", "Registered"],
+      investorColumns: ["Account", "Label", "Registered"],
+      seatColumns: ["Asset", "Chain id", "Seat 0", "Key"],
+      notRegistered: "not registered",
+      roles: { both: "mediator and auditor", mediator: "mediator", auditor: "auditor" },
+      noIssuers: "No issuer accounts.",
+      noInvestors: "No investor accounts.",
+      noSeats: "No asset under the platform's seat.",
+      noOperators: "No operators.",
+    });
+    expect(registeredCount(2, 1)).toBe("2 registered · 1 not registered");
+    expect(registeredCount(1_000, 0)).toBe("1,000 registered · 0 not registered");
   });
 
   it("the desk's two ways in: the profile block's Console row, and the chooser's third list with its one row", () => {

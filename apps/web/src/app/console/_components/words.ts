@@ -46,6 +46,7 @@ export const CONSOLE_PATHS = {
   newOperator: "/console/operators/new",
   operatorsFile: "/console/operators.csv",
   jobs: "/console/jobs",
+  custody: "/console/custody",
 } as const;
 
 /** An operator's own page in the console — never its desk (P-4). */
@@ -57,6 +58,7 @@ export const CONSOLE_WORDS = {
   home: "Home",
   operators: "Operators",
   jobs: "Jobs",
+  custody: "Custody",
   newOperator: "New operator",
   /** The profile block: the line above the name, and the role beneath it (addendum 1, G). */
   platform: "The platform",
@@ -190,6 +192,36 @@ export const JOBS_WORDS = {
   earlier: "earlier",
   later: "later",
 } as const;
+
+/**
+ * CUSTODY (R1c, stop 2; the brief's 2.3): what the platform holds, per
+ * operator — the tier-0 label and the one sentence above it all, then each
+ * operator's issuer accounts and investor accounts, registered and not, and
+ * the assets under the platform's seat. A key in the Holders register's form:
+ * short, the whole on hover.
+ */
+export const CUSTODY_WORDS = {
+  title: "Custody",
+  /** The platform's Tier-0 label, as `key-of` takes it — `keys.rs`'s own text, held equal to it by a test (rule 15). */
+  tier0Label: "platform/tier0-mediator-auditor",
+  tier0: "The platform's key:",
+  sentence: "The keys are derived from one seed the gateway holds and the app never sees — key-of names a public key by label, from the host.",
+  issuers: "Issuer accounts",
+  investors: "Investor accounts",
+  platformSeats: "Assets under the platform's seat",
+  issuerColumns: ["Issuer", "Account", "Label", "Registered"],
+  investorColumns: ["Account", "Label", "Registered"],
+  seatColumns: ["Asset", "Chain id", "Seat 0", "Key"],
+  notRegistered: "not registered",
+  roles: { both: "mediator and auditor", mediator: "mediator", auditor: "auditor" },
+  noIssuers: "No issuer accounts.",
+  noInvestors: "No investor accounts.",
+  noSeats: "No asset under the platform's seat.",
+  noOperators: "No operators.",
+} as const;
+
+/** An account section's count line, counted from its rows: `2 registered · 1 not registered`. */
+export const registeredCount = (registered: number, not: number): string => `${num(registered)} registered · ${num(not)} ${CUSTODY_WORDS.notRegistered}`;
 
 /** The New operator form (R1b, stop 7: the act is *Create*). */
 export const OPERATOR_FORM = {

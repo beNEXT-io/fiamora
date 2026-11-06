@@ -234,6 +234,34 @@ export interface ChainHalfRead {
 }
 
 /**
+ * WHAT THE PLATFORM HOLDS, AS ROWS (SPEC-0005 R1c, stop 2; the brief's 2.3):
+ * every operator's confidential accounts and the platform's seat on each of
+ * its assets, read by a person who holds a live platform seat through 0066's
+ * console policies. PUBLIC KEYS ONLY — the tables hold no seed, no secret, no
+ * key material of any kind (C8); every key here is `0x`-hex.
+ */
+export interface CustodyRead {
+  /** One per legal entity: its account key, its derivation label, and when the chain registered it — null where it has not. */
+  readonly issuers: readonly { tenantId: string; legalEntityId: string; accountKey: string; label: string; registeredAt: Date | null }[];
+  /** One per participation, the same columns. */
+  readonly investors: readonly { tenantId: string; participationId: string; accountKey: string; label: string; registeredAt: Date | null }[];
+  /**
+   * SEAT 0 ON EACH ASSET — the platform's Tier-0 key, mediator and auditor at
+   * index 0 (`create_asset`'s shape, ADR-0019), read back from the chain: the
+   * domain asset it is on, the asset's chain id where it has one, its roles
+   * and its key.
+   */
+  readonly platformSeats: readonly {
+    tenantId: string;
+    assetId: string;
+    onChainAssetId: number | null;
+    isMediator: boolean;
+    isAuditor: boolean;
+    encryptionKey: string;
+  }[];
+}
+
+/**
  * What the service knows and cannot yet write down.
  *
  * Declared now, unpopulated until #108 is ruled, so the panel's shape does not
