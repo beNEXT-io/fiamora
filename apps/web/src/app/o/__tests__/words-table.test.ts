@@ -3479,6 +3479,24 @@ describe("R1b — the queue card's six rows, as the founder drew them (stop 2; r
     );
   });
 
+  it("console chore 1 (P2; addendum 1, G): a job stopped — *· 1 stopped* amber beside the failing count, the clause, the row amber, the way to exactly their list; his database's row; with a retry failing too, both said", () => {
+    expect(queueCard(queue({ stopped: 1 }), NOW).find((row) => row.label === "failed")).toEqual({
+      label: "failed",
+      number: "0",
+      amber: true,
+      aside: "· 1 stopped",
+      says: "will be retried automatically · 1 failed with no retry scheduled — a person's to look at",
+      link: { text: "see the jobs", href: "/console/jobs?view=jobs&state=stopped" },
+    });
+    expect(queueCard(queue({ stopped: 2, failed: 1, nextRetryAt: new Date(NOW.getTime() + 290_000) }), NOW).find((row) => row.label === "failed")).toMatchObject({
+      number: "1",
+      aside: "· 2 stopped",
+      says: "will be retried automatically — next in 4 min 50 s · 2 failed with no retry scheduled — a person's to look at",
+    });
+    // None stopped: R1b's row, word for word — no aside at all.
+    expect(Object.keys(queueCard(queue({ failed: 1 }), NOW).find((row) => row.label === "failed") ?? {})).not.toContain("aside");
+  });
+
   it("its words, by name", () => {
     expect(QUEUE_WORDS).toEqual({
       queued: "queued",
@@ -3487,6 +3505,7 @@ describe("R1b — the queue card's six rows, as the founder drew them (stop 2; r
       runningSays: "being processed now",
       failed: "failed",
       failedSays: "will be retried automatically",
+      stoppedSays: "failed with no retry scheduled — a person's to look at",
       awaiting: "awaiting a mediator",
       awaitingSays: "the gateway is waiting for a person's decision",
       oldest: "oldest queued",
@@ -3671,6 +3690,7 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
       csv: "CSV",
       earlier: "earlier",
       later: "later",
+      pageOf: "a page of",
     });
   });
 
@@ -3702,7 +3722,7 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
     });
   });
 
-  it("the jobs page — its filters, its eight columns (R1c: Subject for Reference, Next attempt folded into State), a job's standing in words: the yield told apart, decided or awaiting (addendum 1, N)", () => {
+  it("the jobs page (console chore 1) — its three views, its standings with stopped told apart, its three tables' columns, the words of its sentence and its empty page", () => {
     expect(JOBS_WORDS).toEqual({
       title: "Jobs",
       state: "State:",
@@ -3711,8 +3731,9 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
       everyKind: "every kind",
       everyOperator: "every operator",
       filter: "Filter",
+      show: "Show:",
+      views: { attention: "needs attention", subjects: "every subject", jobs: "every job" },
       standings: {
-        all: "all",
         queued: "queued",
         running: "running",
         failed: "failed, a retry scheduled",
@@ -3721,6 +3742,7 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
         decided: "stepped aside — decided",
         stopped: "failed — no retry scheduled",
       },
+      stoppedLink: "stopped",
       kinds: {
         tokenize: "tokenise",
         provision_investor_account: "investor account",
@@ -3733,10 +3755,22 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
         ingest: "ingest",
       },
       failures24h: "failures, last 24 h",
-      columns: ["Operator", "Kind", "Subject", "State", "Attempts", "Last attempt", "Error", "Created"],
+      columns: ["Operator", "Kind", "Subject", "State", "Last attempt", "Created"],
+      subjectColumns: ["Subject", "Operator", "Chain", "State", "Last"],
+      stepColumns: ["Step", "State", "Created", "Last attempt"],
       retryAt: "failed — retry at",
-      subjectWords: { order: "order", participation: "participation" },
+      failingRetryAt: "failing — retry at",
+      doneAfter: "done after",
+      attempts: "attempts",
+      since: "since",
+      decidedMark: "— decided",
+      subjectKinds: { settlement: "settlement", asset: "asset", order: "order", participation: "participation" },
+      everySubject: "← every subject",
+      subject: "Subject:",
+      search: "Search",
+      searchPlaceholder: "search a subject or an asset",
       none: "No jobs.",
+      nothingNeedsAttention: "Nothing needs attention.",
       earlier: "earlier",
       later: "later",
     });

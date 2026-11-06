@@ -17,9 +17,10 @@
  * its banner, its refusals and its address code (`?created=`) say so too.
  * The charter's §2a carries the rule.
  */
-import type { ChainJobKind, GatewayInstance, QueueAcross } from "@/modules/chain";
+import type { ChainJobKind, GatewayInstance, JobCounts, QueueAcross } from "@/modules/chain";
 import type {
   ConsoleHome,
+  JobsHeadline,
   JobSubject,
   OperatorCreation,
   OperatorInvitationRefusalCode,
@@ -30,10 +31,12 @@ import type {
 import {
   ON_CHAIN_WORDS,
   type StackedCell,
+  type ToneLine,
   type ToneRow,
   clock,
   clockSeconds,
   count,
+  day,
   exactDuration,
   num,
   secondsSince,
@@ -101,6 +104,8 @@ export const QUEUE_WORDS = {
   runningSays: "being processed now",
   failed: "failed",
   failedSays: "will be retried automatically",
+  /** CONSOLE CHORE 1 (P2): beside the failing count, where any job has stopped — a person's, not the gateway's. */
+  stoppedSays: "failed with no retry scheduled — a person's to look at",
   awaiting: "awaiting a mediator",
   awaitingSays: "the gateway is waiting for a person's decision",
   oldest: "oldest queued",
@@ -146,6 +151,8 @@ export const REGISTER_WORDS = {
   csv: "CSV",
   earlier: "earlier",
   later: "later",
+  /** THE SIZE CHOICE IN THE CUT LINE (console chore 1, ruling 3.7): *a page of* **25** · 50 · 100. */
+  pageOf: "a page of",
 } as const;
 
 /** AN OPERATOR'S OWN PAGE (R1b, stop 5): its key table, its four sections, its sentences. */
@@ -184,7 +191,11 @@ export const OPERATOR_PAGE_WORDS = {
   noOperator: "No operator has that address.",
 } as const;
 
-/** THE JOBS PAGE (R1b, stop 6; addendum 1, G, N): its filters, its columns, a job's standing in words. */
+/**
+ * THE JOBS PAGE (R1b, stop 6; addendum 1, G, N; console chore 1): its
+ * sentence's words, its three views, its filters, its three tables' columns,
+ * a job's standing in words, the kinds in words.
+ */
 export const JOBS_WORDS = {
   title: "Jobs",
   state: "State:",
@@ -193,8 +204,10 @@ export const JOBS_WORDS = {
   everyKind: "every kind",
   everyOperator: "every operator",
   filter: "Filter",
+  /** THE SHOW ROW (console chore 1, stop 2 (b)): the three views, *needs attention* first and the default. */
+  show: "Show:",
+  views: { attention: "needs attention", subjects: "every subject", jobs: "every job" },
   standings: {
-    all: "all",
     queued: "queued",
     running: "running",
     failed: "failed, a retry scheduled",
@@ -204,6 +217,8 @@ export const JOBS_WORDS = {
     // CONSOLE CHORE 1 (stop 1 (d)): failed with no retry, and not a `mediate` — the gateway will not try it again.
     stopped: "failed — no retry scheduled",
   },
+  /** A stopped job's standing link, and its word in the sentence — the cell says it whole (stop 1 (d)). */
+  stoppedLink: "stopped",
   /**
    * THE NINE KINDS IN WORDS (console chore 1, stop 3; ruling 3.3): every cell, option and chain step the console prints
    * a kind in — the select's values stay the enum. Keyed by the table's own enum; `words-table.test.ts` holds the keys
@@ -222,15 +237,33 @@ export const JOBS_WORDS = {
   } satisfies Record<ChainJobKind, string>,
   failures24h: "failures, last 24 h",
   /**
-   * EIGHT FROM NINE (R1c, stop 1 (a), (b); the founder at R1b's walk): Subject in place of Reference — what the job is
-   * about, a link to the jobs about it — and Next attempt folded into State, so the table fits 1280 px.
+   * EVERY JOB, SIX FROM EIGHT (console chore 1, stop 2 (e)): Attempts folded into State and said only where there were
+   * more than one; the gateway's error beneath the state, where there is one.
    */
-  columns: ["Operator", "Kind", "Subject", "State", "Attempts", "Last attempt", "Error", "Created"],
-  /** A failing job's State cell: the retry's clock folded in — `failed — retry at 14:03:20 UTC`. */
+  columns: ["Operator", "Kind", "Subject", "State", "Last attempt", "Created"],
+  /** THE SUBJECTS (stop 2 (c)): one row each, its chain on a line. */
+  subjectColumns: ["Subject", "Operator", "Chain", "State", "Last"],
+  /** ONE SUBJECT, FIRST TO LAST (stop 2 (d)). */
+  stepColumns: ["Step", "State", "Created", "Last attempt"],
+  /** A failing job's State: the retry's clock folded in — `failed — retry at 14:03:20 UTC`. */
   retryAt: "failed — retry at",
-  /** The Subject cell's word before a short id, where the subject is neither an asset nor a settlement (the reading, F6). */
-  subjectWords: { order: "order", participation: "participation" },
+  /** A subject's State where its worst step is failing: `failing — retry at 14:03:20 UTC`. */
+  failingRetryAt: "failing — retry at",
+  doneAfter: "done after",
+  attempts: "attempts",
+  since: "since",
+  /** A `mediate` that stepped aside for a person's decision, as its step reads in a chain (the reading, F4). */
+  decidedMark: "— decided",
+  /** A subject's kind in a word — beneath it in the Subject column, in the sentence, at the head of its own (stop 2). */
+  subjectKinds: { settlement: "settlement", asset: "asset", order: "order", participation: "participation" },
+  /** Level three's way back, beside the subject field (stop 2 (d)). */
+  everySubject: "← every subject",
+  subject: "Subject:",
+  search: "Search",
+  searchPlaceholder: "search a subject or an asset",
   none: "No jobs.",
+  /** The *needs attention* view where the operator has jobs and nothing outstanding (the reading, F7). */
+  nothingNeedsAttention: "Nothing needs attention.",
   earlier: "earlier",
   later: "later",
 } as const;
@@ -541,10 +574,96 @@ export function subjectText(about: JobSubject): string {
     case "settlement":
       return firstEight(about.id);
     case "order":
-      return `${JOBS_WORDS.subjectWords.order} ${firstEight(about.id)}`;
+      return `${JOBS_WORDS.subjectKinds.order} ${firstEight(about.id)}`;
     case "participation":
-      return `${JOBS_WORDS.subjectWords.participation} ${firstEight(about.id)}`;
+      return `${JOBS_WORDS.subjectKinds.participation} ${firstEight(about.id)}`;
   }
+}
+
+/** A SUBJECT AT THE HEAD OF ITS OWN SENTENCE (stop 2 (d)): `Settlement 87f8e8de…`, `Asset Riverside Loan Notes`, `Order c0b105e0…`. */
+export function subjectHeading(about: JobSubject): string {
+  const word = JOBS_WORDS.subjectKinds[about.kind];
+  const capital = `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+  return about.kind === "asset" ? `${capital} ${about.name ?? firstEight(about.id)}` : `${capital} ${firstEight(about.id)}`;
+}
+
+/** Whole days since a clock (stop 2 (a)): `41 days`, `1 day`, `less than a day`. */
+export function daysSince(at: Date, now: Date): string {
+  const days = Math.floor(secondsSince(at, now) / 86_400);
+  return days === 0 ? "less than a day" : count(days, "day");
+}
+
+/**
+ * THE JOBS PAGE'S SENTENCE (console chore 1, stop 2 (a); the reading, F2, F5,
+ * F10; addendum 1, A) — the page's first line, always, counted in the request
+ * over the operator the address names or every operator:
+ *
+ *   *1 subject needs a person — a settlement of Recovery — asset 36, stopped
+ *   since 26 Sep 2026 (41 days). Nothing is queued, running or failing. 112
+ *   jobs are done on 29 subjects; the last at 2 Nov 2026, 15:33:02 UTC.*
+ *
+ * The first clause amber where a subject needs a person — a step stopped or
+ * awaiting a mediator; *the oldest waiting since* where more than one does.
+ * The done count's subjects are the subjects of the done jobs (F2): one
+ * predicate with the number beside it. A date with its year (F10).
+ */
+export function jobsSentence(headline: JobsHeadline, now: Date): ToneLine[] {
+  const { counts, oldest } = headline;
+  const n = counts.personSubjects;
+  const since = (at: Date) => `${JOBS_WORDS.since} ${day(at)} (${daysSince(at, now)})`;
+  const person: ToneLine =
+    n === 0 || oldest === null
+      ? { text: "No subject needs a person.", tone: "plain" }
+      : n === 1
+        ? {
+            text: `1 subject needs a person — a ${JOBS_WORDS.subjectKinds[oldest.about.kind]} of ${oldest.operator?.name ?? "an operator nobody holds"}, ${oldest.standing === "awaiting" ? JOBS_WORDS.standings.awaiting : JOBS_WORDS.stoppedLink} ${since(oldest.since)}.`,
+            tone: "amber",
+          }
+        : { text: `${num(n)} subjects need a person — the oldest waiting ${since(oldest.since)}.`, tone: "amber" };
+  const moving =
+    counts.queued + counts.running + counts.failing === 0
+      ? "Nothing is queued, running or failing."
+      : `${num(counts.queued)} queued, ${num(counts.running)} running, ${num(counts.failing)} failing.`;
+  const done =
+    counts.done === 0 || counts.lastDoneAt === null
+      ? "No job is done yet."
+      : `${count(counts.done, "job")} ${counts.done === 1 ? "is" : "are"} done on ${count(counts.doneSubjects, "subject")}; the last at ${clockSeconds(counts.lastDoneAt)}.`;
+  return [person, { text: ` ${moving} ${done}`, tone: "plain" }];
+}
+
+/**
+ * ONE SUBJECT'S SENTENCE (console chore 1, stop 2 (d)) — level three's first
+ * line, over the subject's own jobs: *Settlement 87f8e8de… of Halford Demo Ltd
+ * — 6 jobs, all done; its last at 2 Nov 2026, 11:28:50 UTC.* — or, where any
+ * is not, what is not: *… — 2 jobs, 1 stopped since 26 Sep 2026.*, the
+ * person's clause amber.
+ */
+export function subjectSentence(about: JobSubject, operator: { name: string } | null, counts: JobCounts): ToneLine[] {
+  const head = `${subjectHeading(about)} of ${operator?.name ?? "an operator nobody holds"} — ${count(counts.jobs, "job")}`;
+  // NOTHING OUTSTANDING IS *ALL DONE* — a `mediate` a person's decision answered reads with the done (the reading, F4).
+  const outstanding = counts.queued + counts.running + counts.failing + counts.stopped + counts.awaiting;
+  const last = counts.lastDoneAt ?? counts.lastAt;
+  if (counts.jobs > 0 && outstanding === 0 && last !== null) {
+    return [{ text: `${head}, all done; its last at ${clockSeconds(last)}.`, tone: "plain" }];
+  }
+  const person = [
+    ...(counts.stopped > 0 ? [`${num(counts.stopped)} ${JOBS_WORDS.stoppedLink}`] : []),
+    ...(counts.awaiting > 0 ? [`${num(counts.awaiting)} ${JOBS_WORDS.standings.awaiting}`] : []),
+  ];
+  const moving = [
+    ...(counts.failing > 0 ? [`${num(counts.failing)} failing`] : []),
+    ...(counts.running > 0 ? [`${num(counts.running)} running`] : []),
+    ...(counts.queued > 0 ? [`${num(counts.queued)} queued`] : []),
+  ];
+  const spans: ToneLine[] = [{ text: `${head}, `, tone: "plain" }];
+  if (person.length > 0) {
+    spans.push({ text: `${person.join(", ")}${counts.oldest === null ? "" : ` ${JOBS_WORDS.since} ${day(counts.oldest.since)}`}`, tone: "amber" });
+    if (moving.length > 0) spans.push({ text: `, ${moving.join(", ")}`, tone: "plain" });
+  } else {
+    spans.push({ text: moving.join(", "), tone: "plain" });
+  }
+  spans.push({ text: ".", tone: "plain" });
+  return spans;
 }
 
 /** A KIND IN WORDS (console chore 1, stop 3): `counter_update` → *counter update*; a word the table does not declare, as it is. */
@@ -596,6 +715,8 @@ export interface CardRow {
   amber: boolean;
   says: string;
   link: { text: string; href: string } | null;
+  /** Beside the number, amber — the failed row's *· 1 stopped* (console chore 1, P2). */
+  aside?: string;
 }
 
 /** A card row with nothing amber and no link. */
@@ -619,15 +740,20 @@ function nextRetryWords(next: Date, now: Date): string {
  */
 export function queueCard(queue: QueueAcross, now: Date): CardRow[] {
   const failing = queue.failed > 0;
+  // CONSOLE CHORE 1 (P2; addendum 1, G): A STOPPED JOB SAID BESIDE THE FAILING COUNT — never in it — amber, with the way
+  // to exactly their list. Where none has stopped the row is R1b's, word for word.
+  const stopped = queue.stopped > 0;
+  const says = failing && queue.nextRetryAt ? `${QUEUE_WORDS.failedSays} — ${nextRetryWords(queue.nextRetryAt, now)}` : QUEUE_WORDS.failedSays;
   return [
     row(QUEUE_WORDS.queued, num(queue.queued), QUEUE_WORDS.queuedSays),
     row(QUEUE_WORDS.running, num(queue.running), QUEUE_WORDS.runningSays),
     {
       label: QUEUE_WORDS.failed,
       number: num(queue.failed),
-      amber: failing,
-      says: failing && queue.nextRetryAt ? `${QUEUE_WORDS.failedSays} — ${nextRetryWords(queue.nextRetryAt, now)}` : QUEUE_WORDS.failedSays,
-      link: null,
+      amber: failing || stopped,
+      says: stopped ? `${says} · ${num(queue.stopped)} ${QUEUE_WORDS.stoppedSays}` : says,
+      link: stopped ? { text: QUEUE_WORDS.seeTheJobs, href: `${CONSOLE_PATHS.jobs}?view=jobs&state=stopped` } : null,
+      ...(stopped ? { aside: `· ${num(queue.stopped)} ${JOBS_WORDS.stoppedLink}` } : {}),
     },
     row(QUEUE_WORDS.awaiting, num(queue.awaitingMediator), QUEUE_WORDS.awaitingSays),
     row(

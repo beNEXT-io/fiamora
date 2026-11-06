@@ -193,6 +193,8 @@ export interface JobsQuery {
   page: number;
   /** Rows a page — 25, 50 or 100 as the page offers them; anything outside the bound the default (`consolePageSize`). */
   size?: number;
+  /** First to last, oldest first — one subject's own jobs as a story (console chore 1, stop 2 (d)); else newest first. */
+  firstToLast?: boolean;
 }
 
 /**
@@ -536,7 +538,8 @@ export async function listJobs(viewerUserId: string, query: JobsQuery): Promise<
     ...narrowed,
   };
   const seam = new ChainSeam();
-  const read = async (page: number) => seam.jobsAcrossOperators(userId, filter, { limit: size, offset: (page - 1) * size });
+  const read = async (page: number) =>
+    seam.jobsAcrossOperators(userId, filter, { limit: size, offset: (page - 1) * size, ...(query.firstToLast ? { oldestFirst: true } : {}) });
   let page = Math.max(1, query.page);
   let jobs = await read(page);
   const last = Math.max(1, Math.ceil(jobs.total / size));

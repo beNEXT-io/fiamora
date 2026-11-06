@@ -1942,14 +1942,15 @@ export class ChainSeam {
    * through 0065's `chain_jobs` console policy. The rows carry their tenant
    * ids; `platform` names the operators.
    */
-  async jobsAcrossOperators(viewerUserId: string, filter: JobsFilter, page: { limit: number; offset: number }): Promise<JobsRead> {
+  async jobsAcrossOperators(viewerUserId: string, filter: JobsFilter, page: { limit: number; offset: number; oldestFirst?: boolean }): Promise<JobsRead> {
     const where = jobsWhere(filter);
     return withUser(viewerUserId, async (tx) => {
       const rows = await tx
         .select(JOB_COLUMNS)
         .from(chainJobs)
         .where(where)
-        .orderBy(desc(chainJobs.createdAt), desc(chainJobs.id))
+        // ONE SUBJECT'S JOBS FIRST TO LAST (console chore 1, stop 2 (d)) — its story in the order it happened; else newest first.
+        .orderBy(...(page.oldestFirst ? [asc(chainJobs.createdAt), asc(chainJobs.id)] : [desc(chainJobs.createdAt), desc(chainJobs.id)]))
         .limit(page.limit)
         .offset(page.offset);
       // THE SUBJECTS AMONG THEM (R1c, stop 1 (d)): the card counts a case once however many of its jobs stepped

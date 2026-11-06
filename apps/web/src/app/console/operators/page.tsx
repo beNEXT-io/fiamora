@@ -4,6 +4,7 @@ import { getSession } from "@/auth";
 import { listOperators, pendingOperatorInvitations } from "@/modules/platform";
 import { StatusLine } from "@/app/o/_components/shared";
 import { Table, type TableColumn, stackedCell } from "@/app/o/_components/table";
+import { RegisterCut } from "../_components/register-cut";
 import { consoleAt } from "../_components/console-reads";
 import { operatorsStateOf } from "../_components/operators";
 import { operatorsView } from "../_components/views";
@@ -137,21 +138,8 @@ export default async function ConsoleOperatorsPage({
           {REGISTER_WORDS.csv}
         </a>
       </p>
-      {view.cut !== null ? (
-        <p className="flex gap-3 text-sm text-neutral-600">
-          <span>{view.cut.line}</span>
-          {view.cut.earlier ? (
-            <a href={view.cut.earlier} className={LINK}>
-              {REGISTER_WORDS.earlier}
-            </a>
-          ) : null}
-          {view.cut.later ? (
-            <a href={view.cut.later} className={LINK}>
-              {REGISTER_WORDS.later}
-            </a>
-          ) : null}
-        </p>
-      ) : null}
+      {/* CONSOLE CHORE 1 (ruling 3.7): the cut with the size choice — twenty-five a page by default. */}
+      <RegisterCut cut={view.cut} />
     </main>
   );
 }

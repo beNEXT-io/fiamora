@@ -19,8 +19,10 @@ export function CardRows({ rows }: { rows: readonly CardRow[] }): ReactNode {
         key: row.label,
         cells: [
           { muted: row.label },
-          <span key="n" className={`font-semibold tabular-nums${row.amber ? " text-amber-800" : ""}`}>
+          <span key="n" className={`whitespace-nowrap font-semibold tabular-nums${row.amber ? " text-amber-800" : ""}`}>
             {row.number}
+            {/* CONSOLE CHORE 1 (P2): beside the failing count, amber — *· 1 stopped*. */}
+            {row.aside ? <span className="font-normal text-amber-800"> {row.aside}</span> : null}
           </span>,
           <span key="says" className={row.amber ? "text-amber-800" : "text-neutral-600"}>
             {row.says}

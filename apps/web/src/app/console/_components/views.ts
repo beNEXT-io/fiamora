@@ -5,12 +5,15 @@
  * from `operators.ts`, nothing of the domain's vocabulary handed to a page
  * unfinished. Framework-free.
  */
-import { CHAIN_JOB_KINDS } from "@/modules/chain";
+import { CHAIN_JOB_KINDS, SUBJECT_STANDINGS } from "@/modules/chain";
+import type { JobRead, JobStanding, SubjectStanding } from "@/modules/chain";
 import type {
   ConsoleCustody,
   ConsoleJob,
   ConsoleJobs,
   ConsolePerson,
+  ConsoleSubject,
+  ConsoleSubjects,
   OperatorInvitationRow,
   OperatorInvitationState,
   OperatorPage,
@@ -18,8 +21,8 @@ import type {
   PlatformSeatRow,
 } from "@/modules/platform";
 import { truncate } from "@/app/o/_components/shared";
-import { type HiddenField, type StackedCell, type ToneLine, clock, clockSeconds, count, num } from "@/app/o/_components/words";
-import { pageNumberOf, pageOf, queryValue as one } from "@/app/o/_components/register";
+import { type HiddenField, type StackedCell, type ToneLine, clock, clockSeconds, count, day, num } from "@/app/o/_components/words";
+import { REGISTER_SIZES, type RegisterSize, pageNumberOf, pageOf, queryOf, queryValue as one, sizeOf } from "@/app/o/_components/register";
 import {
   OPERATOR_SHOWS,
   OPERATOR_SORTS,
@@ -45,10 +48,13 @@ import {
   consoleSeatRevokePath,
   createdBy,
   createdCell,
+  jobKindWords,
   jobsOnSettlements,
+  jobsSentence,
   operatorCreatedBanner,
   personWords,
   registeredCount,
+  subjectSentence,
   subjectText,
   tokenisationWords,
 } from "./words";
@@ -84,7 +90,8 @@ export interface OperatorsView {
   heads: HeadView[];
   table: { rows: OperatorRowView[] } | { empty: string };
   foot: string;
-  cut: { line: string; earlier: string | null; later: string | null } | null;
+  /** The cut with the size choice (console chore 1): drawn wherever a row is. */
+  cut: CutView | null;
   csvHref: string;
 }
 
@@ -116,19 +123,24 @@ export function operatorsView(rows: readonly OperatorRow[], state: OperatorsStat
   const createdOwner = createdRow?.owners[0];
   const counts = showCounts(rows);
   const listing = operatorsListing(rows, state);
-  const cut = pageOf(listing, state.page);
-  const page = (n: number | null) => (n === null ? null : operatorsHref(base, { q: state.q, show: state.show, sort: state.sort, dir: state.dir, page: n }));
+  const cut = pageOf(listing, state.page, state.size);
+  const page = (at: { page?: number; size: RegisterSize }) => operatorsHref(base, { q: state.q, show: state.show, sort: state.sort, dir: state.dir, size: at.size, ...(at.page !== undefined ? { page: at.page } : {}) });
   const fileParams = operatorsHref(CONSOLE_PATHS.operatorsFile, { q: state.q, show: state.show, sort: state.sort, dir: state.dir });
   return {
     banner: createdRow && createdOwner ? operatorCreatedBanner(createdRow.name, createdOwner.email) : null,
     search: {
       q: state.q,
-      hidden: [...(state.show === "all" ? [] : [["show", state.show] as const]), ["sort", state.sort], ["dir", state.dir]],
+      hidden: [
+        ...(state.show === "all" ? [] : [["show", state.show] as const]),
+        ["sort", state.sort],
+        ["dir", state.dir],
+        ...(state.size === REGISTER_SIZES[0] ? [] : [["size", String(state.size)] as const]),
+      ],
     },
     filters: OPERATOR_SHOWS.map((show) => ({
       show,
       text: `${REGISTER_WORDS.filters[show]} ${num(counts[show])}`,
-      href: operatorsHref(base, { q: state.q, show, sort: state.sort, dir: state.dir }),
+      href: operatorsHref(base, { q: state.q, show, sort: state.sort, dir: state.dir, size: state.size }),
       current: state.show === show,
     })),
     heads: OPERATOR_SORTS.map((sort, i) => ({
@@ -151,19 +163,70 @@ export function operatorsView(rows: readonly OperatorRow[], state: OperatorsStat
             })),
           },
     foot: registerFoot(listing.length, state.sort === "created" && state.dir === "desc"),
-    cut: cut.total > cut.rows.length ? { line: operatorsCut(cut.from, cut.to, cut.total), earlier: page(cut.earlier), later: page(cut.later) } : null,
+    cut: cutView("operators", cut, state.size, page),
     csvHref: fileParams,
   };
 }
 
-/* ─── THE JOBS PAGE (R1b, stop 6; addendum 1, G, N) ─────────────────────────── */
+/* ─── A REGISTER'S CUT, WITH THE SIZE CHOICE (console chore 1, ruling 3.7) ────── */
 
-/** The standings the page filters by, as `?state=` carries them — `decided` has no filter, it reads under *all*. */
-export const JOB_STATES = ["queued", "running", "failed", "awaiting", "done"] as const;
+/**
+ * THE CUT LINE OF EVERY CONSOLE REGISTER (console chore 1, stop 1 (a); ruling
+ * 3.7): *subjects 1–25 of 29 · later · a page of **25** · 50 · 100* — where
+ * the page sits, the way to the pages either side, and the three sizes, the
+ * current one bold and no link, the other two links keeping every other part
+ * of the address and opening at the first page. Drawn wherever a row is.
+ */
+export interface CutView {
+  line: string;
+  earlier: string | null;
+  later: string | null;
+  sizes: { text: string; href: string | null }[];
+}
+
+/** The cut of a page of `total` rows: its words, its links by `href` — a page, a size, everything else the caller's. */
+export function cutView(
+  noun: string,
+  cut: { from: number; to: number; total: number; earlier: number | null; later: number | null },
+  size: RegisterSize,
+  href: (at: { page?: number; size: RegisterSize }) => string,
+): CutView | null {
+  if (cut.total === 0) return null;
+  return {
+    line: `${noun} ${num(cut.from)}–${num(cut.to)} of ${num(cut.total)}`,
+    earlier: cut.earlier === null ? null : href({ page: cut.earlier, size }),
+    later: cut.later === null ? null : href({ page: cut.later, size }),
+    sizes: REGISTER_SIZES.map((choice) => ({ text: num(choice), href: choice === size ? null : href({ size: choice }) })),
+  };
+}
+
+/** A read's page, as the cut counts it: the rows it holds, from where, of how many, the pages either side. */
+function pageCutOf(page: number, size: number, rows: number, total: number) {
+  const pages = Math.max(1, Math.ceil(total / size));
+  const from = total === 0 ? 0 : (page - 1) * size + 1;
+  return { from, to: from === 0 ? 0 : from + rows - 1, total, earlier: page > 1 ? page - 1 : null, later: page < pages ? page + 1 : null };
+}
+
+/* ─── THE JOBS PAGE (R1b, stop 6; addendum 1, G, N; console chore 1) ────────── */
+
+/** The standings the page filters by, as `?state=` carries them — `decided` has no filter, it reads under *every job*. */
+export const JOB_STATES = ["queued", "running", "failed", "stopped", "awaiting", "done"] as const;
 export type JobStateFilter = (typeof JOB_STATES)[number];
+
+/** THE THREE VIEWS (console chore 1, stop 2 (b)), as `?view=` carries them — *needs attention* the default. */
+export const JOB_VIEWS = ["attention", "subjects", "jobs"] as const;
+export type JobView = (typeof JOB_VIEWS)[number];
 
 /** The jobs page's state, as its address carries it. */
 export interface JobsState {
+  /**
+   * WHICH LEVEL DRAWS (console chore 1, stop 2 (b); the reading, F6): one
+   * subject where the address names one, from any view; the jobs view where a
+   * standing, the 24 hours' failures or a kind is named — they are its controls
+   * and select it, so the queue card's `?failures=24h` lands there unchanged in
+   * form; else `?view=`, *needs attention* by default.
+   */
+  view: JobView | "subject";
   standing: JobStateFilter | null;
   failures24h: boolean;
   kind: string | null;
@@ -173,155 +236,366 @@ export interface JobsState {
    * it, so a value that is no subject's empties the list (the seam matches nothing) rather than showing every job.
    */
   subject: string | null;
+  /** THE SUBJECT SEARCH (addendum 1, D): `queryOf`'s two hundred characters, carried through the views, pages and sizes. */
+  q: string;
+  size: RegisterSize;
   page: number;
 }
 
 /** The address's query as the page's state — each part parsed, anything it does not know left out. */
 export function jobsStateOf(query: Record<string, string | string[] | undefined>): JobsState {
   const state = one(query.state);
-  const kind = one(query.kind);
+  const asked = one(query.kind);
   const operator = one(query.operator)?.trim();
   const subject = one(query.subject)?.trim();
+  const view = one(query.view);
+  const standing = state !== undefined && (JOB_STATES as readonly string[]).includes(state) ? (state as JobStateFilter) : null;
+  const failures24h = one(query.failures) === "24h";
+  const kind = asked !== undefined && CHAIN_JOB_KINDS.includes(asked) ? asked : null;
   return {
-    standing: state !== undefined && (JOB_STATES as readonly string[]).includes(state) ? (state as JobStateFilter) : null,
-    failures24h: one(query.failures) === "24h",
-    kind: kind !== undefined && CHAIN_JOB_KINDS.includes(kind) ? kind : null,
+    view: subject
+      ? "subject"
+      : standing !== null || failures24h || kind !== null
+        ? "jobs"
+        : view !== undefined && (JOB_VIEWS as readonly string[]).includes(view)
+          ? (view as JobView)
+          : "attention",
+    standing,
+    failures24h,
+    kind,
     operator: operator ? operator.slice(0, 63) : null,
     subject: subject ? subject.slice(0, 64) : null,
+    q: queryOf(one(query.q)),
+    size: sizeOf(one(query.size)),
     page: pageNumberOf(one(query.page)),
   };
 }
 
-/** THE PAGE'S ADDRESS FOR A STATE: the operator, the kind, the subject, the standing or the 24 hours, the page past the first. */
-export function jobsHref(state: Omit<JobsState, "page" | "subject"> & { subject?: string | null; page?: number }): string {
+/**
+ * THE PAGE'S ADDRESS FOR A STATE: the operator, the view where it is not the
+ * default, the kind, the subject, the standing or the 24 hours, the search,
+ * the size where it is not twenty-five, the page past the first. Every part
+ * optional — what a link does not name, it does not carry.
+ */
+export function jobsHref(state: Partial<JobsState>): string {
   const params = new URLSearchParams();
   if (state.operator) params.set("operator", state.operator);
+  if (state.view === "subjects" || state.view === "jobs") params.set("view", state.view);
   if (state.kind) params.set("kind", state.kind);
   if (state.subject) params.set("subject", state.subject);
   if (state.standing) params.set("state", state.standing);
   if (state.failures24h) params.set("failures", "24h");
+  if (state.q) params.set("q", state.q);
+  if (state.size !== undefined && state.size !== REGISTER_SIZES[0]) params.set("size", String(state.size));
   if (state.page !== undefined && state.page > 1) params.set("page", String(state.page));
   const query = params.toString();
   return query === "" ? CONSOLE_PATHS.jobs : `${CONSOLE_PATHS.jobs}?${query}`;
 }
 
+/** A clock's time, to the second: `14:03:20 UTC`. */
+const timeOf = (d: Date): string => `${d.toISOString().slice(11, 19)} UTC`;
+
+/** A CLOCK AS A DATE OVER A TIME (console chore 1, stop 2 (e)), never wrapped mid-clock — the Operators register's Created's shape. */
+const clockCell = (d: Date | null): StackedCell | null => (d === null ? null : { lines: [day(d), timeOf(d)], beneath: [], oneLine: true });
+
+/** A step's last clock: its last attempt, or its creation where none is recorded (the order's 1 (b); F12). */
+const lastClockOf = (job: Pick<JobRead, "lastAttemptAt" | "createdAt">): Date => job.lastAttemptAt ?? job.createdAt;
+
+/** The standings a person or the gateway still owes — amber where they are drawn. */
+const AMBER: ReadonlySet<JobStanding> = new Set(["stopped", "awaiting", "failed"]);
+
 /**
- * A JOB'S STATE IN WORDS (R1c, stop 1 (b): Next attempt folded in) — queued,
- * running, `failed — retry at HH:MM:SS UTC`, awaiting a mediator, done,
- * stepped aside — decided. The retry's clock is the gateway's own
- * `next_attempt_at`, to the second.
+ * A JOB'S STATE IN WORDS (R1c, stop 1 (b); console chore 1, stop 2 (e)) —
+ * the retry's clock folded in, and the attempts said only where there were
+ * more than one: *done after 12 attempts*; *failed — retry at 14:03:20 UTC, 3
+ * attempts*; *failed — no retry scheduled*. Amber where it is a person's or
+ * the gateway's still to do.
  */
-function standingWords(job: ConsoleJob): ToneLine {
-  if (job.standing === "failed" && job.nextAttemptAt !== null) {
-    return { text: `${JOBS_WORDS.retryAt} ${job.nextAttemptAt.toISOString().slice(11, 19)} UTC`, tone: "plain" };
-  }
-  return { text: JOBS_WORDS.standings[job.standing], tone: "plain" };
+function jobStateWords(job: ConsoleJob): ToneLine {
+  const many = job.attempts > 1;
+  const tone = AMBER.has(job.standing) ? "amber" : "plain";
+  if (job.standing === "done") return { text: many ? `${JOBS_WORDS.doneAfter} ${num(job.attempts)} ${JOBS_WORDS.attempts}` : JOBS_WORDS.standings.done, tone };
+  const words = job.standing === "failed" && job.nextAttemptAt !== null ? `${JOBS_WORDS.retryAt} ${timeOf(job.nextAttemptAt)}` : JOBS_WORDS.standings[job.standing];
+  return { text: many ? `${words}, ${num(job.attempts)} ${JOBS_WORDS.attempts}` : words, tone };
 }
 
-/** The Error column: a failure as the gateway wrote it; on a queued row, a wait's reason, muted; nothing on a done one. */
-function errorCell(job: ConsoleJob): ToneLine | null {
+/** The error beneath the State: a failure as the gateway wrote it; on a queued row, a wait's reason, muted; nothing on a done one. */
+function errorLine(job: ConsoleJob): ToneLine | null {
   if (job.lastError === null || job.standing === "done") return null;
   if (job.standing === "queued") return { text: `waiting — ${job.lastError}`, tone: "muted" };
   return { text: job.lastError, tone: "plain" };
 }
 
-/** One job's row as it draws — the operator, where the page names one, a link to its page in the console. */
+/** One job's row as it draws — the jobs view's and a subject's step alike; the operator, where the page names one, a link to its page. */
 export interface JobRowView {
   key: string;
   operator: { text: string; href: string } | null;
+  /** The kind in words (stop 3). */
   kind: string;
   /**
    * WHAT THE JOB IS ABOUT (R1c, stop 1 (a)): the asset's name or the
    * settlement's short reference; the whole reference as the cell's hover
-   * title, as before; a link to the jobs page filtered on that subject —
-   * never into the operator (P-4).
+   * title; a link to the subject's own jobs — never into the operator (P-4).
    */
   subject: { text: string; title: string; href: string };
   state: ToneLine;
-  attempts: string;
-  lastAttempt: string;
+  /** The gateway's error beneath the state, as written — only where there is one. */
   error: ToneLine | null;
-  created: string;
+  /** Each clock a date over a time; `null` where none is recorded, which the table draws `—`. */
+  lastAttempt: StackedCell | null;
+  created: StackedCell;
 }
 
-/** A job's row: the clocks with seconds — the gateway's own record, the cards' kin — `—` where there is none. */
+/** A job's row. */
 export function jobRowView(job: ConsoleJob, operator: { name: string; slug: string } | null): JobRowView {
-  const at = (d: Date | null) => (d === null ? "—" : clockSeconds(d));
   return {
     key: job.id,
     operator: operator === null ? null : { text: operator.name, href: consoleOperatorPath(operator.slug) },
-    kind: job.kind,
-    subject: {
-      text: subjectText(job.about),
-      title: job.domainRef,
-      href: jobsHref({ operator: null, kind: null, subject: job.about.id, standing: null, failures24h: false }),
-    },
-    state: standingWords(job),
-    attempts: num(job.attempts),
-    lastAttempt: at(job.lastAttemptAt),
-    error: errorCell(job),
-    created: at(job.createdAt),
+    kind: jobKindWords(job.kind),
+    subject: { text: subjectText(job.about), title: job.domainRef, href: jobsHref({ subject: job.about.id }) },
+    state: jobStateWords(job),
+    error: errorLine(job),
+    lastAttempt: clockCell(job.lastAttemptAt),
+    created: clockCell(job.createdAt) as StackedCell,
   };
 }
 
-/** THE JOBS PAGE, FINISHED: its heading's line, its state links, its kind and operator form, its rows or the one sentence, its cut. */
-export interface JobsView {
-  /**
-   * BOTH NUMBERS, WHERE THEY DIFFER (R1c, stop 1 (d)): under *awaiting a
-   * mediator* the card counts settlements and the page lists jobs, so where a
-   * case has more than one yield the heading says `3 jobs on 2 settlements`.
-   */
-  heading: string | null;
-  states: { text: string; href: string; current: boolean }[];
-  kinds: { value: string; text: string }[];
-  operators: { value: string; text: string }[];
-  form: { kind: string; operator: string; hidden: readonly HiddenField[] };
-  table: { rows: JobRowView[] } | { empty: string };
-  cut: { line: string; earlier: string | null; later: string | null } | null;
+/**
+ * A SUBJECT'S CHAIN ON A LINE (console chore 1, stop 2 (c); the reading, F4):
+ * its steps first to last, in words, each with its mark — `✓` done; `—`
+ * stopped or awaiting, amber; *retry at ⟨clock⟩* failing; *queued*;
+ * *running*; *— decided*, muted, for a `mediate` a person's decision
+ * answered — a run of the same kind done folded (*affirm ✓ ✓*), the attempts
+ * after the mark only where more than one, muted. Spans, ` · ` between steps.
+ */
+export function chainLine(steps: readonly JobRead[]): ToneLine[] {
+  const parts: ToneLine[][] = [];
+  const once = (step: JobRead) => step.standing === "done" && step.attempts <= 1;
+  for (let i = 0; i < steps.length; ) {
+    const step = steps[i] as JobRead;
+    const kind = jobKindWords(step.kind);
+    if (once(step)) {
+      let run = 1;
+      while (i + run < steps.length && steps[i + run]?.kind === step.kind && once(steps[i + run] as JobRead)) run += 1;
+      parts.push([{ text: `${kind} ${Array.from({ length: run }, () => "✓").join(" ")}`, tone: "plain" }]);
+      i += run;
+      continue;
+    }
+    const attempts: ToneLine[] = step.attempts > 1 ? [{ text: ` ${num(step.attempts)} ${JOBS_WORDS.attempts}`, tone: "muted" }] : [];
+    const mark: ToneLine =
+      step.standing === "done"
+        ? { text: `${kind} ✓`, tone: "plain" }
+        : step.standing === "stopped" || step.standing === "awaiting"
+          ? { text: `${kind} —`, tone: "amber" }
+          : step.standing === "decided"
+            ? { text: `${kind} ${JOBS_WORDS.decidedMark}`, tone: "muted" }
+            : step.standing === "failed" && step.nextAttemptAt !== null
+              ? { text: `${kind} retry at ${timeOf(step.nextAttemptAt)}`, tone: "plain" }
+              : { text: `${kind} ${JOBS_WORDS.standings[step.standing]}`, tone: "plain" };
+    parts.push([mark, ...attempts]);
+    i += 1;
+  }
+  return parts.flatMap((part, i) => (i === 0 ? part : [{ text: " · ", tone: "plain" as const }, ...part]));
 }
 
-/** The jobs page's cut: `jobs 1–100 of 237`. */
-export const jobsCut = (from: number, to: number, total: number): string => `jobs ${num(from)}–${num(to)} of ${num(total)}`;
+/** A subject's standing: the worst of its steps' — `decided` with `done` (F4) — in `SUBJECT_STANDINGS`' order. */
+function worstOf(steps: readonly JobRead[]): SubjectStanding {
+  const rank = (standing: JobStanding) => SUBJECT_STANDINGS.indexOf(standing === "decided" ? "done" : standing);
+  return SUBJECT_STANDINGS[Math.min(...steps.map((step) => rank(step.standing)), SUBJECT_STANDINGS.length - 1)] as SubjectStanding;
+}
 
 /**
- * THE JOBS PAGE'S VIEW. An operator the address names and nobody holds keeps
- * its own option (the review): its list is empty — `listJobs` matches nothing,
- * never every job — and the form says which operator emptied it rather than
- * falling back to *every operator* over a list that is not every operator's.
+ * A SUBJECT'S STATE (console chore 1, stop 2 (c)): *awaiting a mediator*,
+ * *failed — no retry scheduled*, *failing — retry at ⟨clock⟩* — amber, with
+ * *since ⟨clock⟩* beneath: the earliest last clock among the steps that stand
+ * so — or *running*, *queued*, *done*.
  */
-export function jobsView(jobs: ConsoleJobs, state: JobsState): JobsView {
-  const keep = { operator: state.operator, kind: state.kind, subject: state.subject };
-  const size = jobs.pageSize;
-  const unheld = state.operator !== null && !jobs.operators.some((operator) => operator.slug === state.operator) ? [{ value: state.operator, text: state.operator }] : [];
-  const from = jobs.total === 0 ? 0 : (jobs.page - 1) * size + 1;
-  const to = (jobs.page - 1) * size + jobs.rows.length;
-  const pages = Math.max(1, Math.ceil(jobs.total / size));
-  const page = (n: number) => jobsHref({ ...keep, standing: state.standing, failures24h: state.failures24h, page: n });
+export function subjectStateView(steps: readonly JobRead[]): { line: ToneLine; beneath: string | null } {
+  const worst = worstOf(steps);
+  const standing = steps.filter((step) => step.standing === worst);
+  const since = standing.length === 0 ? null : new Date(Math.min(...standing.map((step) => lastClockOf(step).getTime())));
+  const beneath = since === null ? null : `${JOBS_WORDS.since} ${clockSeconds(since)}`;
+  switch (worst) {
+    case "awaiting":
+    case "stopped":
+      return { line: { text: JOBS_WORDS.standings[worst], tone: "amber" }, beneath };
+    case "failed": {
+      const next = standing.map((step) => step.nextAttemptAt).filter((at): at is Date => at !== null);
+      const soonest = next.length === 0 ? null : new Date(Math.min(...next.map((at) => at.getTime())));
+      return { line: { text: soonest === null ? JOBS_WORDS.standings.failed : `${JOBS_WORDS.failingRetryAt} ${timeOf(soonest)}`, tone: "amber" }, beneath };
+    }
+    default:
+      return { line: { text: JOBS_WORDS.standings[worst], tone: "plain" }, beneath: null };
+  }
+}
+
+/** One subject's row as it draws (stop 2 (c)). */
+export interface SubjectRowView {
+  key: string;
+  /** Its words — the asset's name, the settlement's first eight, *order ⟨first eight⟩* — a link to its own jobs, its kind beneath. */
+  subject: { text: string; title: string; href: string; kind: string };
+  operator: { text: string; href: string } | null;
+  chain: ToneLine[];
+  state: { line: ToneLine; beneath: string | null };
+  /** Its last clock, one line. */
+  last: string;
+}
+
+/** A subject's row. */
+export function subjectRowView(subject: ConsoleSubject, size: RegisterSize): SubjectRowView {
+  const last = subject.steps.length === 0 ? null : new Date(Math.max(...subject.steps.map((step) => lastClockOf(step).getTime())));
   return {
-    // Under *awaiting a mediator* every job is a `mediate`, so its subjects are its settlements.
-    heading: state.standing === "awaiting" && jobs.subjects !== jobs.total ? jobsOnSettlements(jobs.total, jobs.subjects) : null,
-    states: [
-      { text: JOBS_WORDS.standings.all, href: jobsHref({ ...keep, standing: null, failures24h: false }), current: state.standing === null && !state.failures24h },
-      ...JOB_STATES.map((standing) => ({
-        text: JOBS_WORDS.standings[standing],
-        href: jobsHref({ ...keep, standing, failures24h: false }),
-        current: state.standing === standing,
-      })),
-      { text: JOBS_WORDS.failures24h, href: jobsHref({ ...keep, standing: null, failures24h: true }), current: state.failures24h },
-    ],
-    kinds: [{ value: "", text: JOBS_WORDS.everyKind }, ...CHAIN_JOB_KINDS.map((kind) => ({ value: kind, text: kind }))],
-    operators: [{ value: "", text: JOBS_WORDS.everyOperator }, ...jobs.operators.map((operator) => ({ value: operator.slug, text: operator.name })), ...unheld],
+    key: `${subject.tenantId} ${subject.subject}`,
+    subject: {
+      text: subjectText(subject.about),
+      title: subject.subject,
+      href: jobsHref({ subject: subject.subject, size }),
+      kind: JOBS_WORDS.subjectKinds[subject.about.kind],
+    },
+    operator: subject.operator === null ? null : { text: subject.operator.name, href: consoleOperatorPath(subject.operator.slug) },
+    chain: chainLine(subject.steps),
+    state: subjectStateView(subject.steps),
+    last: last === null ? "—" : clockSeconds(last),
+  };
+}
+
+/** A link with its count beside it, outside it (the reading, F6: the smoke's `>awaiting a mediator</a>` stands). */
+export interface CountedLink {
+  text: string;
+  count: string;
+  href: string;
+  current: boolean;
+}
+
+/** THE JOBS PAGE, FINISHED (console chore 1, stops 1 and 2): its sentence, its controls, its table at the level asked, its cut. */
+export interface JobsView {
+  /** The page's first line, always (stop 2 (a)) — at level three, the subject's own (stop 2 (d)). */
+  sentence: ToneLine[];
+  /** The *Show* row (stop 2 (b)), each view's count beside it — none at level three. */
+  views: CountedLink[] | null;
+  /** The standing links with their counts (stop 1 (d)) — the jobs view's; none at level three. */
+  states: CountedLink[] | null;
+  /** Level three's way back to every subject, beside the subject field. */
+  back: { text: string; href: string } | null;
+  /** R1c's heading where the awaiting jobs and their settlements differ: `3 jobs on 2 settlements`. */
+  heading: string | null;
+  kinds: { value: string; text: string }[] | null;
+  operators: { value: string; text: string }[];
+  form: { q: string; kind: string; operator: string; subject: string | null; hidden: readonly HiddenField[] };
+  table: { subjects: SubjectRowView[] } | { jobs: JobRowView[] } | { steps: JobRowView[] } | { empty: string };
+  cut: CutView | null;
+}
+
+/** The jobs page's cut: `jobs 1–25 of 237`. */
+export const jobsCut = (from: number, to: number, total: number): string => `jobs ${num(from)}–${num(to)} of ${num(total)}`;
+
+/** What the jobs page read: the subjects view's, or the jobs view's and level three's. */
+export type JobsRead = { level: "subjects"; read: ConsoleSubjects } | { level: "jobs"; read: ConsoleJobs };
+
+/** No subject matched the search: `no subject matches "zzz"`. */
+export const noSubjectMatches = (q: string): string => `no subject matches "${q}"`;
+
+/**
+ * THE JOBS PAGE'S VIEW (console chore 1, stops 1–3; the reading, F5, F6, F7;
+ * addendum 1, A, D). An operator the address names and nobody holds keeps its
+ * own option (R1b's review): its list is empty — the reads match nothing, never
+ * every job — and the form says which operator emptied it.
+ */
+export function jobsView(jobs: JobsRead, state: JobsState, now: Date): JobsView {
+  const { read } = jobs;
+  const headline = read.headline;
+  const shown = read.shown;
+  const filtered = jobs.level === "jobs" ? jobs.read.filtered : shown;
+  const unheld = state.operator !== null && !read.operators.some((operator) => operator.slug === state.operator) ? [{ value: state.operator, text: state.operator }] : [];
+  const kept = { operator: state.operator, q: state.q, size: state.size };
+  const level3 = state.view === "subject";
+  const views: CountedLink[] = JOB_VIEWS.map((view) => ({
+    text: JOBS_WORDS.views[view],
+    count: num(view === "attention" ? shown.attentionSubjects : view === "subjects" ? shown.subjects : shown.jobs),
+    href: jobsHref({ ...kept, view }),
+    current: state.view === view,
+  }));
+  const counted: Record<JobStateFilter, number> = {
+    queued: filtered.queued,
+    running: filtered.running,
+    failed: filtered.failing,
+    stopped: filtered.stopped,
+    awaiting: filtered.awaiting,
+    done: filtered.done,
+  };
+  const states: CountedLink[] = [
+    ...JOB_STATES.map((standing) => ({
+      text: standing === "stopped" ? JOBS_WORDS.stoppedLink : JOBS_WORDS.standings[standing],
+      count: num(counted[standing]),
+      href: jobsHref({ ...kept, view: "jobs", kind: state.kind, standing }),
+      current: state.standing === standing,
+    })),
+    {
+      text: JOBS_WORDS.failures24h,
+      count: num(filtered.failures24h),
+      href: jobsHref({ ...kept, view: "jobs", kind: state.kind, failures24h: true }),
+      current: state.failures24h,
+    },
+  ];
+  const page = (at: { page?: number; size: RegisterSize }) =>
+    jobsHref({
+      ...kept,
+      view: state.view,
+      kind: state.kind,
+      subject: state.subject,
+      standing: state.standing,
+      failures24h: state.failures24h,
+      size: at.size,
+      ...(at.page !== undefined ? { page: at.page } : {}),
+    });
+  // THE EMPTY PAGE (F7): no job at all for the operator — *No jobs.*, in every view; a search that found nothing, said so;
+  // the attention set empty where there are jobs — *Nothing needs attention.*
+  const empty = (listed: number): string | null =>
+    listed > 0 ? null : headline.counts.jobs === 0 ? JOBS_WORDS.none : state.q !== "" ? noSubjectMatches(state.q) : state.view === "attention" ? JOBS_WORDS.nothingNeedsAttention : JOBS_WORDS.none;
+  let table: JobsView["table"];
+  let cut: CutView | null;
+  let sentence = jobsSentence(headline, now);
+  if (jobs.level === "subjects") {
+    const subjects = jobs.read;
+    const none = empty(subjects.rows.length);
+    table = none !== null ? { empty: none } : { subjects: subjects.rows.map((subject) => subjectRowView(subject, state.size)) };
+    cut = cutView("subjects", pageCutOf(subjects.page, subjects.pageSize, subjects.rows.length, subjects.total), state.size, page);
+  } else {
+    const listed = jobs.read;
+    const rows = listed.rows.map((job) => jobRowView(job, job.operator));
+    const none = empty(rows.length);
+    table = none !== null ? { empty: none } : level3 ? { steps: rows } : { jobs: rows };
+    cut = cutView("jobs", pageCutOf(listed.page, listed.pageSize, listed.rows.length, listed.total), state.size, page);
+    const first = listed.rows[0];
+    if (level3 && first !== undefined) sentence = subjectSentence(first.about, first.operator, listed.filtered);
+  }
+  return {
+    sentence,
+    views: level3 ? null : views,
+    states: level3 ? null : states,
+    back: level3 ? { text: JOBS_WORDS.everySubject, href: jobsHref({ ...kept, view: "subjects" }) } : null,
+    // Under *awaiting a mediator* every job is a `mediate` (console chore 1, stop 1 (d)), so its subjects are its settlements.
+    heading:
+      jobs.level === "jobs" && state.standing === "awaiting" && jobs.read.subjects !== jobs.read.total ? jobsOnSettlements(jobs.read.total, jobs.read.subjects) : null,
+    kinds: state.view === "jobs" ? [{ value: "", text: JOBS_WORDS.everyKind }, ...CHAIN_JOB_KINDS.map((kind) => ({ value: kind, text: jobKindWords(kind) }))] : null,
+    operators: [{ value: "", text: JOBS_WORDS.everyOperator }, ...read.operators.map((operator) => ({ value: operator.slug, text: operator.name })), ...unheld],
     form: {
+      q: state.q,
       kind: state.kind ?? "",
       operator: state.operator ?? "",
+      subject: state.subject,
+      // THE FORM CARRIES WHAT IT DOES NOT SHOW: at level three the subject is its own field, the operator kept; elsewhere
+      // the view, the standing, the 24 hours — the search, the kind and the operator are fields of their own.
       hidden: [
-        ...(state.subject ? [["subject", state.subject] as const] : []),
+        ...(level3 && state.operator ? [["operator", state.operator] as const] : []),
+        ...(state.view === "subjects" || state.view === "jobs" ? [["view", state.view] as const] : []),
         ...(state.standing ? [["state", state.standing] as const] : []),
         ...(state.failures24h ? [["failures", "24h"] as const] : []),
+        ...(state.size !== REGISTER_SIZES[0] ? [["size", String(state.size)] as const] : []),
       ],
     },
-    table: jobs.rows.length === 0 ? { empty: JOBS_WORDS.none } : { rows: jobs.rows.map((job) => jobRowView(job, job.operator)) },
-    cut: jobs.total > jobs.rows.length ? { line: jobsCut(from, to, jobs.total), earlier: jobs.page > 1 ? page(jobs.page - 1) : null, later: jobs.page < pages ? page(jobs.page + 1) : null } : null,
+    table,
+    cut,
   };
 }
 
