@@ -837,8 +837,10 @@ describe("R1c — the platform seats' pages: the register, Grant a seat, Revoke 
     const html = await seatsPage();
     expect(html).toMatch(new RegExp(`<h1[^>]*>${SEATS_WORDS.title}</h1>`));
     expect(anchors(html)).toContainEqual(["/console/seats/new", SEATS_WORDS.grant]);
-    for (const column of SEATS_WORDS.columns) expect(words(html), column).toContain(column);
+    for (const column of SEATS_WORDS.columns.filter((label) => label !== "")) expect(words(html), column).toContain(column);
     expect(words(html)).toContain(SEATS_WORDS.yours);
+    // THE COUNT LINE (console chore 1, stop 6): Sam's live seat — and before Tia's grant and revocation, none former.
+    expect(words(html).some((line) => /^\d+ live seats? · (none former|\d+ former)$/.test(line))).toBe(true);
     const [mine] = await seatOf(PERSON.sam);
     expect(anchors(html).map(([href]) => href)).not.toContain(`/console/seats/${mine!.id}/revoke`);
     // The menu's fifth word, marked as the page the reader is on.
@@ -855,12 +857,19 @@ describe("R1c — the platform seats' pages: the register, Grant a seat, Revoke 
     expect(words(await grantPage({ msg: "platform_seat_reason_too_short" }))).toContain(CONSOLE_MESSAGES.platform_seat_reason_too_short);
     expect(await seatOf(PERSON.tia), "a refusal writes nothing").toEqual(before);
 
-    expect(await act(grantSeat, { email: ` ${EMAIL.tia.toUpperCase()} `, reason: `  ${REASON}  ` })).toBe("/console/seats?msg=platform_seat_granted");
+    const grantedTo = await act(grantSeat, { email: ` ${EMAIL.tia.toUpperCase()} `, reason: `  ${REASON}  ` });
     const [granted] = await seatOf(PERSON.tia);
     expect(granted).toMatchObject({ granted_by: PERSON.sam, note: REASON, revoked_at: null });
-    const html = await seatsPage({ msg: "platform_seat_granted" });
-    expect(words(html)).toContain(CONSOLE_MESSAGES.platform_seat_granted);
+    // THE BANNER NAMES THE PERSON (console chore 1, stop 6; P3): the seat's id in the address, the address from the row.
+    expect(grantedTo).toBe(`/console/seats?granted=${granted!.id}`);
+    const html = await seatsPage({ granted: granted!.id });
+    expect(words(html)).toContain(`Seat granted to ${EMAIL.tia}.`);
+    expect(html).not.toContain(EMAIL.tia.toUpperCase());
+    // An id nobody has says nothing.
+    expect(words(await seatsPage({ granted: "c0a502e0-00ff-4000-8000-000000000000" })).some((line) => line.startsWith(SEATS_WORDS.grantedTo))).toBe(false);
     expect(anchors(html)).toContainEqual([`/console/seats/${granted!.id}/revoke`, SEATS_WORDS.revoke]);
+    // The grant's clock over who and why — one cell, two lines.
+    expect(words(html).join(" ")).toContain(`by Sam P. — ${REASON}`);
     expect(await act(grantSeat, { email: EMAIL.tia, reason: REASON })).toBe("/console/seats/new?msg=platform_seat_already_seated");
   });
 
@@ -872,11 +881,15 @@ describe("R1c — the platform seats' pages: the register, Grant a seat, Revoke 
     const seatId = hidden(page, "seatId");
     expect(await act(revokeSeat, { seatId, reason: "short" })).toBe(`/console/seats/${seatId}/revoke?msg=platform_seat_reason_too_short`);
     expect((await seatOf(PERSON.tia))[0]?.revoked_at, "nothing written").toBeNull();
-    expect(await act(revokeSeat, { seatId, reason: "the R1c pages test revokes it" })).toBe("/console/seats?msg=platform_seat_revoked");
+    expect(await act(revokeSeat, { seatId, reason: "the R1c pages test revokes it" })).toBe(`/console/seats?revoked=${seatId}`);
     expect((await seatOf(PERSON.tia))[0]).toMatchObject({ revoked_by: PERSON.sam, revoke_note: "the R1c pages test revokes it" });
-    const html = await seatsPage();
+    const html = await seatsPage({ revoked: seatId });
+    expect(words(html)).toContain(`Seat revoked from ${EMAIL.tia}.`);
     expect(anchors(html).map(([href]) => href)).not.toContain(`/console/seats/${seatId}/revoke`);
-    expect(words(html)).toContain("the R1c pages test revokes it");
+    // FORMER SEATS, a table of their own under their heading: Tia's, its revocation's clock over who and why.
+    const former = html.slice(html.indexOf(`aria-label="${SEATS_WORDS.former}"`));
+    expect(former.startsWith(`aria-label="${SEATS_WORDS.former}"`)).toBe(true);
+    expect(words(former).join(" ")).toContain("by Sam P. — the R1c pages test revokes it");
     expect(await act(revokeSeat, { seatId, reason: "the R1c pages test revokes it" })).toBe("/console/seats?msg=platform_seat_not_live");
     // A revoked seat's act page sends the reader to the register, saying why.
     expect(await revokePage(seatId)).toBe("NEXT_REDIRECT /console/seats?msg=platform_seat_not_live");
@@ -998,7 +1011,7 @@ describe("R1c — the operator invitation's pages and routes, and the forms that
     expect((await owner.query(`select count(*)::int as n from operator_invitations where slug like 'r1a-pages-%' or slug = 'new'`)).rows[0].n).toBe(before);
     // THE DECOY again, for this form: a draft held, no message — or another page's banner — every field empty.
     expect(fieldValues(await invitePage())).toEqual(EMPTY);
-    expect(fieldValues(await invitePage({ msg: "platform_seat_granted" }))).toEqual(EMPTY);
+    expect(fieldValues(await invitePage({ msg: "platform_seat_failed" }))).toEqual(EMPTY);
   });
 
   it("issued: the invitations page with its banner, the link's MASK and the way to the route — the token in no markup; the route shows it once, then never again; the operators page counts it pending", async () => {
@@ -1075,13 +1088,17 @@ describe("R1c — the operator invitation's pages and routes, and the forms that
     const invitationId = /<input type="hidden" name="invitationId" value="([^"]*)"/.exec(page)?.[1] ?? "";
     expect(invitationId).toBe(rows[0]!.id);
     expect(await act(withdrawInvitation, { invitationId, reason: "short" })).toBe(`/console/invitations/${invitationId}/withdraw?msg=operator_invitation_reason_too_short`);
-    expect(await act(withdrawInvitation, { invitationId, reason: "the firm chose another platform" })).toBe("/console/invitations?msg=operator_invitation_withdrawn");
+    // THE BANNER NAMES THE OPERATOR (console chore 1, stop 7; P3): the invitation's id in the address, the name from the row.
+    expect(await act(withdrawInvitation, { invitationId, reason: "the firm chose another platform" })).toBe(`/console/invitations?withdrawn=${invitationId}`);
+    expect(words(await invitationsPage({ withdrawn: invitationId }))).toContain("Invitation withdrawn — R1c Pages Withdrawn Ltd.");
+    expect(words(await invitationsPage({ withdrawn: "c0a502e0-00ee-4000-8000-000000000000" })).some((line) => line.startsWith(INVITATIONS_WORDS.withdrawnBanner))).toBe(false);
     // ITS LINK, STILL IN THE COOKIE FROM THE ISSUE, IS SHOWN NO MORE (the review pass): a withdrawn invitation opens nothing.
     expect(who.jar.has("fiamora_operator_link")).toBe(true);
     expect(await (await operatorLink(new NextRequest("http://localhost:3000/console/operator-link"))).text()).toContain(INVITATIONS_WORDS.linkGone);
-    const html = await invitationsPage();
-    const withdrawn = html.slice(html.indexOf(`aria-label="${INVITATIONS_WORDS.groups.withdrawn}"`));
-    expect(words(withdrawn).join(" ")).toContain("the firm chose another platform");
+    // ONE REGISTER, THE STATE FILTER (stop 7): the row under *withdrawn*, its clock over who and why.
+    const withdrawn = await invitationsPage({ show: "withdrawn" });
+    expect(words(withdrawn).join(" ")).toContain("by Sam P. — the firm chose another platform");
+    expect(withdrawn).toMatch(/aria-current="page" class="[^"]*font-semibold">withdrawn<\/a> <span class="tabular-nums">\d+<\/span>/);
     expect(await act(withdrawInvitation, { invitationId, reason: "the firm chose another platform" })).toBe("/console/invitations?msg=operator_invitation_not_pending");
     expect(await withdrawPage(invitationId)).toBe("NEXT_REDIRECT /console/invitations?msg=operator_invitation_not_pending");
     expect(await withdrawPage("c0a502e0-00ee-4000-8000-000000000000")).toBe("NEXT_NOT_FOUND");

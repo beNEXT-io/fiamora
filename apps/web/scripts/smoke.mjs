@@ -232,7 +232,8 @@ const INVITE = {
   maskTail: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}maskTail: "([^"]+)",$/m),
   linkGone: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}linkGone: "([^"]+)",$/m),
   created: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}operator_invitation_created: "([^"]+)",$/m),
-  withdrawn: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}operator_invitation_withdrawn: "([^"]+)",$/m),
+  // CONSOLE CHORE 1 (stop 7; P3): the withdrawn banner names the operator — `Invitation withdrawn — ⟨name⟩.`
+  withdrawn: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}withdrawnBanner: "([^"]+)",$/m),
   throughInvitation: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}throughInvitation: "([^"]+)",$/m),
   linkAccepted: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}operator_link_accepted: "([^"]+)",$/m),
   linkWithdrawn: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}operator_link_withdrawn: "([^"]+)",$/m),
@@ -811,8 +812,13 @@ try {
     const withdrawPage = await consoleAs(withdrawUrl, staffBack);
     assert(says(withdrawPage, secondEmail), `${withdrawUrl} does not name the invitation's owner, ${secondEmail}`);
     const withdrawn = await submitForm(withdrawPage, staffBack, { reason: "sent to the wrong firm" }, withdrawUrl);
-    assert(withdrawn.location.endsWith(`${consoleInvitationsUrl}?msg=operator_invitation_withdrawn`), `withdrawing redirected to ${withdrawn.location || "(nothing)"}`);
-    assert(says(await consoleAs(`${consoleInvitationsUrl}?msg=operator_invitation_withdrawn`, staffBack), INVITE.withdrawn), `${consoleInvitationsUrl} did not say the invitation was withdrawn`);
+    // CONSOLE CHORE 1 (stop 7; P3): the redirect carries the invitation's id, and the page names its operator from the row.
+    const withdrawnAt = /\/console\/invitations\?withdrawn=[0-9a-f-]{36}$/.exec(withdrawn.location)?.[0];
+    assert(withdrawnAt, `withdrawing redirected to ${withdrawn.location || "(nothing)"}`);
+    assert(
+      says(await consoleAs(withdrawnAt, staffBack), `${INVITE.withdrawn} Smoke invited two ${runId}.`),
+      `${consoleInvitationsUrl} did not say the invitation to Smoke invited two ${runId} was withdrawn`,
+    );
     const tenantsBefore = await countRows("tenants", "true");
     const late = await fetch(`${ORIGIN}/o/join/operator/redeem`, { headers: { cookie: `${invitedSession}; ${await operatorHopFor(secondToken)}` }, redirect: "manual" });
     assert((late.headers.get("location") ?? "").endsWith("/o?msg=operator_link_withdrawn"), "a withdrawn operator invitation's link was not answered as withdrawn");

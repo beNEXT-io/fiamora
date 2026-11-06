@@ -31,8 +31,9 @@ export async function grantSeat(formData: FormData): Promise<void> {
 
   let destination: string;
   try {
-    await grantPlatformSeat(session.userId, { email: field(formData, "email"), reason: field(formData, "reason") });
-    destination = messageHref(CONSOLE_PATHS.seats, "platform_seat_granted");
+    // THE BANNER NAMES THE PERSON (console chore 1, stop 6; P3): the seat's id, in `?created=`'s shape — the page reads the row.
+    const { seatId } = await grantPlatformSeat(session.userId, { email: field(formData, "email"), reason: field(formData, "reason") });
+    destination = `${CONSOLE_PATHS.seats}?granted=${encodeURIComponent(seatId)}`;
   } catch (cause) {
     if (cause instanceof ConsoleRefusal) destination = CONSOLE_PATHS.newSeat;
     else if (cause instanceof PlatformSeatRefusal) destination = messageHref(CONSOLE_PATHS.newSeat, `platform_seat_${cause.code}`);
@@ -61,7 +62,7 @@ export async function revokeSeat(formData: FormData): Promise<void> {
   let destination: string;
   try {
     await revokePlatformSeat(session.userId, { seatId, reason: field(formData, "reason") });
-    destination = messageHref(CONSOLE_PATHS.seats, "platform_seat_revoked");
+    destination = `${CONSOLE_PATHS.seats}?revoked=${encodeURIComponent(seatId)}`;
   } catch (cause) {
     if (cause instanceof ConsoleRefusal) destination = CONSOLE_PATHS.seats;
     else if (cause instanceof PlatformSeatRefusal) {

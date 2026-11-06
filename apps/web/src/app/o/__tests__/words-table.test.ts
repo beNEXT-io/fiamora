@@ -3085,15 +3085,12 @@ describe("R1a — the console's sentences, by name", () => {
       platform_seat_not_live: "That seat is not live — it is revoked already, or there is no such seat; nothing was written.",
       platform_seat_own_seat: "You cannot revoke your own seat from a page — another person who holds a platform seat revokes it.",
       platform_seat_failed: "The act did not finish — nothing was written; try again.",
-      platform_seat_granted: "Seat granted.",
-      platform_seat_revoked: "Seat revoked.",
       // R1c (stop 4): the operator invitation's acts.
       operator_invitation_slug_invited: "A pending invitation already holds that slug — the Invitations page shows it; no second invitation was created.",
       operator_invitation_not_pending: "That invitation is not pending — it was accepted or withdrawn already; nothing was written.",
       operator_invitation_reason_too_short: "A reason is required — at least ten characters; nothing was written.",
       operator_invitation_failed: "The invitation was not created — nothing was written; try again.",
       operator_invitation_created: "Invitation created — its link is below, shown once.",
-      operator_invitation_withdrawn: "Invitation withdrawn.",
     });
     // Every code createOperator and the seat acts refuse by has its sentence, and no sentence names a code nothing refuses by.
     expect(Object.keys(CONSOLE_MESSAGES).sort()).toEqual(
@@ -3102,15 +3099,14 @@ describe("R1a — the console's sentences, by name", () => {
         "operator_failed",
         ...PLATFORM_SEAT_REFUSALS.map((code) => `platform_seat_${code}`),
         "platform_seat_failed",
-        "platform_seat_granted",
-        "platform_seat_revoked",
         ...OPERATOR_INVITATION_REFUSALS.map((code) => `operator_invitation_${code}`),
         "operator_invitation_failed",
         "operator_invitation_created",
-        "operator_invitation_withdrawn",
       ].sort(),
     );
-    expect(messageHref("/console/seats", "platform_seat_granted")).toBe("/console/seats?msg=platform_seat_granted");
+    expect(messageHref("/console/seats", "platform_seat_not_live")).toBe("/console/seats?msg=platform_seat_not_live");
+    // CONSOLE CHORE 1 (P3): the three banners retired — the pages name the person and the operator from the row.
+    for (const retired of ["platform_seat_granted", "platform_seat_revoked", "operator_invitation_withdrawn"]) expect(Object.keys(CONSOLE_MESSAGES)).not.toContain(retired);
     // The verb follows the act everywhere (addendum 1, O): no sentence says *made*.
     for (const sentence of Object.values(CONSOLE_MESSAGES)) expect(sentence).not.toMatch(/\bmade\b/);
   });
@@ -3165,15 +3161,21 @@ describe("R1a — the console's sentences, by name", () => {
     expect(custodySentence({ registered: 2, notRegistered: 0, seats: 1, holding: 1, operators: 1 }).find((span) => span.text === "0 not registered")?.tone).toBe("plain");
   });
 
-  it("the platform seats' words (R1c, stop 3): the register, its six columns, the bootstrap, *your seat*, and the two forms", () => {
+  it("the platform seats' words (R1c, stop 3; console chore 1, stop 6): four columns, former seats, the count line's and the banners' words, the bootstrap, *your seat*, and the two forms", () => {
     expect(SEATS_WORDS).toEqual({
       title: "Platform seats",
       grant: "Grant a seat",
-      columns: ["Person", "Granted", "Reason", "Revoked", "Revocation's reason", "Act"],
+      columns: ["Person", "Granted", "Revoked", ""],
+      former: "Former seats",
       bootstrap: "the bootstrap, pnpm console:seat",
       revoke: "Revoke",
       yours: "your seat",
       live: "live",
+      liveSeat: "live seat",
+      formerWord: "former",
+      noneFormer: "none former",
+      grantedTo: "Seat granted to",
+      revokedFrom: "Seat revoked from",
       none: "No platform seats.",
       form: {
         title: "Grant a seat",
@@ -3196,7 +3198,7 @@ describe("R1a — the console's sentences, by name", () => {
     });
   });
 
-  it("the operator invitation's words (R1c, stop 4): its form, the register's four groups and columns, the link's mask, the withdraw page, the pending line", () => {
+  it("the operator invitation's words (R1c, stop 4; console chore 1, stop 7): its form, one register's columns and State filter, the stacked states' words, the link's mask, the withdrawn banner, the withdraw page, the pending line", () => {
     expect(INVITATIONS_WORDS).toEqual({
       title: "Operator invitations",
       form: {
@@ -3204,10 +3206,13 @@ describe("R1a — the console's sentences, by name", () => {
         lead: "The owner signs in at the link with this address and makes the operator; the invitation lives seven days and is used once.",
         submit: "Create the invitation",
       },
-      groups: { pending: "Pending", accepted: "Accepted", withdrawn: "Withdrawn", expired: "Expired" },
-      columns: ["Operator", "Slug", "Owner's address", "Issued", "State"],
+      columns: ["Operator", "Owner", "Issued", "State", ""],
+      filters: { all: "all", pending: "pending", accepted: "accepted", withdrawn: "withdrawn", expired: "expired" },
+      pending: "pending",
+      left: "left",
       expires: "expires",
       accepted: "accepted",
+      byOwner: "by its owner, at sign-in",
       withdrawn: "withdrawn",
       expired: "expired",
       withdraw: "Withdraw",
@@ -3215,7 +3220,7 @@ describe("R1a — the console's sentences, by name", () => {
       maskTail: "— shown once:",
       showLink: "show the link",
       none: "No invitations.",
-      emptyGroup: "None.",
+      withdrawnBanner: "Invitation withdrawn —",
       pendingNoun: "invitation",
       pendingTail: "pending",
       withdrawForm: {
@@ -3240,7 +3245,7 @@ describe("R1a — the console's sentences, by name", () => {
     // …and only those: a banner from another page reads no draft.
     expect(refusedBy(NEW_OPERATOR_REFUSED, "operator_slug_reserved")).toBe(true);
     expect(refusedBy(NEW_OPERATOR_REFUSED, "operator_invitation_created")).toBe(false);
-    expect(refusedBy(INVITE_OPERATOR_REFUSED, "platform_seat_granted")).toBe(false);
+    expect(refusedBy(INVITE_OPERATOR_REFUSED, "platform_seat_failed")).toBe(false);
     expect(refusedBy(INVITE_OPERATOR_REFUSED, null)).toBe(false);
     // THE CHOOSER'S ANSWER TO EVERY REDEEM REFUSAL, by name — seven since addendum 1, C.
     expect(OPERATOR_REDEEM_REFUSALS).toEqual(["unknown", "accepted", "withdrawn", "expired", "address", "slug_taken", "issuer_revoked"]);

@@ -327,13 +327,23 @@ export function custodySentence(stats: { registered: number; notRegistered: numb
 export const SEATS_WORDS = {
   title: "Platform seats",
   grant: "Grant a seat",
-  columns: ["Person", "Granted", "Reason", "Revoked", "Revocation's reason", "Act"],
+  /** FOUR COLUMNS OF TWO LINES (console chore 1, stop 6; ruling 3.5): the clock over who and why; the act unheaded. */
+  columns: ["Person", "Granted", "Revoked", ""],
+  /** The second table's heading — the revoked, newest revocation first. */
+  former: "Former seats",
   /** The first seat's granter: nobody inside — the bootstrap, as the migration role. */
   bootstrap: "the bootstrap, pnpm console:seat",
   revoke: "Revoke",
   /** The reader's own live seat, which no page revokes. */
   yours: "your seat",
   live: "live",
+  /** The count line: `1 live seat · 1 former`, `2 live seats · none former`. */
+  liveSeat: "live seat",
+  formerWord: "former",
+  noneFormer: "none former",
+  /** THE BANNERS NAME THE PERSON (stop 6; P3): read from the row the page read, never the address. */
+  grantedTo: "Seat granted to",
+  revokedFrom: "Seat revoked from",
   none: "No platform seats.",
   form: {
     title: "Grant a seat",
@@ -367,12 +377,17 @@ export const INVITATIONS_WORDS = {
     lead: "The owner signs in at the link with this address and makes the operator; the invitation lives seven days and is used once.",
     submit: "Create the invitation",
   },
-  /** The register's four groups, each by its state. */
-  groups: { pending: "Pending", accepted: "Accepted", withdrawn: "Withdrawn", expired: "Expired" },
-  columns: ["Operator", "Slug", "Owner's address", "Issued", "State"],
-  /** A pending row's state cell: its expiry, to the minute. */
+  /** ONE REGISTER (console chore 1, stop 7; ruling 3.5): four columns of two lines and the act, unheaded. */
+  columns: ["Operator", "Owner", "Issued", "State", ""],
+  /** The State filter, with its counts over the whole register. */
+  filters: { all: "all", pending: "pending", accepted: "accepted", withdrawn: "withdrawn", expired: "expired" },
+  /** A pending row's state: `pending · 6 days 23 h left` over its expiry, to the minute. */
+  pending: "pending",
+  left: "left",
   expires: "expires",
   accepted: "accepted",
+  /** Beneath an accepted row's clock: who accepted it, and where. */
+  byOwner: "by its owner, at sign-in",
   withdrawn: "withdrawn",
   expired: "expired",
   withdraw: "Withdraw",
@@ -381,7 +396,8 @@ export const INVITATIONS_WORDS = {
   maskTail: "— shown once:",
   showLink: "show the link",
   none: "No invitations.",
-  emptyGroup: "None.",
+  /** THE WITHDRAWN BANNER NAMES THE OPERATOR (stop 7; P3): `Invitation withdrawn — Africa123.` */
+  withdrawnBanner: "Invitation withdrawn —",
   /** The operators page's line, counted in the request: `2 invitations pending`. */
   pendingNoun: "invitation",
   pendingTail: "pending",
@@ -407,6 +423,31 @@ export const INVITATIONS_WORDS = {
  * whole in the markup a reader's search — or the smoke's — meets.
  */
 export const invitationMaskLine = (owner: string): string => `${INVITATIONS_WORDS.mask} ${owner} ${INVITATIONS_WORDS.maskTail}`;
+
+/** THE SEATS' COUNT LINE (console chore 1, stop 6): `1 live seat · 1 former`, `2 live seats · none former`. */
+export const seatsCountLine = (live: number, former: number): string =>
+  `${count(live, SEATS_WORDS.liveSeat)} · ${former === 0 ? SEATS_WORDS.noneFormer : `${num(former)} ${SEATS_WORDS.formerWord}`}`;
+
+/** The seats' banners, naming the person by the address the row holds: `Seat granted to ops2@fiamora.demo.` */
+export const seatGrantedBanner = (address: string): string => `${SEATS_WORDS.grantedTo} ${address}.`;
+export const seatRevokedBanner = (address: string): string => `${SEATS_WORDS.revokedFrom} ${address}.`;
+
+/** The invitations' withdrawn banner, naming the operator the invitation was for: `Invitation withdrawn — Africa123.` */
+export const invitationWithdrawnBanner = (name: string): string => `${INVITATIONS_WORDS.withdrawnBanner} ${name}.`;
+
+/**
+ * THE INVITATIONS' COUNT LINE (console chore 1, stop 7): `1 pending · none
+ * accepted · none withdrawn · none expired` — every state, *none* where none;
+ * the first word capital; *pending* amber where any is.
+ */
+export function invitationsCountLine(counts: Record<"pending" | "accepted" | "withdrawn" | "expired", number>): ToneLine[] {
+  const states = ["pending", "accepted", "withdrawn", "expired"] as const;
+  return states.flatMap((state, i) => {
+    const said = counts[state] === 0 ? `none ${INVITATIONS_WORDS.filters[state]}` : `${num(counts[state])} ${INVITATIONS_WORDS.filters[state]}`;
+    const text = i === 0 ? `${said.charAt(0).toUpperCase()}${said.slice(1)}` : said;
+    return [...(i === 0 ? [] : [{ text: " · ", tone: "plain" as const }]), { text, tone: state === "pending" && counts.pending > 0 ? ("amber" as const) : ("plain" as const) }];
+  });
+}
 
 /** The operators page's line where invitations are pending: `1 invitation pending`, `2 invitations pending`. */
 export const pendingInvitationsLine = (n: number): string => `${count(n, INVITATIONS_WORDS.pendingNoun)} ${INVITATIONS_WORDS.pendingTail}`;
@@ -445,26 +486,22 @@ export const CONSOLE_MESSAGES = {
   platform_seat_not_live: "That seat is not live — it is revoked already, or there is no such seat; nothing was written.",
   platform_seat_own_seat: "You cannot revoke your own seat from a page — another person who holds a platform seat revokes it.",
   platform_seat_failed: "The act did not finish — nothing was written; try again.",
-  platform_seat_granted: "Seat granted.",
-  platform_seat_revoked: "Seat revoked.",
+  // CONSOLE CHORE 1 (P3): *Seat granted.* and *Seat revoked.* retired — the banners name the person, from the row.
   // R1c (stop 4): the operator invitation's acts — the shared four fields refuse as New operator's do, above.
   operator_invitation_slug_invited: "A pending invitation already holds that slug — the Invitations page shows it; no second invitation was created.",
   operator_invitation_not_pending: "That invitation is not pending — it was accepted or withdrawn already; nothing was written.",
   operator_invitation_reason_too_short: "A reason is required — at least ten characters; nothing was written.",
   operator_invitation_failed: "The invitation was not created — nothing was written; try again.",
   operator_invitation_created: "Invitation created — its link is below, shown once.",
-  operator_invitation_withdrawn: "Invitation withdrawn.",
+  // CONSOLE CHORE 1 (P3): *Invitation withdrawn.* retired — the banner names the operator, from the row.
 } as const satisfies Record<
   | `operator_${OperatorRefusalCode}`
   | "operator_failed"
   | `platform_seat_${PlatformSeatRefusalCode}`
   | "platform_seat_failed"
-  | "platform_seat_granted"
-  | "platform_seat_revoked"
   | `operator_invitation_${OperatorInvitationRefusalCode}`
   | "operator_invitation_failed"
-  | "operator_invitation_created"
-  | "operator_invitation_withdrawn",
+  | "operator_invitation_created",
   string
 >;
 export type ConsoleMessage = keyof typeof CONSOLE_MESSAGES;

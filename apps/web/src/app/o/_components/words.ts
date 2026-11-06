@@ -2057,6 +2057,20 @@ export function exactDuration(seconds: number): string {
   return parts.length === 0 ? "0 s" : parts.join(" ");
 }
 
+/**
+ * A DURATION IN DAYS AND HOURS (console chore 1, stop 7; addendum 1, B) — the
+ * third beside `exactDuration`, which never says days, and `durationWords`,
+ * which is coarse: whole days and hours, floored — `6 days 23 h`, `1 day`,
+ * `23 h` — and `less than an hour` under one. An invitation's time left.
+ */
+export function daysAndHours(seconds: number): string {
+  const hours = Math.floor(Math.max(0, seconds) / 3600);
+  if (hours === 0) return "less than an hour";
+  const days = Math.floor(hours / 24);
+  const rest = hours % 24;
+  return [days > 0 ? count(days, "day") : "", rest > 0 ? `${rest} h` : ""].filter((part) => part !== "").join(" ");
+}
+
 /** Where the aside's facts are as of: the block synced, or that none is yet. */
 const asOf = (observed: ServiceObservation): string =>
   observed.lastSyncedBlock === null ? ON_CHAIN_WORDS.noBlock : `as of block ${num(observed.lastSyncedBlock)}`;

@@ -15,13 +15,12 @@ import type {
   ConsoleSubject,
   ConsoleSubjects,
   OperatorInvitationRow,
-  OperatorInvitationState,
   OperatorPage,
   OperatorRow,
   PlatformSeatRow,
 } from "@/modules/platform";
 import { truncate } from "@/app/o/_components/shared";
-import { type HiddenField, type StackedCell, type ToneLine, clock, clockSeconds, count, day, num } from "@/app/o/_components/words";
+import { type HiddenField, type StackedCell, type ToneLine, clock, clockSeconds, count, day, daysAndHours, num } from "@/app/o/_components/words";
 import { REGISTER_SIZES, type RegisterSize, pageNumberOf, pageOf, queryOf, queryValue as one, sizeOf } from "@/app/o/_components/register";
 import { CUSTODY_SHOWS, type CustodyRow, type CustodyState, custodyCounts, custodyHref, custodyListing, custodyRows } from "./custody";
 import {
@@ -55,8 +54,13 @@ import {
   jobsSentence,
   operatorCreatedBanner,
   custodySentence,
+  invitationWithdrawnBanner,
+  invitationsCountLine,
   operatorJobsLine,
   personWords,
+  seatGrantedBanner,
+  seatRevokedBanner,
+  seatsCountLine,
   subjectSentence,
   subjectText,
   tokenisationWords,
@@ -781,104 +785,192 @@ export function custodyView(custody: ConsoleCustody, state: CustodyState): Custo
   };
 }
 
-/* ─── THE PLATFORM SEATS (R1c, stop 3) ───────────────────────────────────────── */
+/* ─── THE PLATFORM SEATS (R1c, stop 3; console chore 1, stop 6) ───────────────── */
 
 /** A seat register's act cell: *Revoke*, a link to its act page; *your seat*, muted; nothing on a revoked seat. */
 export type SeatActCell = { text: string; href: string } | { muted: string } | null;
 
-/** THE SEATS PAGE, FINISHED: the act's banner where one came back, the way to grant, the register or its sentence. */
-export interface SeatsView {
-  grant: { text: string; href: string };
-  table: { rows: { key: string; cells: [string, string, string, string, string]; act: SeatActCell }[] } | { empty: string };
+/** One seat's row: the person; the grant and the revocation, each the clock over who and why; the act. */
+export interface SeatRowView {
+  key: string;
+  person: string;
+  granted: StackedCell;
+  /** The revocation's clock over who and why — or *live*. */
+  revoked: StackedCell | { live: string };
+  act: SeatActCell;
 }
 
-/** Who and when, as a seat's two clocks read: `1 Nov 2026, 16:13 UTC · by Sam F.` — the bootstrap where nobody inside granted it. */
-const byWhom = (at: Date, who: ConsolePerson | null, nobody: string): string => `${clock(at)} · ${who === null ? nobody : `by ${personWords(who)}`}`;
+/** THE SEATS PAGE, FINISHED (console chore 1, stop 6): the banner naming the person, the way to grant, the count line, the live seats, the former. */
+export interface SeatsView {
+  banner: string | null;
+  grant: { text: string; href: string };
+  count: string;
+  live: { rows: SeatRowView[] } | { empty: string };
+  /** The former seats' own table, under its heading — absent where none is. */
+  former: { title: string; rows: SeatRowView[] } | null;
+}
+
+/** A seat's clock over who and why: `1 Nov 2026, 16:13 UTC` over `by Sam F. — a second pair of hands` — the bootstrap where nobody inside granted it. */
+const seatCell = (at: Date, who: ConsolePerson | null, nobody: string, why: string | null): StackedCell => ({
+  lines: [clock(at)],
+  beneath: [`${who === null ? nobody : `by ${personWords(who)}`}${why === null ? "" : ` — ${why}`}`],
+  oneLine: true,
+});
 
 /**
- * THE SEATS PAGE'S VIEW (R1c, stop 3): every seat — live first, newest first,
- * as `listPlatformSeats` orders them — its person, its grant, its reason, its
- * revocation and that reason; a live seat of another person's the way to its
- * revoke page, the reader's own *your seat*.
+ * THE SEATS PAGE'S VIEW (R1c, stop 3; console chore 1, stop 6; P3): the
+ * count line; the live seats newest first, their act — *Revoke*, or the
+ * reader's own *your seat*; the former seats under their own heading, newest
+ * revocation first, absent where none is. THE BANNER NAMES THE PERSON from the
+ * row this request read — `?granted=` or `?revoked=` a seat's id, `?created=`'s
+ * shape — and an id nobody has says nothing.
  */
-export function seatsView(rows: readonly PlatformSeatRow[]): SeatsView {
+export function seatsView(rows: readonly PlatformSeatRow[], acted: { granted: string | null; revoked: string | null }): SeatsView {
+  const rowView = (row: PlatformSeatRow): SeatRowView => ({
+    key: row.seatId,
+    person: personWords(row.person),
+    granted: seatCell(row.grantedAt, row.grantedBy, SEATS_WORDS.bootstrap, row.note),
+    revoked: row.revokedAt === null ? { live: SEATS_WORDS.live } : seatCell(row.revokedAt, row.revokedBy, "—", row.revokeNote),
+    act: row.revokedAt !== null ? null : row.yours ? { muted: SEATS_WORDS.yours } : { text: SEATS_WORDS.revoke, href: consoleSeatRevokePath(row.seatId) },
+  });
+  const live = rows.filter((row) => row.revokedAt === null);
+  const former = rows.filter((row) => row.revokedAt !== null);
+  const granted = acted.granted === null ? undefined : rows.find((row) => row.seatId === acted.granted);
+  const revoked = acted.revoked === null ? undefined : rows.find((row) => row.seatId === acted.revoked && row.revokedAt !== null);
   return {
+    banner: granted ? seatGrantedBanner(granted.person.email) : revoked ? seatRevokedBanner(revoked.person.email) : null,
     grant: { text: SEATS_WORDS.grant, href: CONSOLE_PATHS.newSeat },
-    table:
-      rows.length === 0
-        ? { empty: SEATS_WORDS.none }
-        : {
-            rows: rows.map((row) => ({
-              key: row.seatId,
-              cells: [
-                personWords(row.person),
-                byWhom(row.grantedAt, row.grantedBy, SEATS_WORDS.bootstrap),
-                row.note,
-                row.revokedAt === null ? SEATS_WORDS.live : byWhom(row.revokedAt, row.revokedBy, "—"),
-                row.revokeNote ?? "—",
-              ],
-              act: row.revokedAt !== null ? null : row.yours ? { muted: SEATS_WORDS.yours } : { text: SEATS_WORDS.revoke, href: consoleSeatRevokePath(row.seatId) },
-            })),
-          },
+    count: seatsCountLine(live.length, former.length),
+    live: live.length === 0 ? { empty: SEATS_WORDS.none } : { rows: live.map(rowView) },
+    former: former.length === 0 ? null : { title: SEATS_WORDS.former, rows: former.map(rowView) },
   };
 }
 
-/* ─── THE OPERATOR INVITATIONS (R1c, stop 4) ─────────────────────────────────── */
+/* ─── THE OPERATOR INVITATIONS (R1c, stop 4; console chore 1, stop 7) ─────────── */
+
+/** The State filter, as `?show=` carries it. */
+export const INVITATION_SHOWS = ["all", "pending", "accepted", "withdrawn", "expired"] as const;
+export type InvitationShow = (typeof INVITATION_SHOWS)[number];
+
+/** The invitations register's state, as its address carries it. */
+export interface InvitationsState {
+  show: InvitationShow;
+  page: number;
+  size: RegisterSize;
+  /** `?withdrawn=` — the invitation an act just withdrew, by its id: the banner names its operator. */
+  withdrawn: string | null;
+}
+
+/** The address's query as the register's state. */
+export function invitationsStateOf(query: Record<string, string | string[] | undefined>): InvitationsState {
+  const show = one(query.show);
+  const withdrawn = one(query.withdrawn);
+  return {
+    show: show !== undefined && (INVITATION_SHOWS as readonly string[]).includes(show) ? (show as InvitationShow) : "all",
+    page: pageNumberOf(one(query.page)),
+    size: sizeOf(one(query.size)),
+    withdrawn: withdrawn !== undefined && withdrawn.length <= 64 ? withdrawn : null,
+  };
+}
+
+/** The register's address: the filter where it is not *all*, the size where it is not twenty-five, the page past the first. */
+export function invitationsHref(state: Partial<Omit<InvitationsState, "withdrawn">>): string {
+  const params = new URLSearchParams();
+  if (state.show !== undefined && state.show !== "all") params.set("show", state.show);
+  if (state.size !== undefined && state.size !== REGISTER_SIZES[0]) params.set("size", String(state.size));
+  if (state.page !== undefined && state.page > 1) params.set("page", String(state.page));
+  const query = params.toString();
+  return query === "" ? CONSOLE_PATHS.invitations : `${CONSOLE_PATHS.invitations}?${query}`;
+}
 
 /** One invitation's row as it draws — an accepted one's name the way to its operator's page in the console. */
 export interface InvitationRowView {
   key: string;
-  operator: { text: string; href: string } | string;
-  slug: string;
+  /** The operator's name over its slug — the accepted one's name a link. */
+  operator: { name: { text: string; href: string } | string; slug: string };
   owner: string;
-  issued: string;
-  state: string;
+  issued: StackedCell;
+  state: StackedCell;
   act: { text: string; href: string } | null;
 }
 
-/** THE INVITATIONS PAGE, FINISHED: the link's mask where one is held, then the four groups, each by its state. */
+/** THE INVITATIONS PAGE, FINISHED (console chore 1, stop 7): the mask, the banner, the count line, the filter, one table, the cut. */
 export interface InvitationsView {
   /** The link just issued, masked — the owner it is for and the way to the route that shows it once. Never the token. */
   mask: { owner: string; href: string } | null;
-  groups: { key: OperatorInvitationState; title: string; rows: InvitationRowView[] | { empty: string } }[];
+  banner: string | null;
+  count: ToneLine[];
+  filters: CountedLink[];
+  table: { rows: InvitationRowView[] } | { empty: string };
+  cut: CutView | null;
 }
 
 /**
- * THE INVITATIONS PAGE'S VIEW (R1c, stop 4): pending (with *Withdraw*),
- * accepted (the operator, a link to its console page — never its desk, P-4),
- * withdrawn and expired, each by its state as `listOperatorInvitations` judged
- * it. `heldLinkId` is the invitation the operator link cookie names — its id
- * alone; the mask shows only where that invitation is still pending.
+ * THE INVITATIONS PAGE'S VIEW (R1c, stop 4; console chore 1, stop 7; P3):
+ * the mask where the cookie's invitation is still pending; the withdrawn
+ * banner naming the operator, from the row read — an id nobody has says
+ * nothing; the count line; the State filter with its counts over the whole
+ * register; pending first, then newest issued first; twenty-five a page. The
+ * State cell stacked: *pending · ⟨time left⟩ left* over *expires ⟨clock⟩*;
+ * *accepted ⟨clock⟩* over *by its owner, at sign-in*; *withdrawn ⟨clock⟩* over
+ * *by ⟨whom⟩ — ⟨reason⟩*; *expired ⟨clock⟩*. *Withdraw* on pending and expired.
  */
-export function invitationsView(rows: readonly OperatorInvitationRow[], heldLinkId: string | null, linkRoute: string): InvitationsView {
+export function invitationsView(
+  rows: readonly OperatorInvitationRow[],
+  heldLinkId: string | null,
+  linkRoute: string,
+  state: InvitationsState,
+  now: Date,
+): InvitationsView {
   const held = heldLinkId === null ? undefined : rows.find((row) => row.id === heldLinkId && row.state === "pending");
-  const stateCell = (row: OperatorInvitationRow): string => {
+  const withdrawn = state.withdrawn === null ? undefined : rows.find((row) => row.id === state.withdrawn && row.state === "withdrawn");
+  const counts = Object.fromEntries(INVITATION_SHOWS.map((show) => [show, show === "all" ? rows.length : rows.filter((row) => row.state === show).length])) as Record<InvitationShow, number>;
+  const stateCell = (row: OperatorInvitationRow): StackedCell => {
     switch (row.state) {
       case "pending":
-        return `${INVITATIONS_WORDS.expires} ${clock(row.expiresAt)}`;
+        return {
+          lines: [`${INVITATIONS_WORDS.pending} · ${daysAndHours((row.expiresAt.getTime() - now.getTime()) / 1000)} ${INVITATIONS_WORDS.left}`],
+          beneath: [`${INVITATIONS_WORDS.expires} ${clock(row.expiresAt)}`],
+        };
       case "accepted":
-        return `${INVITATIONS_WORDS.accepted} ${row.acceptedAt === null ? "" : clock(row.acceptedAt)}`.trim();
+        return { lines: [`${INVITATIONS_WORDS.accepted}${row.acceptedAt === null ? "" : ` ${clock(row.acceptedAt)}`}`], beneath: [INVITATIONS_WORDS.byOwner] };
       case "withdrawn":
-        return `${INVITATIONS_WORDS.withdrawn} ${row.withdrawnAt === null ? "" : clock(row.withdrawnAt)}${row.withdrawnBy === null ? "" : ` · by ${personWords(row.withdrawnBy)}`}${row.withdrawNote === null ? "" : ` — ${row.withdrawNote}`}`;
+        return {
+          lines: [`${INVITATIONS_WORDS.withdrawn}${row.withdrawnAt === null ? "" : ` ${clock(row.withdrawnAt)}`}`],
+          beneath: [`${row.withdrawnBy === null ? "—" : `by ${personWords(row.withdrawnBy)}`}${row.withdrawNote === null ? "" : ` — ${row.withdrawNote}`}`],
+        };
       case "expired":
-        return `${INVITATIONS_WORDS.expired} ${clock(row.expiresAt)}`;
+        return { lines: [`${INVITATIONS_WORDS.expired} ${clock(row.expiresAt)}`], beneath: [] };
     }
   };
-  const rowView = (row: OperatorInvitationRow): InvitationRowView => ({
-    key: row.id,
-    operator: row.operator === null ? row.name : { text: row.operator.name, href: consoleOperatorPath(row.operator.slug) },
-    slug: row.slug,
-    owner: row.ownerEmail,
-    issued: `${clock(row.invitedAt)} · by ${personWords(row.invitedBy)}`,
-    state: stateCell(row),
-    act: row.state === "pending" || row.state === "expired" ? { text: INVITATIONS_WORDS.withdraw, href: consoleInvitationWithdrawPath(row.id) } : null,
-  });
-  const states: readonly OperatorInvitationState[] = ["pending", "accepted", "withdrawn", "expired"];
+  // PENDING FIRST, THEN NEWEST ISSUED FIRST (stop 7).
+  const listing = rows
+    .filter((row) => state.show === "all" || row.state === state.show)
+    .sort((a, b) => (a.state === "pending" ? 0 : 1) - (b.state === "pending" ? 0 : 1) || b.invitedAt.getTime() - a.invitedAt.getTime() || (a.id < b.id ? -1 : 1));
+  const cut = pageOf(listing, state.page, state.size);
   return {
     mask: held === undefined ? null : { owner: held.ownerEmail, href: linkRoute },
-    groups: states.map((state) => {
-      const mine = rows.filter((row) => row.state === state);
-      return { key: state, title: INVITATIONS_WORDS.groups[state], rows: mine.length === 0 ? { empty: INVITATIONS_WORDS.emptyGroup } : mine.map(rowView) };
-    }),
+    banner: withdrawn === undefined ? null : invitationWithdrawnBanner(withdrawn.name),
+    count: invitationsCountLine(counts),
+    filters: INVITATION_SHOWS.map((show) => ({
+      text: INVITATIONS_WORDS.filters[show],
+      count: num(counts[show]),
+      href: invitationsHref({ show, size: state.size }),
+      current: state.show === show,
+    })),
+    table:
+      cut.total === 0
+        ? { empty: INVITATIONS_WORDS.none }
+        : {
+            rows: cut.rows.map((row) => ({
+              key: row.id,
+              operator: { name: row.operator === null ? row.name : { text: row.operator.name, href: consoleOperatorPath(row.operator.slug) }, slug: row.slug },
+              owner: row.ownerEmail,
+              issued: { lines: [clock(row.invitedAt)], beneath: [`by ${personWords(row.invitedBy)}`], oneLine: true },
+              state: stateCell(row),
+              act: row.state === "pending" || row.state === "expired" ? { text: INVITATIONS_WORDS.withdraw, href: consoleInvitationWithdrawPath(row.id) } : null,
+            })),
+          },
+    cut: cutView("invitations", cut, state.size, (at) => invitationsHref({ show: state.show, size: at.size, ...(at.page !== undefined ? { page: at.page } : {}) })),
   };
 }
