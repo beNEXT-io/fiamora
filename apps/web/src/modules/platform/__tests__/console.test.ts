@@ -43,6 +43,7 @@ import {
   landingOf,
   listJobs,
   listOperators,
+  listPlatformSeats,
   listStanding,
   readConsoleHome,
   readOperator,
@@ -506,6 +507,17 @@ describe("R1a, stop 4 — the console's reads: the operators and the home", () =
       await expect(listOperators(PERSON[person]), person).rejects.toBeInstanceOf(ConsoleRefusal);
       await expect(readConsoleHome(PERSON[person]), person).rejects.toBeInstanceOf(ConsoleRefusal);
     }
+  });
+
+  it("R1c (stop 3): the seats' register — LIVE FIRST, NEWEST FIRST, then the revoked; the bootstrap's granter nobody; the reader's own seat marked; and refused to a person with no live seat", async () => {
+    const mine = (await listPlatformSeats(PERSON.sam)).filter((row) => PEOPLE.includes(row.userId));
+    expect(mine.map((row) => [row.person.email, row.grantedBy?.email ?? null, row.revokedBy?.email ?? null, row.yours])).toEqual([
+      [EMAIL.kim, EMAIL.sam, null, false],
+      [EMAIL.sam, null, null, true],
+      [EMAIL.rex, EMAIL.sam, EMAIL.sam, false],
+    ]);
+    expect(mine[2]?.revokeNote).toBe("left the platform team");
+    for (const person of ["olu", "rex"] as const) await expect(listPlatformSeats(PERSON[person]), person).rejects.toBeInstanceOf(ConsoleRefusal);
   });
 });
 

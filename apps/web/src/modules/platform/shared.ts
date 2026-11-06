@@ -12,6 +12,15 @@
  */
 export const SLUG_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
+/**
+ * A REASON'S FLOOR (desk chore 10, stop 4; the founder's ruling 3.4; item 80):
+ * at least ten characters after trimming, *to catch a slip of the keyboard,
+ * not to judge* — the desk's three reasons and, since R1c, a platform seat's
+ * grant and revoke and an operator invitation's withdrawal. `index.ts`
+ * re-exports it; the forms carry it as `minLength`, a courtesy.
+ */
+export const REASON_FLOOR = 10;
+
 /** A unique violation on the named constraint, wherever in the cause chain the driver put it. */
 export function isUniqueViolation(error: unknown, constraint: string): boolean {
   for (let cause: unknown = error; cause instanceof Error; cause = cause.cause) {

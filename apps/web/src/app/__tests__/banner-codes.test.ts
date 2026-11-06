@@ -120,8 +120,18 @@ const INTERPOLATED = /[?&](?:msg|error)=[a-z0-9_]*\$\{/g;
  * every `OperatorRefusalCode`, so a code nothing can render does not compile;
  * and `console-pages.test.tsx` posts refusals through the action and finds
  * their sentences on the form page.
+ *
+ * THE ELEVENTH, AND THE DECISION FOR IT (SPEC-0005 R1c): `messageHref` in
+ * `console/_components/words.ts` — `${page}?msg=${message}`, the ONE place
+ * every R1c act builds its address (the platform seats' grant and revoke, the
+ * operator invitation's issue and withdraw), so R1c adds one emitter, not one
+ * per act. `message` is typed `ConsoleMessage`, a key of `CONSOLE_MESSAGES`,
+ * which is typed to hold a sentence for every `PlatformSeatRefusalCode` (and
+ * the invitation's) as well, so a code nothing can render does not compile;
+ * and `console-pages.test.tsx` posts each refusal through its action and finds
+ * its sentence on the page it lands on.
  */
-const EXPECTED_INTERPOLATED = 10;
+const EXPECTED_INTERPOLATED = 11;
 
 /** Every source file under `src/app` — the only place banners live or travel. */
 async function appSources(): Promise<string[]> {

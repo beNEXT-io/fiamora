@@ -43,6 +43,7 @@ import {
   PLATFORM_WORDS,
   QUEUE_WORDS,
   REGISTER_WORDS,
+  SEATS_WORDS,
   operatorCreatedBanner,
 } from "../_components/words";
 
@@ -79,6 +80,11 @@ import ConsoleOperatorPage from "../operators/[slug]/page";
 import ConsoleOperatorNotFound from "../operators/[slug]/not-found";
 import ConsoleJobsPage from "../jobs/page";
 import ConsoleCustodyPage from "../custody/page";
+import ConsoleSeatsPage from "../seats/page";
+import GrantSeatPage from "../seats/new/page";
+import RevokeSeatPage from "../seats/[seatId]/revoke/page";
+import RevokeSeatNotFound from "../seats/[seatId]/revoke/not-found";
+import { grantSeat, revokeSeat } from "../seats/actions";
 import { GET as operatorsFile } from "../operators.csv/route";
 
 const id = (group: string, n: string) => `c0a502e0-${group}-4000-8000-0000000000${n}`;
@@ -201,13 +207,14 @@ describe("R1a — the console's pages, for a person who holds a live platform se
     expect(html).toContain('<nav aria-label="Menu"');
     expect(html).toContain("<main>the page itself</main>");
     const menu = html.slice(html.indexOf("</details>"), html.indexOf("</nav>"));
-    // R1b (stop 6): the jobs page, the menu's third word; R1c (stop 2): custody, its fourth.
-    expect(words(menu)).toEqual([CONSOLE_WORDS.section, CONSOLE_WORDS.home, CONSOLE_WORDS.operators, CONSOLE_WORDS.jobs, CONSOLE_WORDS.custody]);
+    // R1b (stop 6): the jobs page, the menu's third word; R1c: custody, its fourth (stop 2), and the seats, its fifth (stop 3).
+    expect(words(menu)).toEqual([CONSOLE_WORDS.section, CONSOLE_WORDS.home, CONSOLE_WORDS.operators, CONSOLE_WORDS.jobs, CONSOLE_WORDS.custody, CONSOLE_WORDS.seats]);
     expect(menu).toMatch(new RegExp(`<span aria-current="page"[^>]*>${CONSOLE_WORDS.home}</span>`));
     expect(anchors(menu)).toEqual([
       ["/console/operators", CONSOLE_WORDS.operators],
       ["/console/jobs", CONSOLE_WORDS.jobs],
       ["/console/custody", CONSOLE_WORDS.custody],
+      ["/console/seats", CONSOLE_WORDS.seats],
     ]);
     const block = html.slice(html.indexOf("<details"), html.indexOf("</details>"));
     expect(words(block)).toEqual([CONSOLE_WORDS.platform, "Sam P.", "Sam P.", EMAIL.sam, CONSOLE_WORDS.role, SHELL_WORDS.signOut]);
@@ -625,5 +632,119 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     expect(anchors(mine).map(([href]) => href)).toContain(`/console/jobs?operator=${SLUG_R1B.owned}&failures=24h`);
     // An operator nobody holds lists nothing — never every job.
     expect(words(await jobs({ operator: "r1a-pages-nobody" }))).toContain(JOBS_WORDS.none);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * R1c — THE PLATFORM SEATS' PAGES (the order's stop 3; the brief's 2.1, 2.3):
+ * the register, *Grant a seat* and *Revoke*, each act driven through its own
+ * form — the revoke form's hidden seat read from the page's own markup, never
+ * supplied by the test (CLAUDE.md workflow 3) — and each refusal found on the
+ * page it lands on. Sam holds this file's one seat; Tia, an operator's owner,
+ * is granted one and has it revoked; Max holds none. Everything written here
+ * is this file's (`…@r1a-pages.invalid`), swept with it.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("R1c — the platform seats' pages: the register, Grant a seat, Revoke — each act through its own form", () => {
+  const seatsPage = (query: Query = {}) => render(() => ConsoleSeatsPage({ searchParams: Promise.resolve(query) }));
+  const grantPage = (query: Query = {}) => render(() => GrantSeatPage({ searchParams: Promise.resolve(query) }));
+  const revokePage = (seatId: string, query: Query = {}) =>
+    render(() => RevokeSeatPage({ params: Promise.resolve({ seatId }), searchParams: Promise.resolve(query) }));
+  /** An action driven with a form's fields, as a browser posts them — where it sent the person. */
+  async function act(action: (form: FormData) => Promise<void>, fields: Record<string, string>): Promise<string> {
+    const body = new FormData();
+    for (const [name, value] of Object.entries(fields)) body.set(name, value);
+    try {
+      await action(body);
+    } catch (cause) {
+      const match = /^NEXT_REDIRECT (.+)$/.exec(cause instanceof Error ? cause.message : String(cause));
+      if (match) return match[1] as string;
+      throw cause;
+    }
+    throw new Error("the action returned instead of redirecting");
+  }
+  /** A hidden field's value, read from the rendered form — the form's own part, never the test's. */
+  const hidden = (html: string, name: string): string => {
+    const match = new RegExp(`<input type="hidden" name="${name}" value="([^"]*)"`).exec(html);
+    if (!match) throw new Error(`the form carries no hidden ${name}`);
+    return match[1] as string;
+  };
+  const seatOf = async (userId: string) =>
+    (await owner.query<{ id: string; revoked_at: Date | null; revoked_by: string | null; revoke_note: string | null; granted_by: string | null; note: string }>(
+      `select id, revoked_at, revoked_by, revoke_note, granted_by, note from platform_seats where user_id = $1 order by granted_at desc, id`,
+      [userId],
+    )).rows;
+  const REASON = "the R1c pages test grants it";
+
+  it("the register as Sam reads it: his own seat live — *your seat*, no Revoke — and the way to grant one; the menu's fifth word", async () => {
+    as("sam", "/console/seats");
+    const html = await seatsPage();
+    expect(html).toMatch(new RegExp(`<h1[^>]*>${SEATS_WORDS.title}</h1>`));
+    expect(anchors(html)).toContainEqual(["/console/seats/new", SEATS_WORDS.grant]);
+    for (const column of SEATS_WORDS.columns) expect(words(html), column).toContain(column);
+    expect(words(html)).toContain(SEATS_WORDS.yours);
+    const [mine] = await seatOf(PERSON.sam);
+    expect(anchors(html).map(([href]) => href)).not.toContain(`/console/seats/${mine!.id}/revoke`);
+    // The menu's fifth word, marked as the page the reader is on.
+    const menu = (await shellAround(<main>the page</main>)).split("</details>")[1] ?? "";
+    expect(menu).toMatch(new RegExp(`<span aria-current="page"[^>]*>${CONSOLE_WORDS.seats}</span>`));
+  });
+
+  it("Grant a seat: each refusal by name, on the form it came from, writing nothing — then the grant, its banner, the seat live with its granter and its reason, and a second grant refused", async () => {
+    as("sam", "/console/seats/new");
+    expect(words(await grantPage())).toContain(SEATS_WORDS.form.submit);
+    const before = await seatOf(PERSON.tia);
+    expect(await act(grantSeat, { email: "not an address", reason: REASON })).toBe("/console/seats/new?msg=platform_seat_email_invalid");
+    expect(await act(grantSeat, { email: EMAIL.tia, reason: "too short" })).toBe("/console/seats/new?msg=platform_seat_reason_too_short");
+    expect(words(await grantPage({ msg: "platform_seat_reason_too_short" }))).toContain(CONSOLE_MESSAGES.platform_seat_reason_too_short);
+    expect(await seatOf(PERSON.tia), "a refusal writes nothing").toEqual(before);
+
+    expect(await act(grantSeat, { email: ` ${EMAIL.tia.toUpperCase()} `, reason: `  ${REASON}  ` })).toBe("/console/seats?msg=platform_seat_granted");
+    const [granted] = await seatOf(PERSON.tia);
+    expect(granted).toMatchObject({ granted_by: PERSON.sam, note: REASON, revoked_at: null });
+    const html = await seatsPage({ msg: "platform_seat_granted" });
+    expect(words(html)).toContain(CONSOLE_MESSAGES.platform_seat_granted);
+    expect(anchors(html)).toContainEqual([`/console/seats/${granted!.id}/revoke`, SEATS_WORDS.revoke]);
+    expect(await act(grantSeat, { email: EMAIL.tia, reason: REASON })).toBe("/console/seats/new?msg=platform_seat_already_seated");
+  });
+
+  it("Revoke, through the page's own form: the reason's floor refused on the act page; the revocation, its banner, its person, clock and reason on the row; the same post again *not live*", async () => {
+    as("sam");
+    const [live] = await seatOf(PERSON.tia);
+    const page = await revokePage(live!.id);
+    expect(words(page)).toContain(SEATS_WORDS.revokeForm.submit);
+    const seatId = hidden(page, "seatId");
+    expect(await act(revokeSeat, { seatId, reason: "short" })).toBe(`/console/seats/${seatId}/revoke?msg=platform_seat_reason_too_short`);
+    expect((await seatOf(PERSON.tia))[0]?.revoked_at, "nothing written").toBeNull();
+    expect(await act(revokeSeat, { seatId, reason: "the R1c pages test revokes it" })).toBe("/console/seats?msg=platform_seat_revoked");
+    expect((await seatOf(PERSON.tia))[0]).toMatchObject({ revoked_by: PERSON.sam, revoke_note: "the R1c pages test revokes it" });
+    const html = await seatsPage();
+    expect(anchors(html).map(([href]) => href)).not.toContain(`/console/seats/${seatId}/revoke`);
+    expect(words(html)).toContain("the R1c pages test revokes it");
+    expect(await act(revokeSeat, { seatId, reason: "the R1c pages test revokes it" })).toBe("/console/seats?msg=platform_seat_not_live");
+    // A revoked seat's act page sends the reader to the register, saying why.
+    expect(await revokePage(seatId)).toBe("NEXT_REDIRECT /console/seats?msg=platform_seat_not_live");
+  });
+
+  it("Sam's own seat: its act page says why there is no form — and a crafted post is refused by name, writing nothing (own_seat)", async () => {
+    as("sam");
+    const [mine] = await seatOf(PERSON.sam);
+    const page = await revokePage(mine!.id);
+    expect(words(page)).toContain(CONSOLE_MESSAGES.platform_seat_own_seat);
+    expect(page).not.toContain('name="seatId"');
+    expect(await act(revokeSeat, { seatId: mine!.id, reason: "a crafted post of my own" })).toBe(`/console/seats/${mine!.id}/revoke?msg=platform_seat_own_seat`);
+    expect((await seatOf(PERSON.sam))[0]?.revoked_at).toBeNull();
+    expect(await revokePage("c0a502e0-00ff-4000-8000-000000000000")).toBe("NEXT_NOT_FOUND");
+    expect(words(await render(async () => RevokeSeatNotFound()))).toEqual([SEATS_WORDS.noSeat]);
+  });
+
+  it("Max, with no seat: every seats page the one 404, and a crafted grant writes nothing", async () => {
+    as("max");
+    expect(await seatsPage()).toBe("NEXT_NOT_FOUND");
+    expect(await grantPage()).toBe("NEXT_NOT_FOUND");
+    const [mine] = await seatOf(PERSON.sam);
+    expect(await revokePage(mine!.id)).toBe("NEXT_NOT_FOUND");
+    expect(await act(grantSeat, { email: EMAIL.max, reason: REASON })).toBe("/console/seats/new");
+    expect(await seatOf(PERSON.max)).toEqual([]);
+    expect(words(await render(async () => RevokeSeatNotFound()))).toEqual([NO_PLATFORM_SEAT]);
   });
 });

@@ -45,6 +45,8 @@ export default async function ConsoleShell({ children }: { children: ReactNode }
         { href: CONSOLE_PATHS.jobs, text: CONSOLE_WORDS.jobs },
         // R1c (stop 2): what the platform holds, per operator.
         { href: CONSOLE_PATHS.custody, text: CONSOLE_WORDS.custody },
+        // R1c (stop 3): the platform seats, their grant and revoke pages beneath.
+        { href: CONSOLE_PATHS.seats, text: CONSOLE_WORDS.seats, beneath: [`${CONSOLE_PATHS.seats}/`] },
       ],
     },
   ];

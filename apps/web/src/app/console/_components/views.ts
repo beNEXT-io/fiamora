@@ -6,9 +6,9 @@
  * unfinished. Framework-free.
  */
 import { CHAIN_JOB_KINDS } from "@/modules/chain";
-import type { ConsoleCustody, ConsoleJob, ConsoleJobs, OperatorPage, OperatorRow } from "@/modules/platform";
+import type { ConsoleCustody, ConsoleJob, ConsoleJobs, ConsolePerson, OperatorPage, OperatorRow, PlatformSeatRow } from "@/modules/platform";
 import { truncate } from "@/app/o/_components/shared";
-import { type HiddenField, type StackedCell, type ToneLine, clockSeconds, count, num } from "@/app/o/_components/words";
+import { type HiddenField, type StackedCell, type ToneLine, clock, clockSeconds, count, num } from "@/app/o/_components/words";
 import { pageNumberOf, pageOf, queryValue as one } from "@/app/o/_components/register";
 import {
   OPERATOR_SHOWS,
@@ -28,7 +28,9 @@ import {
   OPERATOR_COLUMNS,
   OPERATOR_PAGE_WORDS,
   REGISTER_WORDS,
+  SEATS_WORDS,
   consoleOperatorPath,
+  consoleSeatRevokePath,
   createdBy,
   createdCell,
   jobsOnSettlements,
@@ -475,5 +477,47 @@ export function custodyView(custody: ConsoleCustody): CustodyView {
                     })),
                   },
           })),
+  };
+}
+
+/* ─── THE PLATFORM SEATS (R1c, stop 3) ───────────────────────────────────────── */
+
+/** A seat register's act cell: *Revoke*, a link to its act page; *your seat*, muted; nothing on a revoked seat. */
+export type SeatActCell = { text: string; href: string } | { muted: string } | null;
+
+/** THE SEATS PAGE, FINISHED: the act's banner where one came back, the way to grant, the register or its sentence. */
+export interface SeatsView {
+  grant: { text: string; href: string };
+  table: { rows: { key: string; cells: [string, string, string, string, string]; act: SeatActCell }[] } | { empty: string };
+}
+
+/** Who and when, as a seat's two clocks read: `1 Nov 2026, 16:13 UTC · by Sam F.` — the bootstrap where nobody inside granted it. */
+const byWhom = (at: Date, who: ConsolePerson | null, nobody: string): string => `${clock(at)} · ${who === null ? nobody : `by ${personWords(who)}`}`;
+
+/**
+ * THE SEATS PAGE'S VIEW (R1c, stop 3): every seat — live first, newest first,
+ * as `listPlatformSeats` orders them — its person, its grant, its reason, its
+ * revocation and that reason; a live seat of another person's the way to its
+ * revoke page, the reader's own *your seat*.
+ */
+export function seatsView(rows: readonly PlatformSeatRow[]): SeatsView {
+  return {
+    grant: { text: SEATS_WORDS.grant, href: CONSOLE_PATHS.newSeat },
+    table:
+      rows.length === 0
+        ? { empty: SEATS_WORDS.none }
+        : {
+            rows: rows.map((row) => ({
+              key: row.seatId,
+              cells: [
+                personWords(row.person),
+                byWhom(row.grantedAt, row.grantedBy, SEATS_WORDS.bootstrap),
+                row.note,
+                row.revokedAt === null ? SEATS_WORDS.live : byWhom(row.revokedAt, row.revokedBy, "—"),
+                row.revokeNote ?? "—",
+              ],
+              act: row.revokedAt !== null ? null : row.yours ? { muted: SEATS_WORDS.yours } : { text: SEATS_WORDS.revoke, href: consoleSeatRevokePath(row.seatId) },
+            })),
+          },
   };
 }

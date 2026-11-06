@@ -44,13 +44,15 @@ import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVe
 import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, AuditHolderParty, AuditRefusalRow, AuditView, ExceptionRow, ExceptionStatus } from "@/modules/platform";
 import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, tabsFor } from "@/modules/platform";
 // R1a: the console's one refusal and its form's refusals, by name.
-import { NO_PLATFORM_SEAT, OPERATOR_REFUSALS } from "@/modules/platform";
+import { NO_PLATFORM_SEAT, OPERATOR_REFUSALS, PLATFORM_SEAT_REFUSALS } from "@/modules/platform";
 import type { QueueAcross } from "@/modules/chain";
 import type { ConsoleHome, OperatorRow } from "@/modules/platform";
 import {
   CONSOLE_MESSAGES,
   CONSOLE_WORDS,
   CUSTODY_WORDS,
+  SEATS_WORDS,
+  messageHref,
   registeredCount,
   CREATED_WORDS,
   JOBS_WORDS,
@@ -3066,9 +3068,28 @@ describe("R1a — the console's sentences, by name", () => {
       operator_note_too_long: "The note is at most 200 characters; nothing was created.",
       // One transaction (R-1): a failure wrote nothing, so the sentence may say so.
       operator_failed: "The operator was not created — nothing was written; try again.",
+      // R1c (stop 3): the platform seats' two acts.
+      platform_seat_email_invalid: "The address is not an e-mail address; no seat was granted.",
+      platform_seat_reason_too_short: "A reason is required — at least ten characters; nothing was written.",
+      platform_seat_already_seated: "That address already holds a live platform seat; no second seat was granted.",
+      platform_seat_not_live: "That seat is not live — it is revoked already, or there is no such seat; nothing was written.",
+      platform_seat_own_seat: "You cannot revoke your own seat from a page — another person who holds a platform seat revokes it.",
+      platform_seat_failed: "The act did not finish — nothing was written; try again.",
+      platform_seat_granted: "Seat granted.",
+      platform_seat_revoked: "Seat revoked.",
     });
-    // Every code createOperator refuses by has its sentence, and no sentence names a code nothing refuses by.
-    expect(Object.keys(CONSOLE_MESSAGES).sort()).toEqual([...OPERATOR_REFUSALS.map((code) => `operator_${code}`), "operator_failed"].sort());
+    // Every code createOperator and the seat acts refuse by has its sentence, and no sentence names a code nothing refuses by.
+    expect(Object.keys(CONSOLE_MESSAGES).sort()).toEqual(
+      [
+        ...OPERATOR_REFUSALS.map((code) => `operator_${code}`),
+        "operator_failed",
+        ...PLATFORM_SEAT_REFUSALS.map((code) => `platform_seat_${code}`),
+        "platform_seat_failed",
+        "platform_seat_granted",
+        "platform_seat_revoked",
+      ].sort(),
+    );
+    expect(messageHref("/console/seats", "platform_seat_granted")).toBe("/console/seats?msg=platform_seat_granted");
     // The verb follows the act everywhere (addendum 1, O): no sentence says *made*.
     for (const sentence of Object.values(CONSOLE_MESSAGES)) expect(sentence).not.toMatch(/\bmade\b/);
   });
@@ -3080,6 +3101,7 @@ describe("R1a — the console's sentences, by name", () => {
       operators: "Operators",
       jobs: "Jobs",
       custody: "Custody",
+      seats: "Seats",
       newOperator: "New operator",
       platform: "The platform",
       role: "platform seat",
@@ -3112,6 +3134,37 @@ describe("R1a — the console's sentences, by name", () => {
     });
     expect(registeredCount(2, 1)).toBe("2 registered · 1 not registered");
     expect(registeredCount(1_000, 0)).toBe("1,000 registered · 0 not registered");
+  });
+
+  it("the platform seats' words (R1c, stop 3): the register, its six columns, the bootstrap, *your seat*, and the two forms", () => {
+    expect(SEATS_WORDS).toEqual({
+      title: "Platform seats",
+      grant: "Grant a seat",
+      columns: ["Person", "Granted", "Reason", "Revoked", "Revocation's reason", "Act"],
+      bootstrap: "the bootstrap, pnpm console:seat",
+      revoke: "Revoke",
+      yours: "your seat",
+      live: "live",
+      none: "No platform seats.",
+      form: {
+        title: "Grant a seat",
+        email: "Address",
+        reason: "Reason",
+        reasonHint: "at least ten characters — why this person holds the platform's seat",
+        submit: "Grant the seat",
+        cancel: "Cancel",
+      },
+      revokeForm: {
+        title: "Revoke a platform seat",
+        person: "Person",
+        granted: "Granted",
+        reason: "Reason",
+        reasonHint: "at least ten characters — why the seat ends",
+        submit: "Revoke the seat",
+        cancel: "Cancel",
+      },
+      noSeat: "No platform seat has that address.",
+    });
   });
 
   it("the desk's two ways in: the profile block's Console row, and the chooser's third list with its one row", () => {

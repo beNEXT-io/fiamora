@@ -32,7 +32,7 @@ import { assets, legalEntities, marketplaces, memberships, platformSeats, seats,
 import { ChainSeam } from "@/modules/chain";
 import type { ChainHalfRead, GatewayInstance, JobRead, JobsFilter, QueueAcross } from "@/modules/chain";
 import { type TenantCreation, recordEventIn, tenantCreations } from "@/modules/ledger";
-import { SLUG_PATTERN, isUniqueViolation } from "./shared";
+import { REASON_FLOOR, SLUG_PATTERN, isUniqueViolation } from "./shared";
 
 /** The console's one refusal: one sentence, the same status, whoever asks (the desk's `NO_SEAT_HERE` shape). */
 export const NO_PLATFORM_SEAT = "You hold no platform seat.";
@@ -476,6 +476,173 @@ export async function readCustody(viewerUserId: string): Promise<ConsoleCustody>
         })),
     })),
   };
+}
+
+/* ─── THE PLATFORM SEATS (SPEC-0005 R1c, stop 3; the brief's 2.1) ─────────────── */
+
+/** Why a seat act wrote nothing — each a key the console's pages say a sentence for (`platform_seat_<code>`). */
+export const PLATFORM_SEAT_REFUSALS = ["email_invalid", "reason_too_short", "already_seated", "not_live", "own_seat"] as const;
+export type PlatformSeatRefusalCode = (typeof PLATFORM_SEAT_REFUSALS)[number];
+
+/** A seat act refused by name: nothing was written. */
+export class PlatformSeatRefusal extends Error {
+  readonly name = "PlatformSeatRefusal";
+  readonly code: PlatformSeatRefusalCode;
+  constructor(code: PlatformSeatRefusalCode) {
+    super(`the platform seat act wrote nothing: ${code}`);
+    this.code = code;
+  }
+}
+
+/** One platform seat, as the seats page draws it — its person, its grant, and its revocation where it has one. */
+export interface PlatformSeatRow {
+  seatId: string;
+  userId: string;
+  person: ConsolePerson;
+  /** Who granted it; null for the bootstrap's — `pnpm console:seat`, nobody inside. */
+  grantedBy: ConsolePerson | null;
+  grantedAt: Date;
+  note: string;
+  revokedBy: ConsolePerson | null;
+  revokedAt: Date | null;
+  revokeNote: string | null;
+  /** The reader's own seat — which no page revokes (`own_seat`). */
+  yours: boolean;
+}
+
+/**
+ * EVERY PLATFORM SEAT, LIVE AND REVOKED (R1c, stop 3; the brief's 2.3): the
+ * person, who granted it and when, the note; who revoked it, when, the
+ * reason — LIVE FIRST, NEWEST FIRST, then the revoked, newest revocation
+ * first. Under `withUser` alone through 0065's console read; the people by
+ * name from `users` (global, unpolicied).
+ */
+export async function listPlatformSeats(viewerUserId: string): Promise<PlatformSeatRow[]> {
+  const { userId } = await resolveConsole(viewerUserId);
+  const rows = await withUser(userId, (tx) =>
+    tx
+      .select({
+        seatId: platformSeats.id,
+        userId: platformSeats.userId,
+        grantedBy: platformSeats.grantedBy,
+        grantedAt: platformSeats.grantedAt,
+        note: platformSeats.note,
+        revokedBy: platformSeats.revokedBy,
+        revokedAt: platformSeats.revokedAt,
+        revokeNote: platformSeats.revokeNote,
+      })
+      .from(platformSeats),
+  );
+  const ids = [...new Set(rows.flatMap((row) => [row.userId, row.grantedBy, row.revokedBy]).filter((id): id is string => id !== null))];
+  const people =
+    ids.length === 0
+      ? new Map<string, ConsolePerson>()
+      : new Map(
+          (await withUser(userId, (tx) => tx.select({ id: users.id, name: users.displayName, email: users.email }).from(users).where(inArray(users.id, ids)))).map(
+            (person) => [person.id, { name: person.name, email: person.email }] as const,
+          ),
+        );
+  const nobody: ConsolePerson = { name: null, email: "—" };
+  const of = (id: string | null) => (id === null ? null : (people.get(id) ?? nobody));
+  const clock = (row: (typeof rows)[number]) => (row.revokedAt ?? row.grantedAt).getTime();
+  return rows
+    .sort((a, b) => (a.revokedAt === null) !== (b.revokedAt === null) ? (a.revokedAt === null ? -1 : 1) : clock(b) - clock(a) || (a.seatId < b.seatId ? -1 : 1))
+    .map((row) => ({
+      seatId: row.seatId,
+      userId: row.userId,
+      person: of(row.userId) ?? nobody,
+      grantedBy: of(row.grantedBy),
+      grantedAt: row.grantedAt,
+      note: row.note,
+      revokedBy: of(row.revokedBy),
+      revokedAt: row.revokedAt,
+      revokeNote: row.revokeNote,
+      yours: row.userId === userId,
+    }));
+}
+
+/** A reason past the floor, trimmed — or the act's refusal (R1c: one floor for both acts, `REASON_FLOOR`). */
+function seatReasonOf(reason: string): string {
+  const trimmed = String(reason ?? "").trim();
+  if (trimmed.length < REASON_FLOOR) throw new PlatformSeatRefusal("reason_too_short");
+  return trimmed;
+}
+
+/**
+ * GRANTS A PLATFORM SEAT (R1c, stop 3; the brief's 2.1) — by a person who
+ * holds a live one, to an address, with a reason at the floor. The user row is
+ * made by address where there is none — lower-cased, no identity, as a seat
+ * invitation's acceptance and `pnpm console:seat` make one — then the seat,
+ * in one transaction under `withUser`: 0065's grant policy holds its granter
+ * to the session's person, its clock to the transaction's, and the seat born
+ * live. Refusals by name, each writing nothing: `email_invalid`,
+ * `reason_too_short`, and `already_seated` — the live seat's own unique, the
+ * database's answer. No event: a seat's record is its row; there is no tenant
+ * for an event to belong to (the brief's 2.1).
+ */
+export async function grantPlatformSeat(
+  viewerUserId: string,
+  request: { email: string; reason: string },
+): Promise<{ seatId: string; email: string; userCreated: boolean }> {
+  const { userId: actor } = await resolveConsole(viewerUserId);
+  const email = String(request.email ?? "").trim().toLowerCase();
+  if (!ADDRESS.safeParse(email).success) throw new PlatformSeatRefusal("email_invalid");
+  const note = seatReasonOf(request.reason);
+  try {
+    return await withUser(actor, async (tx) => {
+      const inserted = await tx.insert(users).values({ email }).onConflictDoNothing({ target: users.email }).returning({ id: users.id });
+      const holder = inserted[0]?.id ?? (await tx.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1))[0]?.id;
+      if (!holder) throw new Error(`the user row for ${email} could not be read back`);
+      const [seat] = await tx.insert(platformSeats).values({ userId: holder, grantedBy: actor, note }).returning({ id: platformSeats.id });
+      if (!seat) throw new Error("the platform seat could not be read back");
+      return { seatId: seat.id, email, userCreated: inserted.length === 1 };
+    });
+  } catch (cause) {
+    if (isUniqueViolation(cause, "platform_seats_live_key")) throw new PlatformSeatRefusal("already_seated");
+    throw cause;
+  }
+}
+
+/**
+ * REVOKES A PLATFORM SEAT (R1c, stop 3; the brief's 2.1) — by a person who
+ * holds a live one, with a reason at the floor: who, when, why, written on
+ * the row in one UPDATE under 0065's revoke policy, which reaches a LIVE seat
+ * alone and holds the revoker to the session's person and the clock to the
+ * transaction's. Refusals by name: `reason_too_short`; `not_live` — a seat
+ * revoked already, or an id that names no seat, the same answer; and
+ * `own_seat` — a person may not revoke their own seat from a page: another
+ * person who holds a seat revokes it, so the platform is never left without
+ * one by a slip.
+ */
+export async function revokePlatformSeat(viewerUserId: string, request: { seatId: string; reason: string }): Promise<void> {
+  const { userId: actor } = await resolveConsole(viewerUserId);
+  const seatId = person.safeParse(request.seatId);
+  if (!seatId.success) throw new PlatformSeatRefusal("not_live");
+  const reason = seatReasonOf(request.reason);
+  await withUser(actor, async (tx) => {
+    const [seat] = await tx
+      .select({ userId: platformSeats.userId })
+      .from(platformSeats)
+      .where(and(eq(platformSeats.id, seatId.data), isNull(platformSeats.revokedAt)))
+      .limit(1);
+    if (!seat) throw new PlatformSeatRefusal("not_live");
+    if (seat.userId === actor) throw new PlatformSeatRefusal("own_seat");
+    const revoked = await tx
+      .update(platformSeats)
+      .set({ revokedAt: sql`now()`, revokedBy: actor, revokeNote: reason })
+      .where(and(eq(platformSeats.id, seatId.data), isNull(platformSeats.revokedAt)))
+      .returning({ id: platformSeats.id });
+    if (revoked.length !== 1) throw new PlatformSeatRefusal("not_live");
+  });
+}
+
+/** One platform seat by its id, for its revoke page — or null where no seat has it. */
+export async function readPlatformSeat(viewerUserId: string, seatId: string): Promise<PlatformSeatRow | null> {
+  if (!person.safeParse(seatId).success) {
+    await resolveConsole(viewerUserId);
+    return null;
+  }
+  return (await listPlatformSeats(viewerUserId)).find((row) => row.seatId === seatId) ?? null;
 }
 
 /** THE HOME'S GATEWAY: each continuous worker, ordered by instance, and the queue across every operator — the card's six rows' facts. */

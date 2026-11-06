@@ -18,7 +18,7 @@
  * The charter's §2a carries the rule.
  */
 import type { GatewayInstance, QueueAcross } from "@/modules/chain";
-import type { ConsoleHome, JobSubject, OperatorCreation, OperatorRefusalCode, OperatorRow } from "@/modules/platform";
+import type { ConsoleHome, JobSubject, OperatorCreation, OperatorRefusalCode, OperatorRow, PlatformSeatRefusalCode } from "@/modules/platform";
 import {
   ON_CHAIN_WORDS,
   type StackedCell,
@@ -47,10 +47,15 @@ export const CONSOLE_PATHS = {
   operatorsFile: "/console/operators.csv",
   jobs: "/console/jobs",
   custody: "/console/custody",
+  seats: "/console/seats",
+  newSeat: "/console/seats/new",
 } as const;
 
 /** An operator's own page in the console — never its desk (P-4). */
 export const consoleOperatorPath = (slug: string): string => `${CONSOLE_PATHS.operators}/${encodeURIComponent(slug)}`;
+
+/** A platform seat's revoke page (R1c, stop 3: the act-page shape). */
+export const consoleSeatRevokePath = (seatId: string): string => `${CONSOLE_PATHS.seats}/${encodeURIComponent(seatId)}/revoke`;
 
 export const CONSOLE_WORDS = {
   /** The menu's one section, and its three words. */
@@ -59,6 +64,7 @@ export const CONSOLE_WORDS = {
   operators: "Operators",
   jobs: "Jobs",
   custody: "Custody",
+  seats: "Seats",
   newOperator: "New operator",
   /** The profile block: the line above the name, and the role beneath it (addendum 1, G). */
   platform: "The platform",
@@ -223,6 +229,43 @@ export const CUSTODY_WORDS = {
 /** An account section's count line, counted from its rows: `2 registered · 1 not registered`. */
 export const registeredCount = (registered: number, not: number): string => `${num(registered)} registered · ${num(not)} ${CUSTODY_WORDS.notRegistered}`;
 
+/**
+ * THE PLATFORM SEATS (R1c, stop 3; the brief's 2.1, 2.3): the register of
+ * every seat, live first, its two acts — *Grant a seat* and *Revoke* — and
+ * their forms. A seat's record is its row: who granted it and when, why; who
+ * revoked it, when, why.
+ */
+export const SEATS_WORDS = {
+  title: "Platform seats",
+  grant: "Grant a seat",
+  columns: ["Person", "Granted", "Reason", "Revoked", "Revocation's reason", "Act"],
+  /** The first seat's granter: nobody inside — the bootstrap, as the migration role. */
+  bootstrap: "the bootstrap, pnpm console:seat",
+  revoke: "Revoke",
+  /** The reader's own live seat, which no page revokes. */
+  yours: "your seat",
+  live: "live",
+  none: "No platform seats.",
+  form: {
+    title: "Grant a seat",
+    email: "Address",
+    reason: "Reason",
+    reasonHint: "at least ten characters — why this person holds the platform's seat",
+    submit: "Grant the seat",
+    cancel: "Cancel",
+  },
+  revokeForm: {
+    title: "Revoke a platform seat",
+    person: "Person",
+    granted: "Granted",
+    reason: "Reason",
+    reasonHint: "at least ten characters — why the seat ends",
+    submit: "Revoke the seat",
+    cancel: "Cancel",
+  },
+  noSeat: "No platform seat has that address.",
+} as const;
+
 /** The New operator form (R1b, stop 7: the act is *Create*). */
 export const OPERATOR_FORM = {
   title: "New operator",
@@ -246,8 +289,33 @@ export const CONSOLE_MESSAGES = {
   operator_note_too_long: "The note is at most 200 characters; nothing was created.",
   // One transaction (R-1): a failure wrote nothing, so the sentence may say so.
   operator_failed: "The operator was not created — nothing was written; try again.",
-} as const satisfies Record<`operator_${OperatorRefusalCode}` | "operator_failed", string>;
+  // R1c (stop 3): the platform seats' two acts — each refusal by name, the fault's, and the act's own verb after it.
+  platform_seat_email_invalid: "The address is not an e-mail address; no seat was granted.",
+  platform_seat_reason_too_short: "A reason is required — at least ten characters; nothing was written.",
+  platform_seat_already_seated: "That address already holds a live platform seat; no second seat was granted.",
+  platform_seat_not_live: "That seat is not live — it is revoked already, or there is no such seat; nothing was written.",
+  platform_seat_own_seat: "You cannot revoke your own seat from a page — another person who holds a platform seat revokes it.",
+  platform_seat_failed: "The act did not finish — nothing was written; try again.",
+  platform_seat_granted: "Seat granted.",
+  platform_seat_revoked: "Seat revoked.",
+} as const satisfies Record<
+  | `operator_${OperatorRefusalCode}`
+  | "operator_failed"
+  | `platform_seat_${PlatformSeatRefusalCode}`
+  | "platform_seat_failed"
+  | "platform_seat_granted"
+  | "platform_seat_revoked",
+  string
+>;
 export type ConsoleMessage = keyof typeof CONSOLE_MESSAGES;
+
+/**
+ * A CONSOLE PAGE WITH ITS MESSAGE (R1c): `<page>?msg=<code>`, the code typed
+ * as a key of `CONSOLE_MESSAGES` — the map every console page reads back with
+ * `consoleMessageOf` — so a code nothing can say does not compile. The one
+ * place R1c's acts build the address (`banner-codes.test.ts`' eleventh).
+ */
+export const messageHref = (page: string, message: ConsoleMessage): string => `${page}?msg=${message}`;
 
 /** A `?msg=` the form page knows, or nothing — an own key, never one off the prototype. */
 export function consoleMessageOf(value: string | string[] | undefined): ConsoleMessage | null {
