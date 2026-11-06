@@ -438,6 +438,13 @@ const ON_SUBJECT = (subject: string) =>
 const FAILURE_24H = sql`(${chainJobs.lastAttemptAt} >= now() - interval '24 hours'
   and (${chainJobs.attempts} > 1 or (${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)))`;
 
+/**
+ * A SUBJECT AS THE SUBJECTS READ COUNTS IT (console chore 1; the review, #1): its operator and its id together. Two
+ * operators' jobs can share a subject's text — `chain_jobs`' idempotency key is `(kind, domain_ref)`, across tenants —
+ * and the grouped read groups by both, so the counts count by both, or a cut would say fewer rows than it lists.
+ */
+const SUBJECT_OF_OPERATOR = sql`(${chainJobs.tenantId}, ${SUBJECT})`;
+
 /** A job's last clock (console chore 1, stop 1 (b)): its last attempt, or its creation where none is recorded. */
 const LAST_CLOCK = sql`coalesce(${chainJobs.lastAttemptAt}, ${chainJobs.createdAt})`;
 
@@ -471,10 +478,12 @@ function jobsWhere(filter: JobsFilter): SQL | undefined {
   if (filter.failures24h) conditions.push(FAILURE_24H);
   if (filter.subject !== undefined) conditions.push(ON_SUBJECT(filter.subject));
   // THE SEARCH (addendum 1, D): by the subject's own id — `starts_with`, so a `%` or `_` in it is a character, never a
-  // pattern — or by the assets a name matched, which the subject of a `tokenize` is.
+  // pattern — or by the assets a name matched, which the subject of a `tokenize` is. The ids travel as ONE array
+  // parameter (the review, #10): a short name on a large platform matches many assets, and one parameter each would
+  // meet Postgres's limit of 65,535.
   if (filter.search !== undefined) {
     const byId = sql`starts_with(lower(${SUBJECT}), lower(${filter.search.text}))`;
-    conditions.push(filter.search.assetIds.length === 0 ? byId : sql`(${byId} or ${inArray(SUBJECT, [...filter.search.assetIds])})`);
+    conditions.push(filter.search.assetIds.length === 0 ? byId : sql`(${byId} or ${SUBJECT} = any(${sql.param([...filter.search.assetIds])}::text[]))`);
   }
   switch (filter.standing) {
     case "queued":
@@ -1994,12 +2003,12 @@ export class ChainSeam {
           done: sql<string>`count(*) filter (where ${chainJobs.state} = 'done')`,
           open: sql<string>`count(*) filter (where ${OPEN})`,
           failures24h: sql<string>`count(*) filter (where ${FAILURE_24H})`,
-          subjects: sql<string>`count(distinct ${SUBJECT})`,
-          attentionSubjects: sql<string>`count(distinct ${SUBJECT}) filter (where ${ATTENTION})`,
-          awaitingSubjects: sql<string>`count(distinct ${SUBJECT}) filter (where ${AWAITING})`,
-          stoppedSubjects: sql<string>`count(distinct ${SUBJECT}) filter (where ${STOPPED})`,
-          personSubjects: sql<string>`count(distinct ${SUBJECT}) filter (where ${AWAITING} or ${STOPPED})`,
-          doneSubjects: sql<string>`count(distinct ${SUBJECT}) filter (where ${chainJobs.state} = 'done')`,
+          subjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR})`,
+          attentionSubjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR}) filter (where ${ATTENTION})`,
+          awaitingSubjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR}) filter (where ${AWAITING})`,
+          stoppedSubjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR}) filter (where ${STOPPED})`,
+          personSubjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR}) filter (where ${AWAITING} or ${STOPPED})`,
+          doneSubjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR}) filter (where ${chainJobs.state} = 'done')`,
           lastAt: sql<Date | null>`max(${LAST_CLOCK})`.mapWith(chainJobs.createdAt),
           lastDoneAt: sql<Date | null>`max(${LAST_CLOCK}) filter (where ${chainJobs.state} = 'done')`.mapWith(chainJobs.createdAt),
         })

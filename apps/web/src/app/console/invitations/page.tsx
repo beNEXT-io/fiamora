@@ -6,6 +6,7 @@ import { listOperatorInvitations } from "@/modules/platform";
 import { Table, stackedCell } from "@/app/o/_components/table";
 import { TonedRow } from "@/app/o/_components/toned";
 import { consoleAt } from "../_components/console-reads";
+import { CountedLinks } from "../_components/counted-links";
 import { RegisterCut } from "../_components/register-cut";
 import { invitationsStateOf, invitationsView } from "../_components/views";
 import { CONSOLE_MESSAGES, CONSOLE_PATHS, CONSOLE_WORDS, INVITATIONS_WORDS, REGISTER_WORDS, consoleMessageOf, invitationMaskLine } from "../_components/words";
@@ -74,17 +75,7 @@ export default async function ConsoleInvitationsPage({
       <p className="text-sm text-neutral-600">
         <TonedRow row={{ lines: [view.count] }} />
       </p>
-      <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-neutral-600">
-        <span>{REGISTER_WORDS.show}</span>
-        {view.filters.map((filter) => (
-          <span key={filter.href} className="whitespace-nowrap">
-            <a href={filter.href} aria-current={filter.current ? "page" : undefined} className={`${LINK}${filter.current ? " font-semibold" : ""}`}>
-              {filter.text}
-            </a>{" "}
-            <span className="tabular-nums">{filter.count}</span>
-          </span>
-        ))}
-      </p>
+      <CountedLinks label={REGISTER_WORDS.show} links={view.filters} />
       {"empty" in view.table ? (
         <p className="text-neutral-600">{view.table.empty}</p>
       ) : (

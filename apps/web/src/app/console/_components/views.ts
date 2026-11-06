@@ -109,9 +109,6 @@ export function registerFoot(total: number, newestFirst: boolean): string {
   );
 }
 
-/** The register's cut, where it is cut: `operators 1–100 of 101`. */
-export const operatorsCut = (from: number, to: number, total: number): string => `operators ${num(from)}–${num(to)} of ${num(total)}`;
-
 /** A search that matched nothing: `no operator matches "zzz"`. */
 export const noOperatorMatches = (q: string): string => `no operator matches "${q}"`;
 
@@ -493,9 +490,6 @@ export interface JobsView {
   cut: CutView | null;
 }
 
-/** The jobs page's cut: `jobs 1–25 of 237`. */
-export const jobsCut = (from: number, to: number, total: number): string => `jobs ${num(from)}–${num(to)} of ${num(total)}`;
-
 /** What the jobs page read: the subjects view's, or the jobs view's and level three's. */
 export type JobsRead = { level: "subjects"; read: ConsoleSubjects } | { level: "jobs"; read: ConsoleJobs };
 
@@ -548,10 +542,10 @@ export function jobsView(jobs: JobsRead, state: JobsState, now: Date): JobsView 
     jobsHref({
       ...kept,
       view: state.view,
-      kind: state.kind,
+      kind: level3 ? null : state.kind,
       subject: state.subject,
-      standing: state.standing,
-      failures24h: state.failures24h,
+      standing: level3 ? null : state.standing,
+      failures24h: level3 ? false : state.failures24h,
       size: at.size,
       ...(at.page !== undefined ? { page: at.page } : {}),
     });
@@ -596,8 +590,8 @@ export function jobsView(jobs: JobsRead, state: JobsState, now: Date): JobsView 
       hidden: [
         ...(level3 && state.operator ? [["operator", state.operator] as const] : []),
         ...(state.view === "subjects" || state.view === "jobs" ? [["view", state.view] as const] : []),
-        ...(state.standing ? [["state", state.standing] as const] : []),
-        ...(state.failures24h ? [["failures", "24h"] as const] : []),
+        ...(state.standing && !level3 ? [["state", state.standing] as const] : []),
+        ...(state.failures24h && !level3 ? [["failures", "24h"] as const] : []),
         ...(state.size !== REGISTER_SIZES[0] ? [["size", String(state.size)] as const] : []),
       ],
     },

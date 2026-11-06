@@ -4,9 +4,10 @@ import { getSession } from "@/auth";
 import { TonedRow } from "@/app/o/_components/toned";
 import { listJobSubjects, listJobs } from "@/modules/platform";
 import { consoleAt } from "../_components/console-reads";
+import { CountedLinks } from "../_components/counted-links";
 import { JobsTable, StepsTable, SubjectsTable } from "../_components/jobs-table";
 import { RegisterCut } from "../_components/register-cut";
-import { type CountedLink, type JobsRead, jobsStateOf, jobsView } from "../_components/views";
+import { type JobsRead, jobsStateOf, jobsView } from "../_components/views";
 import { CONSOLE_PATHS, JOBS_WORDS } from "../_components/words";
 
 /**
@@ -36,23 +37,6 @@ export const metadata: Metadata = { robots: { index: false, follow: false } };
 const LINK = "text-neutral-900 underline underline-offset-4";
 const FIELD = "rounded border border-neutral-300 px-2 py-1";
 
-/** A row of links, each its count beside it — outside it, so the link's words stand alone in the markup (the reading, F6). */
-function Counted({ label, links }: { label: string; links: readonly CountedLink[] }) {
-  return (
-    <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-neutral-600">
-      <span>{label}</span>
-      {links.map((link) => (
-        <span key={link.href} className="whitespace-nowrap">
-          <a href={link.href} aria-current={link.current ? "page" : undefined} className={`${LINK}${link.current ? " font-semibold" : ""}`}>
-            {link.text}
-          </a>{" "}
-          <span className="tabular-nums">{link.count}</span>
-        </span>
-      ))}
-    </p>
-  );
-}
-
 export default async function ConsoleJobsPage({
   searchParams,
 }: {
@@ -70,13 +54,19 @@ export default async function ConsoleJobsPage({
       ? { level: "subjects", read: await listJobSubjects(session.userId, { ...scope, attention: state.view === "attention" }) }
       : {
           level: "jobs",
-          read: await listJobs(session.userId, {
-            ...scope,
-            ...(state.standing ? { standing: state.standing } : {}),
-            ...(state.kind ? { kind: state.kind } : {}),
-            ...(state.failures24h ? { failures24h: true } : {}),
-            ...(state.subject ? { subject: state.subject, firstToLast: true } : {}),
-          }),
+          // LEVEL THREE IS THE SUBJECT'S OWN JOBS, EVERY ONE (the review, #4): a standing, a kind or the 24 hours an
+          // address carries beside `?subject=` are every job's controls, not its — so the list and its sentence agree.
+          read: await listJobs(
+            session.userId,
+            state.subject
+              ? { ...scope, subject: state.subject, firstToLast: true }
+              : {
+                  ...scope,
+                  ...(state.standing ? { standing: state.standing } : {}),
+                  ...(state.kind ? { kind: state.kind } : {}),
+                  ...(state.failures24h ? { failures24h: true } : {}),
+                },
+          ),
         };
   const view = jobsView(read, state, now);
 
@@ -86,8 +76,8 @@ export default async function ConsoleJobsPage({
       <p className="text-sm">
         <TonedRow row={{ lines: [view.sentence] }} />
       </p>
-      {view.views ? <Counted label={JOBS_WORDS.show} links={view.views} /> : null}
-      {view.states ? <Counted label={JOBS_WORDS.state} links={view.states} /> : null}
+      {view.views ? <CountedLinks label={JOBS_WORDS.show} links={view.views} /> : null}
+      {view.states ? <CountedLinks label={JOBS_WORDS.state} links={view.states} /> : null}
       {view.heading !== null ? <p className="text-sm text-neutral-600">{view.heading}</p> : null}
       <form method="get" action={CONSOLE_PATHS.jobs} className="flex flex-wrap items-center gap-3 text-sm">
         {view.form.hidden.map(([name, value]) => (

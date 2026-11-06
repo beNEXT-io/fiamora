@@ -2011,7 +2011,8 @@ describe.runIf(UNDER_GATE)("R1c: awaiting a mediator, by the hands — a decisio
  * ══════════════════════════════════════════════════════════════════════════ */
 describe("console chore 1: the counts, the subjects, the narrowing and the search — under withUser, admitted by the seat", () => {
   const nid = (group: string, n: string) => `c0cc1e00-${group}-4000-8000-0000000000${n}`;
-  const T = { p: nid("0001", "01"), q: nid("0001", "02") };
+  // R — a third operator, whose one job shares Q's subject's text (the review, #1).
+  const T = { p: nid("0001", "01"), q: nid("0001", "02"), r: nid("0001", "03") };
   const VIEWER = { seated: nid("0002", "01"), unseated: nid("0002", "02") };
   const SUBJECT = {
     a: "cc1a00a0-0000-4000-8000-000000000001",
@@ -2021,6 +2022,8 @@ describe("console chore 1: the counts, the subjects, the narrowing and the searc
     e: "cc1e00e0-0000-4000-8000-000000000001",
     f: "cc1f00f0-0000-4000-8000-000000000001",
     g: "cc100000-0000-4000-8000-000000000001",
+    // ONE TEXT, TWO OPERATORS: Q's tokenise and R's settle — the idempotency key is (kind, domain_ref), across tenants.
+    shared: "cc1ab0ab-0000-4000-8000-000000000001",
   };
   const VERDICT = "cc1dd000-0000-4000-8000-000000000002";
   let owner: Pool;
@@ -2052,11 +2055,17 @@ describe("console chore 1: the counts, the subjects, the narrowing and the searc
     owner = ownerPool();
     seam = new ChainSeam();
     await sweepCc1();
-    await owner.query(`insert into tenants (id, name, slug) values ($1, 'Cc1 Reads P', 'cc1-reads-p'), ($2, 'Cc1 Reads Q', 'cc1-reads-q')`, [T.p, T.q]);
+    await owner.query(`insert into tenants (id, name, slug) values ($1, 'Cc1 Reads P', 'cc1-reads-p'), ($2, 'Cc1 Reads Q', 'cc1-reads-q'), ($3, 'Cc1 Reads R', 'cc1-reads-r')`, [
+      T.p,
+      T.q,
+      T.r,
+    ]);
     await owner.query(`insert into users (id, email) values ($1, 'seated@cc1-reads.invalid'), ($2, 'unseated@cc1-reads.invalid')`, [VIEWER.seated, VIEWER.unseated]);
     await owner.query(`insert into platform_seats (user_id, note) values ($1, 'the console chore 1 reads test')`, [VIEWER.seated]);
     // THE DECOY FIRST (rule 16): Q's done subject, newer than A — a read that lost its operator filter would rank it.
     await job(T.q, "tokenize", SUBJECT.g, "done", { created: "3 hours", last: "3 hours" });
+    await job(T.q, "tokenize", SUBJECT.shared, "done", { created: "4 hours", last: "4 hours" });
+    await job(T.r, "settle", SUBJECT.shared, "done", { created: "4 hours", last: "4 hours" });
     // A — a settlement's chain, done; created first to last, the clocks hours old.
     await job(T.p, "settle", SUBJECT.a, "done", { created: "10 hours", last: "9 hours 59 minutes", attempts: 2 });
     await job(T.p, "affirm", `${SUBJECT.a}:issuer`, "done", { created: "9 hours 58 minutes", last: "9 hours 57 minutes" });
@@ -2143,7 +2152,7 @@ describe("console chore 1: the counts, the subjects, the narrowing and the searc
     // Every operator: Q's G among the done, by its clock — three hours, between F's ten minutes and A's nine hours. The
     // whole suite's subjects in one page, so another file's rows cannot cut ours off.
     const all = await subjectsOf({}, { limit: 100_000, offset: 0 });
-    expect(all.filter((subject) => Object.values(SUBJECT).includes(subject)).slice(-3)).toEqual([SUBJECT.f, SUBJECT.g, SUBJECT.a]);
+    expect(all.filter((subject) => [SUBJECT.f, SUBJECT.g, SUBJECT.a].includes(subject))).toEqual([SUBJECT.f, SUBJECT.g, SUBJECT.a]);
   });
 
   it("a subject's steps first to last — the repeated affirm kept, each with its attempts and standing; B's two steps, done then stopped", async () => {
@@ -2175,6 +2184,14 @@ describe("console chore 1: the counts, the subjects, the narrowing and the searc
     // Past the last page: nothing, never a wrap.
     expect((await seam.subjectsAcrossOperators(VIEWER.seated, P, { limit: 25, offset: 25 })).rows).toEqual([]);
     expect(await seam.subjectsAcrossOperators(VIEWER.unseated, P, { limit: 25, offset: 0 })).toEqual({ rows: [], total: 0 });
+  });
+
+  it("TWO OPERATORS, ONE SUBJECT'S TEXT (the review, #1): the counts count a subject by its operator and its id, as the list groups — the cut's total is the rows it lists", async () => {
+    const shared = { search: { text: "cc1ab0ab", assetIds: [] } };
+    const read = await seam.subjectsAcrossOperators(VIEWER.seated, shared, { limit: 100, offset: 0 });
+    expect(read.rows.map((row) => row.tenantId).sort()).toEqual([T.q, T.r].sort());
+    const counts = await seam.jobCountsAcrossOperators(VIEWER.seated, shared);
+    expect([counts.subjects, counts.doneSubjects, read.total], "one subject each, two rows").toEqual([2, 2, 2]);
   });
 
   it("THE SEARCH (addendum 1, D): a subject by its first eight, whatever the case; an asset by the ids platform found for its name; a stranger finds nothing — and the counts are the search's", async () => {

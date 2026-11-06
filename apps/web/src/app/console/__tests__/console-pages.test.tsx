@@ -695,7 +695,8 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     expect(page).toContain(`>awaiting a mediator</a> <span class="tabular-nums">${UNDER_GATE ? 1 : 2}</span>`);
     expect(page).toContain('>failures, last 24 h</a> <span class="tabular-nums">1</span>');
     expect(page).toContain('>stopped</a> <span class="tabular-nums">0</span>');
-    expect(page).toMatch(/aria-current="page" class="[^"]*font-semibold">needs attention<\/a> <span class="tabular-nums">\d<\/span>/);
+    // The held case and the failing subject under the gate; off it the decided case's yield awaits too (the review, #10).
+    expect(page).toMatch(new RegExp(`aria-current="page" class="[^"]*font-semibold">needs attention</a> <span class="tabular-nums">${UNDER_GATE ? 2 : 3}</span>`));
     expect(page).toContain('>every subject</a> <span class="tabular-nums">3</span>');
     expect(page).toContain('>every job</a> <span class="tabular-nums">5</span>');
     expect(anchors(page).map(([href]) => href)).toContain(`/console/jobs?operator=${SLUG_R1B.owned}&view=jobs&state=awaiting`);
@@ -778,7 +779,8 @@ describe("R1b — the console's pages in the founder's words and registers", () 
 
   it("one subject opened (stop 2 (d)): its own sentence, its jobs first to last — Step, State, Created, Last attempt — the way back; from any view", async () => {
     as("sam", "/console/jobs");
-    const page = await jobs({ subject: SETTLE.decided, view: "jobs" });
+    // A STANDING BESIDE THE SUBJECT IS NOT LEVEL THREE'S FILTER (the review, #4): both steps listed, the sentence over both.
+    const page = await jobs({ subject: SETTLE.decided, view: "jobs", state: "done" });
     const seen = words(page);
     const first = seen[seen.indexOf(JOBS_WORDS.title) + 1] ?? "";
     expect(first).toMatch(UNDER_GATE ? /^Settlement c0a502e0… of R1b Pages Owned Ltd — 2 jobs, all done; its last at / : /^Settlement c0a502e0… of R1b Pages Owned Ltd — 2 jobs, $/);

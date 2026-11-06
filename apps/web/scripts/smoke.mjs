@@ -726,9 +726,10 @@ try {
     assert(masked.includes('href="/console/operator-link"'), `${consoleInvitationsUrl} offers no way to the link's route`);
     // CONSOLE CHORE 1 (stop 7): ONE REGISTER — the count line and the State filter with its counts, the run's invitation
     // pending among them; the row by its slug, beneath the operator's name.
-    assert(/\d+ pending/.test(markupOf(masked)), `${consoleInvitationsUrl} has no count line naming the pending`);
+    assert(/[1-9]\d* pending/.test(markupOf(masked)), `${consoleInvitationsUrl} has no count line naming the pending`);
     assert(/>pending<\/a> <span class="tabular-nums">[1-9]\d*<\/span>/.test(markupOf(masked)), `${consoleInvitationsUrl}'s State filter counts no pending invitation`);
-    assert(says(masked, `>${invitedSlug}<`), `${consoleInvitationsUrl} does not list ${invitedSlug}`);
+    // THIS RUN'S ROW UNDER *pending* (the review, #2): its slug in the State filter's own list, not a row any run leaves.
+    assert(says(await consoleAs(`${consoleInvitationsUrl}?show=pending`, staff), `>${invitedSlug}<`), `${consoleInvitationsUrl}?show=pending does not list ${invitedSlug}`);
     {
       // [source: P43] THE SOURCE AS THE PAGE MEANS IT (rule 19): markup and payload re-joined, Next's dev-only
       // cookie-jar rows carved out as for the seat's link — so a token rendered into markup or serialised as a prop
@@ -844,11 +845,11 @@ try {
       says(await consoleAs(withdrawnAt, staffBack), `${INVITE.withdrawn} Smoke invited two ${runId}.`),
       `${consoleInvitationsUrl} did not say the invitation to Smoke invited two ${runId} was withdrawn`,
     );
-    // …and its row reads under *withdrawn*, its reason beneath the clock (stop 7).
-    assert(
-      says(await consoleAs(`${consoleInvitationsUrl}?show=withdrawn`, staffBack), "sent to the wrong firm"),
-      `${consoleInvitationsUrl}?show=withdrawn does not list the withdrawn invitation with its reason`,
-    );
+    // …and THIS RUN'S row reads under *withdrawn*, its reason beneath the clock (stop 7; the review, #2).
+    const withdrawnRow = markupOf(await consoleAs(`${consoleInvitationsUrl}?show=withdrawn`, staffBack))
+      .split("<tr")
+      .find((tr) => tr.includes(`>${secondSlug}<`));
+    assert(withdrawnRow && withdrawnRow.includes("sent to the wrong firm"), `${consoleInvitationsUrl}?show=withdrawn does not list ${secondSlug} with its reason`);
     const tenantsBefore = await countRows("tenants", "true");
     const late = await fetch(`${ORIGIN}/o/join/operator/redeem`, { headers: { cookie: `${invitedSession}; ${await operatorHopFor(secondToken)}` }, redirect: "manual" });
     assert((late.headers.get("location") ?? "").endsWith("/o?msg=operator_link_withdrawn"), "a withdrawn operator invitation's link was not answered as withdrawn");

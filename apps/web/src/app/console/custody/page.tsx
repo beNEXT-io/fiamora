@@ -7,6 +7,7 @@ import { Table, stackedCell } from "@/app/o/_components/table";
 import { TonedRow } from "@/app/o/_components/toned";
 import { custodyStateOf } from "../_components/custody";
 import { consoleAt } from "../_components/console-reads";
+import { CountedLinks } from "../_components/counted-links";
 import { RegisterCut } from "../_components/register-cut";
 import { type CustodyRowView, type KeyCell, custodyView } from "../_components/views";
 import { CUSTODY_WORDS, REGISTER_WORDS } from "../_components/words";
@@ -31,7 +32,6 @@ export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = { robots: { index: false, follow: false } };
 
-const LINK = "text-neutral-900 underline underline-offset-4";
 const FIELD = "rounded border border-neutral-300 px-2 py-1";
 
 const short = (cell: KeyCell, muted = false): ReactNode => (
@@ -89,17 +89,7 @@ export default async function ConsoleCustodyPage({
             {REGISTER_WORDS.search}
           </button>
         </form>
-        <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-neutral-600">
-          <span>{REGISTER_WORDS.show}</span>
-          {view.filters.map((filter) => (
-            <span key={filter.href} className="whitespace-nowrap">
-              <a href={filter.href} aria-current={filter.current ? "page" : undefined} className={`${LINK}${filter.current ? " font-semibold" : ""}`}>
-                {filter.text}
-              </a>{" "}
-              <span className="tabular-nums">{filter.count}</span>
-            </span>
-          ))}
-        </p>
+        <CountedLinks label={REGISTER_WORDS.show} links={view.filters} />
       </div>
       {"empty" in view.table ? (
         <p className="text-neutral-600">{view.table.empty}</p>
