@@ -11,6 +11,7 @@ import { hashToken, judgeExpiry, mintToken } from "./one-time-token";
 import { REASON_FLOOR, SEAT_INVITATION_TTL_DAYS, SLUG_PATTERN, isUniqueViolation } from "./shared";
 
 export {
+  CONSOLE_PAGE_MAX,
   CONSOLE_PAGE_SIZE,
   ConsoleRefusal,
   NO_PLATFORM_SEAT,
@@ -18,8 +19,10 @@ export {
   OperatorRefusal,
   PLATFORM_SEAT_REFUSALS,
   PlatformSeatRefusal,
+  consolePageSize,
   createOperator,
   grantPlatformSeat,
+  listJobSubjects,
   listJobs,
   listOperators,
   listPlatformSeats,
@@ -66,7 +69,10 @@ export type {
   ConsoleJobs,
   ConsolePerson,
   ConsoleSeat,
+  ConsoleSubject,
+  ConsoleSubjects,
   JobSubject,
+  JobsHeadline,
   JobsQuery,
   OperatorCreation,
   OperatorMade,

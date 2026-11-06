@@ -46,6 +46,7 @@ import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, tabsFor } from "@/modules/
 // R1a: the console's one refusal and its form's refusals, by name.
 import { NO_PLATFORM_SEAT, OPERATOR_INVITATION_REFUSALS, OPERATOR_REDEEM_REFUSALS, OPERATOR_REFUSALS, PLATFORM_SEAT_REFUSALS } from "@/modules/platform";
 import type { QueueAcross } from "@/modules/chain";
+import { CHAIN_JOB_KINDS } from "@/modules/chain";
 import type { ConsoleHome, OperatorRow } from "@/modules/platform";
 import {
   CONSOLE_MESSAGES,
@@ -78,6 +79,7 @@ import {
   queueCard,
   shortReference,
   subjectText,
+  jobKindWords,
   jobsOnSettlements,
   tokenisationWords,
 } from "@/app/console/_components/words";
@@ -3415,6 +3417,7 @@ describe("R1b — the queue card's six rows, as the founder drew them (stop 2; r
     queued: 0,
     running: 0,
     failed: 0,
+    stopped: 0,
     awaitingMediator: 0,
     failuresLast24h: 0,
     oldestQueuedAt: null,
@@ -3716,6 +3719,18 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
         awaiting: "awaiting a mediator",
         done: "done",
         decided: "stepped aside — decided",
+        stopped: "failed — no retry scheduled",
+      },
+      kinds: {
+        tokenize: "tokenise",
+        provision_investor_account: "investor account",
+        settle: "settle",
+        affirm: "affirm",
+        mediate: "mediate",
+        claim: "claim",
+        counter_update: "counter update",
+        revert: "revert",
+        ingest: "ingest",
       },
       failures24h: "failures, last 24 h",
       columns: ["Operator", "Kind", "Subject", "State", "Attempts", "Last attempt", "Error", "Created"],
@@ -3725,5 +3740,21 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
       earlier: "earlier",
       later: "later",
     });
+  });
+
+  /**
+   * CONSOLE CHORE 1, STOP 3 — THE KINDS IN WORDS, HELD TO THE TABLE BOTH WAYS
+   * (rule 15): the words' keys against `CHAIN_JOB_KINDS`, the schema's own enum
+   * — the live list, never a second one typed here. A kind the table gains with
+   * no words, or words for a kind it never declared, is red.
+   */
+  it("console chore 1 (stop 3): every kind the table declares has its words, and no words name a kind it does not — counter_update reads counter update, provision_investor_account investor account, tokenize tokenise", () => {
+    expect(Object.keys(JOBS_WORDS.kinds).sort()).toEqual([...CHAIN_JOB_KINDS].sort());
+    expect(jobKindWords("counter_update")).toBe("counter update");
+    expect(jobKindWords("provision_investor_account")).toBe("investor account");
+    expect(jobKindWords("tokenize")).toBe("tokenise");
+    // A word the table never declared reads as it is — never a blank cell, never a borrowed word.
+    expect(jobKindWords("not_a_kind")).toBe("not_a_kind");
+    expect(jobKindWords("toString")).toBe("toString");
   });
 });

@@ -41,6 +41,7 @@ import {
   getOrCreateUserFromOidc,
   landingFor,
   landingOf,
+  listJobSubjects,
   listJobs,
   listOperators,
   listPlatformSeats,
@@ -823,5 +824,93 @@ describe("R1b — the console's reads: who created each operator, the platform c
     expect(one.operators).toContainEqual({ name: NAME.one, slug: SLUG.one });
     expect(one.operators).toContainEqual({ name: NAME.two, slug: SLUG.two });
     await expect(listJobs(PERSON.olu, { page: 1 })).rejects.toBeInstanceOf(ConsoleRefusal);
+  });
+});
+
+/**
+ * CONSOLE CHORE 1 — THE JOBS PAGE'S READS IN `platform` (the order's stop 1
+ * (a), (b), (c); the reading, F9; addendum 1, D, J): the size held to the
+ * bound; the sentence's facts, the *Show* row's and the standing links' each
+ * over its own scope; the subjects named as the Subject column names them;
+ * the search, its assets found by NAME in `platform`'s own table and matched
+ * by id in the seam's.
+ *
+ * FIVE is this describe's own operator, so nothing of One's or Two's moves:
+ * its asset *R1a Console Riverside Notes* with a `tokenize` on it, and a
+ * `settle` whose order is `c0a5cc01-…` — its own first eight, which nothing
+ * else in the suite begins with (rule 27).
+ */
+describe("console chore 1 — listJobs' size and counts, listJobSubjects, the search", () => {
+  const FIVE = id("0001", "05");
+  const SLUG_FIVE = "r1a-console-cc1-five";
+  const FIVE_ENTITY = id("0003", "05");
+  const FIVE_ASSET = id("0004", "05");
+  const ORDER = "c0a5cc01-0000-4000-8000-000000000001";
+
+  beforeAll(async () => {
+    await owner.query(`insert into tenants (id, name, slug) values ($1, 'R1a Console Five Ltd', $2)`, [FIVE, SLUG_FIVE]);
+    await owner.query(
+      `insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref) values ($1, $2, 'R1a Console Five Issuer Ltd', 'company', 'GB', 'C0A501E5')`,
+      [FIVE_ENTITY, FIVE],
+    );
+    await owner.query(
+      `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply) values ($1, $2, $3, 'R1a Console Riverside Notes', 'equity_share', 1000)`,
+      [FIVE_ASSET, FIVE, FIVE_ENTITY],
+    );
+    await plantDefaultPolicies(owner, [FIVE]);
+    await owner.query(
+      `insert into chain_jobs (tenant_id, kind, domain_ref, state, created_at) values
+         ($1, 'tokenize', $2, 'done', now() - interval '2 hours'),
+         ($1, 'settle', $3, 'queued', now() - interval '1 hour')`,
+      [FIVE, FIVE_ASSET, ORDER],
+    );
+  });
+
+  it("the size: as asked within the bound, said back as pageSize; twenty-five for none or a stranger", async () => {
+    const two = await listJobs(PERSON.sam, { operatorSlug: SLUG.one, page: 1, size: 2 });
+    expect([two.pageSize, two.rows.length, two.total]).toEqual([2, 2, 5]);
+    expect((await listJobs(PERSON.sam, { operatorSlug: SLUG.one, page: 1 })).pageSize).toBe(25);
+    expect((await listJobs(PERSON.sam, { operatorSlug: SLUG.one, page: 1, size: 999 })).pageSize).toBe(25);
+    // A page past the last is the last, by the size asked.
+    expect((await listJobs(PERSON.sam, { operatorSlug: SLUG.one, page: 9, size: 2 })).page).toBe(3);
+  });
+
+  it("the sentence's facts — One's counts, its open jobs the Operators register's own number (F9), and the oldest a person answers named: its yield, One's", async () => {
+    const one = await listJobs(PERSON.sam, { operatorSlug: SLUG.one, page: 1 });
+    expect(one.headline.counts).toMatchObject({ jobs: 5, queued: 1, running: 1, failing: 1, awaiting: 1, stopped: 0, done: 1, open: 3 });
+    const row = (await listOperators(PERSON.sam)).find((operator) => operator.tenantId === TENANT.one);
+    expect(one.headline.counts.open, "the same number by the same count").toBe(row?.openJobs);
+    expect(one.headline.oldest).toMatchObject({ operator: { name: NAME.one, slug: SLUG.one }, standing: "awaiting" });
+    expect(one.headline.oldest?.about.kind).toBe("settlement");
+    // No kind, no subject, no search: the Show row and the standing links are the sentence's own counts.
+    expect([one.shown, one.filtered]).toEqual([one.headline.counts, one.headline.counts]);
+    // By kind, the standing links narrow; the sentence does not.
+    const tokenize = await listJobs(PERSON.sam, { operatorSlug: SLUG.one, kind: "tokenize", page: 1 });
+    expect([tokenize.headline.counts.jobs, tokenize.filtered.jobs]).toEqual([5, 4]);
+    // An operator nobody holds: nothing counted, never every operator's.
+    expect((await listJobs(PERSON.sam, { operatorSlug: "r1a-console-nobody", page: 1 })).headline).toEqual({ counts: expect.objectContaining({ jobs: 0 }), oldest: null });
+  });
+
+  it("listJobSubjects — Two's one subject with its two steps first to last, its operator named; the attention set the same while one is queued; refused to a person with no seat", async () => {
+    const two = await listJobSubjects(PERSON.sam, { operatorSlug: SLUG.two, attention: false, page: 1 });
+    expect(two.total).toBe(1);
+    expect(two.rows.map((subject) => [subject.operator?.slug, subject.steps.map((step) => step.domainRef)])).toEqual([
+      [SLUG.two, ["r1a-console:two-done", "r1a-console:two-queued"]],
+    ]);
+    expect((await listJobSubjects(PERSON.sam, { operatorSlug: SLUG.two, attention: true, page: 1 })).total).toBe(1);
+    expect(two.headline.counts).toMatchObject({ jobs: 2, subjects: 1, attentionSubjects: 1, personSubjects: 0 });
+    await expect(listJobSubjects(PERSON.olu, { attention: true, page: 1 })).rejects.toBeInstanceOf(ConsoleRefusal);
+  });
+
+  it("THE SEARCH (addendum 1, D): an asset by part of its name, whatever the case; an order by its first eight; a stranger finds nothing — the subjects view and the jobs view alike, the cut and the Show row the search's", async () => {
+    const byName = await listJobSubjects(PERSON.sam, { operatorSlug: SLUG_FIVE, q: "riverside NOTES", attention: false, page: 1 });
+    expect(byName.rows.map((subject) => subject.about)).toEqual([{ kind: "asset", id: FIVE_ASSET, name: "R1a Console Riverside Notes" }]);
+    expect([byName.total, byName.shown.subjects, byName.headline.counts.subjects]).toEqual([1, 1, 2]);
+    const byId = await listJobSubjects(PERSON.sam, { q: "C0A5CC01", attention: false, page: 1 });
+    expect(byId.rows.map((subject) => subject.about)).toEqual([{ kind: "order", id: ORDER }]);
+    expect((await listJobSubjects(PERSON.sam, { operatorSlug: SLUG_FIVE, q: "nobody by this name", attention: false, page: 1 })).rows).toEqual([]);
+    const jobs = await listJobs(PERSON.sam, { operatorSlug: SLUG_FIVE, q: "riverside", page: 1 });
+    expect(jobs.rows.map((job) => job.domainRef)).toEqual([FIVE_ASSET]);
+    expect([jobs.shown.jobs, jobs.headline.counts.jobs]).toEqual([1, 2]);
   });
 });

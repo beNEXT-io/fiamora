@@ -17,7 +17,7 @@
  * its banner, its refusals and its address code (`?created=`) say so too.
  * The charter's §2a carries the rule.
  */
-import type { GatewayInstance, QueueAcross } from "@/modules/chain";
+import type { ChainJobKind, GatewayInstance, QueueAcross } from "@/modules/chain";
 import type {
   ConsoleHome,
   JobSubject,
@@ -201,7 +201,25 @@ export const JOBS_WORDS = {
     awaiting: "awaiting a mediator",
     done: "done",
     decided: "stepped aside — decided",
+    // CONSOLE CHORE 1 (stop 1 (d)): failed with no retry, and not a `mediate` — the gateway will not try it again.
+    stopped: "failed — no retry scheduled",
   },
+  /**
+   * THE NINE KINDS IN WORDS (console chore 1, stop 3; ruling 3.3): every cell, option and chain step the console prints
+   * a kind in — the select's values stay the enum. Keyed by the table's own enum; `words-table.test.ts` holds the keys
+   * to `CHAIN_JOB_KINDS` both ways (rule 15). The desk's own job words are not these.
+   */
+  kinds: {
+    tokenize: "tokenise",
+    provision_investor_account: "investor account",
+    settle: "settle",
+    affirm: "affirm",
+    mediate: "mediate",
+    claim: "claim",
+    counter_update: "counter update",
+    revert: "revert",
+    ingest: "ingest",
+  } satisfies Record<ChainJobKind, string>,
   failures24h: "failures, last 24 h",
   /**
    * EIGHT FROM NINE (R1c, stop 1 (a), (b); the founder at R1b's walk): Subject in place of Reference — what the job is
@@ -527,6 +545,11 @@ export function subjectText(about: JobSubject): string {
     case "participation":
       return `${JOBS_WORDS.subjectWords.participation} ${firstEight(about.id)}`;
   }
+}
+
+/** A KIND IN WORDS (console chore 1, stop 3): `counter_update` → *counter update*; a word the table does not declare, as it is. */
+export function jobKindWords(kind: string): string {
+  return Object.hasOwn(JOBS_WORDS.kinds, kind) ? JOBS_WORDS.kinds[kind as ChainJobKind] : kind;
 }
 
 /** The jobs page's heading line where the jobs listed and the settlements they stand on differ: `3 jobs on 2 settlements`. */

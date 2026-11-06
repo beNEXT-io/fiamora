@@ -159,11 +159,19 @@ export interface QueueAcross {
   /** Failed with a retry scheduled — failing, and the gateway will try again. */
   readonly failed: number;
   /**
-   * AWAITING A MEDIATOR (R1b; R1c, stop 1 (d)): the distinct settlements whose
-   * engine job stepped aside for a person's hand — `failed` with no retry, which
-   * only `mediate` ever is (`jobs::yielded`) — and on which no person's
-   * DECISION is laid (`chain_mediation_hands`, kind `decision`, 0066's console
-   * read). A hold is a person who has not yet decided: still awaiting.
+   * STOPPED (console chore 1, stop 1 (d)): failed with no retry scheduled, and
+   * not a `mediate` — jobs the gateway will not try again and no mediator
+   * answers; written by no code in the tree, so a person's to look at.
+   */
+  readonly stopped: number;
+  /**
+   * AWAITING A MEDIATOR (R1b; R1c, stop 1 (d); console chore 1): the distinct
+   * settlements whose `mediate` stepped aside for a person's hand — `failed`
+   * with no retry, the KIND NAMED rather than trusted (`jobs::yielded` is
+   * reached from `run_mediate_job` alone; an `affirm` failed with no retry is
+   * `stopped`) — and on which no person's DECISION is laid
+   * (`chain_mediation_hands`, kind `decision`, 0066's console read). A hold is
+   * a person who has not yet decided: still awaiting.
    */
   readonly awaitingMediator: number;
   /**
@@ -179,11 +187,12 @@ export interface QueueAcross {
 }
 
 /**
- * A JOB'S STANDING, AS THE CONSOLE NAMES IT (R1b, stop 6; addendum 1, N): its
- * state, with the yield told apart — `failed` with a retry scheduled is
- * failing; with none it stepped aside for a person, awaiting them or decided.
+ * A JOB'S STANDING, AS THE CONSOLE NAMES IT (R1b, stop 6; addendum 1, N;
+ * console chore 1): its state, with the yield told apart — `failed` with a
+ * retry scheduled is failing; with none, a `mediate` stepped aside for a
+ * person, awaiting them or decided, and any other kind is stopped.
  */
-export type JobStanding = "queued" | "running" | "failed" | "awaiting" | "decided" | "done";
+export type JobStanding = "queued" | "running" | "failed" | "stopped" | "awaiting" | "decided" | "done";
 
 /** One job as the console's jobs page and an operator's page read it (R1b, stop 6). */
 export interface JobRead {
@@ -217,6 +226,12 @@ export interface JobsFilter {
   readonly failures24h?: boolean;
   /** A subject's id — a uuid, as the Subject column carries it; anything else matches nothing. */
   readonly subject?: string;
+  /**
+   * THE SUBJECT SEARCH (console chore 1, addendum 1, D): a subject whose id
+   * begins with `text`, whatever its case, or one of `assetIds` — the assets
+   * `platform` found by name, which the chain's tables do not carry (rule 5).
+   */
+  readonly search?: { readonly text: string; readonly assetIds: readonly string[] };
 }
 
 /** A page of jobs, newest first, how many the filter matched, and how many distinct subjects — on a `mediate`, its settlement (R1c). */
@@ -224,6 +239,60 @@ export interface JobsRead {
   readonly rows: JobRead[];
   readonly total: number;
   readonly subjects: number;
+}
+
+/**
+ * THE JOBS PAGE'S COUNTS (console chore 1, stop 1 (c)): over the whole of a
+ * filter — an operator, a kind, a subject — every number the page's sentence,
+ * its *Show* row and its standing links say, and an operator's Jobs card.
+ */
+export interface JobCounts {
+  readonly jobs: number;
+  readonly queued: number;
+  readonly running: number;
+  /** Failed with a retry scheduled. */
+  readonly failing: number;
+  readonly stopped: number;
+  readonly awaiting: number;
+  readonly done: number;
+  /** Queued, running or failing — the gateway's still to do; the Operators register's Jobs column's count. */
+  readonly open: number;
+  readonly failures24h: number;
+  /** The distinct subjects the jobs stand on — a settlement, an asset, an order, a participation. */
+  readonly subjects: number;
+  /** Those with a step not settled: queued, running, failing, stopped or awaiting. */
+  readonly attentionSubjects: number;
+  readonly awaitingSubjects: number;
+  readonly stoppedSubjects: number;
+  /** Those with a step stopped or awaiting — a person's to answer; counted once where a subject has both. */
+  readonly personSubjects: number;
+  /** The subjects the done jobs stand on (the reading, F2): one predicate with the done count beside it. */
+  readonly doneSubjects: number;
+  /** The last clock among them — a job's last attempt, or its creation where none is recorded. */
+  readonly lastAt: Date | null;
+  readonly lastDoneAt: Date | null;
+  /** The oldest job a person has to answer, by its last clock — its operator, its kind and its subject, unnamed. */
+  readonly oldest: {
+    tenantId: string;
+    kind: string;
+    settlementId: string | null;
+    subject: string;
+    standing: "awaiting" | "stopped";
+    since: Date;
+  } | null;
+}
+
+/** One subject's jobs, first to last (console chore 1, stop 1 (b)): its operator and its id, the steps as the jobs read reads each. */
+export interface SubjectRead {
+  readonly tenantId: string;
+  readonly subject: string;
+  readonly steps: readonly JobRead[];
+}
+
+/** A page of subjects, and how many the filter matched. */
+export interface SubjectsRead {
+  readonly rows: readonly SubjectRead[];
+  readonly total: number;
 }
 
 /** An asset's chain half as an operator's page reads it (R1b, stop 5): the id where it has one, the code, the burst's state. */

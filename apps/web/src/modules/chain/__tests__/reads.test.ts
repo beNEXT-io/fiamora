@@ -1638,6 +1638,7 @@ describe("R1a: the console's four reads — under withUser, admitted by the seat
       queued: 0,
       running: 0,
       failed: 0,
+      stopped: 0,
       awaitingMediator: 0,
       failuresLast24h: 0,
       oldestQueuedAt: null,
@@ -1836,7 +1837,14 @@ describe.runIf(UNDER_GATE)("R1c: awaiting a mediator, by the hands — a decisio
   );
   const H = W.tenants.halford.id;
   const hid = (group: string, n: string) => `5e771ed1-${group}-4000-8000-0000000000${n}`;
-  const S = { held: hid("00a1", "01"), decided: hid("00a1", "02"), edge: hid("00a1", "03") };
+  const S = {
+    held: hid("00a1", "01"),
+    decided: hid("00a1", "02"),
+    edge: hid("00a1", "03"),
+    // CONSOLE CHORE 1 (stop 1 (d)): an `affirm` stepped aside on a held settlement, and on a decided one.
+    affirmHeld: hid("00a1", "04"),
+    affirmDecided: hid("00a1", "05"),
+  };
   const V = { e1: hid("00a2", "01"), e2: hid("00a2", "02"), e3: hid("00a2", "03"), e4: hid("00a2", "04"), person: hid("00a2", "05") };
   const ref = (settlement: string, verdict: string) => `${settlement}:${verdict}`;
   /** A world person given a live platform seat for this describe — the console's reader. */
@@ -1887,6 +1895,22 @@ describe.runIf(UNDER_GATE)("R1c: awaiting a mediator, by the hands — a decisio
     // THE EDGE: settled already, a decision laid — and no decision job raised, because the settlement was not pending.
     await hand(S.edge, "decision");
     await yieldJob(S.edge, V.e4, "4 hours");
+    // CONSOLE CHORE 1 (stop 1 (d)): AN AFFIRM FAILED WITH NO RETRY — the founder's Recovery row's shape, which no code
+    // writes — on a settlement a hold stands on and on one a decision stands on. R1c's predicate read the first
+    // awaiting a mediator and the second decided; the narrowed one reads both stopped.
+    await owner.query(
+      `insert into chain_settlements (id, tenant_id, origin, chain_asset_id, domain_state) values ($1, $3, 'external', $4, 'pending'), ($2, $3, 'external', $4, 'pending')`,
+      [S.affirmHeld, S.affirmDecided, H, W.assets.b.chainId],
+    );
+    await hand(S.affirmHeld, "hold");
+    await hand(S.affirmDecided, "decision");
+    for (const [settlement, ago] of [[S.affirmHeld, "5 hours"], [S.affirmDecided, "6 hours"]] as const) {
+      await owner.query(
+        `insert into chain_jobs (tenant_id, kind, domain_ref, state, attempts, last_attempt_at, next_attempt_at, last_error, settlement_id, created_at)
+         values ($1, 'affirm', $2, 'failed', 1, null, null, null, $3, now() - $4::interval)`,
+        [H, `${settlement}:issuer`, settlement, ago],
+      );
+    }
   });
 
   afterAll(async () => {
@@ -1942,5 +1966,225 @@ describe.runIf(UNDER_GATE)("R1c: awaiting a mediator, by the hands — a decisio
 
   it("a subject that is no uuid matches nothing — never every job", async () => {
     expect(await seam.jobsAcrossOperators(SEATED, { subject: "not-a-subject" }, { limit: 100, offset: 0 })).toEqual({ rows: [], total: 0, subjects: 0 });
+  });
+
+  it("console chore 1 (stop 1 (d)): an affirm that stepped aside is STOPPED — a hold on its settlement or a decision, never awaiting a mediator and never decided; the card counts it apart", async () => {
+    expect(await standingsOf(S.affirmHeld)).toEqual([[`${S.affirmHeld}:issuer`, "stopped"]]);
+    expect(await standingsOf(S.affirmDecided)).toEqual([[`${S.affirmDecided}:issuer`, "stopped"]]);
+    for (const subject of [S.affirmHeld, S.affirmDecided]) {
+      expect((await seam.jobsAcrossOperators(SEATED, { standing: "awaiting", subject }, { limit: 100, offset: 0 })).total, "never awaiting").toBe(0);
+      expect((await seam.jobsAcrossOperators(SEATED, { standing: "stopped", subject }, { limit: 100, offset: 0 })).total, "stopped").toBe(1);
+    }
+    // The held case's `mediate` yields still await, beside it — the narrowing names the kind, it takes nothing else away.
+    expect((await seam.jobsAcrossOperators(SEATED, { standing: "awaiting", subject: S.held }, { limit: 100, offset: 0 })).total).toBe(2);
+    const counts = await seam.jobCountsAcrossOperators(SEATED, { tenantId: H });
+    expect([counts.stopped, counts.stoppedSubjects]).toEqual([2, 2]);
+    expect(counts.awaitingSubjects, "the held case alone, once").toBe(1);
+    expect((await seam.queueAcrossOperators(SEATED)).stopped).toBeGreaterThanOrEqual(2);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * CONSOLE CHORE 1 — THE JOBS PAGE'S READS AT SCALE (the order's stop 1 (b),
+ * (c), (d); the reading, F2, F4, F5, P1; addendum 1, D, F): under `withUser`
+ * alone, through 0065's console policy on `chain_jobs`. Without chain rows —
+ * every subject here is `domain_ref`'s first part, so no settlement and no
+ * hand is needed; the hands' half of the narrowing is the R1c describe's.
+ *
+ *   A — DONE: a settlement's chain, `settle` (2 attempts) → `affirm` → `affirm`
+ *       → `mediate` → `claim` → `counter_update` (12 attempts), the repeated
+ *       kind kept in created order;
+ *   B — STOPPED: its `settle` done, its `affirm` failed with no retry and no
+ *       attempt recorded — the founder's Recovery row's shape. THE PAIR THAT
+ *       DIVERGES (F2, rule 20): a subject with a done step and a stopped one,
+ *       so *the subjects of the done jobs* (3) and *the subjects all done* (2)
+ *       are told apart;
+ *   C — FAILING, its retry scheduled; D — AWAITING, a `mediate`'s yield with no
+ *       hand; E — QUEUED, the newest clock of all; F — DONE, the newest done.
+ *   Q's G — another operator's, the decoy the operator filter keeps out (rule
+ *       16), done and newer than A so an unfiltered read would rank it.
+ *
+ * This describe's own namespace (rule 27): tenants and viewers `c0cc1e00-…`;
+ * subjects `cc1a00a0-…` to `cc1f00f0-…` and `cc100000-…` — each its own first
+ * eight, so a search by them finds exactly one; references
+ * `cc1…:…`, nothing else in the suite begins so.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("console chore 1: the counts, the subjects, the narrowing and the search — under withUser, admitted by the seat", () => {
+  const nid = (group: string, n: string) => `c0cc1e00-${group}-4000-8000-0000000000${n}`;
+  const T = { p: nid("0001", "01"), q: nid("0001", "02") };
+  const VIEWER = { seated: nid("0002", "01"), unseated: nid("0002", "02") };
+  const SUBJECT = {
+    a: "cc1a00a0-0000-4000-8000-000000000001",
+    b: "cc1b00b0-0000-4000-8000-000000000001",
+    c: "cc1c00c0-0000-4000-8000-000000000001",
+    d: "cc1d00d0-0000-4000-8000-000000000001",
+    e: "cc1e00e0-0000-4000-8000-000000000001",
+    f: "cc1f00f0-0000-4000-8000-000000000001",
+    g: "cc100000-0000-4000-8000-000000000001",
+  };
+  const VERDICT = "cc1dd000-0000-4000-8000-000000000002";
+  let owner: Pool;
+  let seam: ChainSeam;
+
+  async function sweepCc1(): Promise<void> {
+    await owner.query(`delete from chain_jobs where tenant_id = any($1::uuid[])`, [Object.values(T)]);
+    await owner.query(`delete from tenants where id = any($1::uuid[])`, [Object.values(T)]);
+    await owner.query(`delete from platform_seats where user_id = any($1::uuid[])`, [Object.values(VIEWER)]);
+    await owner.query(`delete from users where id = any($1::uuid[])`, [Object.values(VIEWER)]);
+  }
+
+  /** A job as the gateway would have left it — its clocks as intervals ago. */
+  async function job(
+    tenantId: string,
+    kind: string,
+    domainRef: string,
+    state: string,
+    at: { created: string; last?: string; next?: string; attempts?: number; error?: string },
+  ) {
+    await owner.query(
+      `insert into chain_jobs (tenant_id, kind, domain_ref, state, attempts, created_at, last_attempt_at, next_attempt_at, last_error)
+       values ($1, $2, $3, $4, $5, now() - $6::interval, now() - $7::interval, now() + $8::interval, $9)`,
+      [tenantId, kind, domainRef, state, at.attempts ?? 1, at.created, at.last ?? null, at.next ?? null, at.error ?? null],
+    );
+  }
+
+  beforeAll(async () => {
+    owner = ownerPool();
+    seam = new ChainSeam();
+    await sweepCc1();
+    await owner.query(`insert into tenants (id, name, slug) values ($1, 'Cc1 Reads P', 'cc1-reads-p'), ($2, 'Cc1 Reads Q', 'cc1-reads-q')`, [T.p, T.q]);
+    await owner.query(`insert into users (id, email) values ($1, 'seated@cc1-reads.invalid'), ($2, 'unseated@cc1-reads.invalid')`, [VIEWER.seated, VIEWER.unseated]);
+    await owner.query(`insert into platform_seats (user_id, note) values ($1, 'the console chore 1 reads test')`, [VIEWER.seated]);
+    // THE DECOY FIRST (rule 16): Q's done subject, newer than A — a read that lost its operator filter would rank it.
+    await job(T.q, "tokenize", SUBJECT.g, "done", { created: "3 hours", last: "3 hours" });
+    // A — a settlement's chain, done; created first to last, the clocks hours old.
+    await job(T.p, "settle", SUBJECT.a, "done", { created: "10 hours", last: "9 hours 59 minutes", attempts: 2 });
+    await job(T.p, "affirm", `${SUBJECT.a}:issuer`, "done", { created: "9 hours 58 minutes", last: "9 hours 57 minutes" });
+    await job(T.p, "affirm", `${SUBJECT.a}:investor`, "done", { created: "9 hours 56 minutes", last: "9 hours 55 minutes" });
+    await job(T.p, "mediate", `${SUBJECT.a}:${VERDICT}`, "done", { created: "9 hours 54 minutes", last: "9 hours 53 minutes" });
+    await job(T.p, "claim", SUBJECT.a, "done", { created: "9 hours 52 minutes", last: "9 hours 51 minutes" });
+    await job(T.p, "counter_update", `${SUBJECT.a}:counter`, "done", { created: "9 hours 51 minutes", last: "9 hours", attempts: 12 });
+    // B — its settle done; its affirm failed with no retry and no attempt recorded.
+    await job(T.p, "settle", SUBJECT.b, "done", { created: "8 hours", last: "8 hours" });
+    await job(T.p, "affirm", `${SUBJECT.b}:issuer`, "failed", { created: "7 hours" });
+    // C — failing, its retry five minutes away.
+    await job(T.p, "tokenize", SUBJECT.c, "failed", { created: "1 hour", last: "10 minutes", next: "5 minutes", attempts: 3, error: "NodeUnreachable" });
+    // D — a mediate's yield, no hand on anything: awaiting a mediator.
+    await job(T.p, "mediate", `${SUBJECT.d}:${VERDICT}`, "failed", { created: "3 hours", last: "2 hours", error: "mediate job yields — a person's hand" });
+    // E — queued, the newest clock of all; F — done, the newest done.
+    await job(T.p, "tokenize", SUBJECT.e, "queued", { created: "5 seconds", attempts: 0 });
+    await job(T.p, "provision_investor_account", SUBJECT.f, "done", { created: "11 minutes", last: "10 minutes" });
+  });
+
+  afterAll(async () => {
+    try {
+      await sweepCc1();
+      const { rows } = await owner.query(
+        `select (select count(*) from tenants where id::text like 'c0cc1e00-%')::int as tenants,
+                (select count(*) from users where id::text like 'c0cc1e00-%')::int as users,
+                (select count(*) from chain_jobs where domain_ref like 'cc1%')::int as jobs`,
+      );
+      expect(rows, "this describe leaves nothing behind").toEqual([{ tenants: 0, users: 0, jobs: 0 }]);
+    } finally {
+      await owner.end();
+    }
+  });
+
+  const P = { tenantId: T.p };
+  const subjectsOf = async (filter: Parameters<ChainSeam["subjectsAcrossOperators"]>[1], page = { limit: 100, offset: 0 }) =>
+    (await seam.subjectsAcrossOperators(VIEWER.seated, filter, page)).rows.map((row) => row.subject);
+
+  it("THE NARROWING (stop 1 (d)): B's affirm, failed with no retry, is stopped — not awaiting a mediator; D's mediate yield awaits; each standing's filter lists its own", async () => {
+    const standing = async (filter: "awaiting" | "stopped") =>
+      (await seam.jobsAcrossOperators(VIEWER.seated, { ...P, standing: filter }, { limit: 100, offset: 0 })).rows.map((row) => [row.kind, row.subject, row.standing]);
+    expect(await standing("awaiting")).toEqual([["mediate", SUBJECT.d, "awaiting"]]);
+    expect(await standing("stopped")).toEqual([["affirm", SUBJECT.b, "stopped"]]);
+    // A yield is not failing: the failing filter is C's alone.
+    expect((await seam.jobsAcrossOperators(VIEWER.seated, { ...P, standing: "failed" }, { limit: 100, offset: 0 })).rows.map((row) => row.subject)).toEqual([SUBJECT.c]);
+  });
+
+  it("THE COUNTS (stop 1 (c)): every standing's jobs, the subjects four ways, the subjects of the done jobs — B's settle among them (F2) — the last clocks, the oldest a person answers; open is the Operators register's count", async () => {
+    const counts = await seam.jobCountsAcrossOperators(VIEWER.seated, P);
+    expect(counts).toMatchObject({
+      jobs: 12,
+      queued: 1,
+      running: 0,
+      failing: 1,
+      stopped: 1,
+      awaiting: 1,
+      done: 8,
+      open: 2,
+      subjects: 6,
+      attentionSubjects: 4,
+      awaitingSubjects: 1,
+      stoppedSubjects: 1,
+      personSubjects: 2,
+      // F2 (addendum 1, A): THE SUBJECTS OF THE DONE JOBS — A, B and F. The subjects all done would be A and F alone.
+      doneSubjects: 3,
+    });
+    expect(counts.open, "the Operators register's Jobs column, the same count").toBe((await seam.queueByTenant(VIEWER.seated)).get(T.p));
+    // The last clock is E's creation, seconds ago; the last done is F's attempt, ten minutes ago.
+    expect(Date.now() - counts.lastAt!.getTime()).toBeLessThan(120_000);
+    expect(Date.now() - counts.lastDoneAt!.getTime()).toBeGreaterThan(9 * 60_000);
+    expect(Date.now() - counts.lastDoneAt!.getTime()).toBeLessThan(12 * 60_000);
+    // THE OLDEST A PERSON ANSWERS: B's affirm, seven hours stopped (no attempt — its creation), before D's two-hour yield.
+    expect(counts.oldest).toMatchObject({ tenantId: T.p, kind: "affirm", subject: SUBJECT.b, standing: "stopped", settlementId: null });
+    expect(Date.now() - counts.oldest!.since.getTime()).toBeGreaterThan(6.5 * 3_600_000);
+    expect(Date.now() - counts.oldest!.since.getTime()).toBeLessThan(7.5 * 3_600_000);
+    // By kind and by subject, the same read: the standing links' and level three's numbers.
+    expect(await seam.jobCountsAcrossOperators(VIEWER.seated, { ...P, kind: "affirm" })).toMatchObject({ jobs: 3, done: 2, stopped: 1, subjects: 2 });
+    expect(await seam.jobCountsAcrossOperators(VIEWER.seated, { subject: SUBJECT.a })).toMatchObject({ jobs: 6, done: 6, subjects: 1, doneSubjects: 1 });
+    expect(await seam.jobCountsAcrossOperators(VIEWER.unseated, P)).toMatchObject({ jobs: 0, subjects: 0, oldest: null, lastAt: null });
+  });
+
+  it("THE SUBJECTS (stop 1 (b); F4, F5): one row each, the worst first — awaiting, stopped, failing, queued — then the done by their last clock, newest first; never Q's; the attention set alone where asked", async () => {
+    expect(await subjectsOf(P)).toEqual([SUBJECT.d, SUBJECT.b, SUBJECT.c, SUBJECT.e, SUBJECT.f, SUBJECT.a]);
+    expect(await subjectsOf({ ...P, attention: true })).toEqual([SUBJECT.d, SUBJECT.b, SUBJECT.c, SUBJECT.e]);
+    // Every operator: Q's G among the done, by its clock — three hours, between F's ten minutes and A's nine hours. The
+    // whole suite's subjects in one page, so another file's rows cannot cut ours off.
+    const all = await subjectsOf({}, { limit: 100_000, offset: 0 });
+    expect(all.filter((subject) => Object.values(SUBJECT).includes(subject)).slice(-3)).toEqual([SUBJECT.f, SUBJECT.g, SUBJECT.a]);
+  });
+
+  it("a subject's steps first to last — the repeated affirm kept, each with its attempts and standing; B's two steps, done then stopped", async () => {
+    const read = await seam.subjectsAcrossOperators(VIEWER.seated, P, { limit: 100, offset: 0 });
+    const a = read.rows.find((row) => row.subject === SUBJECT.a);
+    expect(a?.steps.map((step) => [step.kind, step.attempts, step.standing])).toEqual([
+      ["settle", 2, "done"],
+      ["affirm", 1, "done"],
+      ["affirm", 1, "done"],
+      ["mediate", 1, "done"],
+      ["claim", 1, "done"],
+      ["counter_update", 12, "done"],
+    ]);
+    expect(read.rows.find((row) => row.subject === SUBJECT.b)?.steps.map((step) => [step.kind, step.standing])).toEqual([
+      ["settle", "done"],
+      ["affirm", "stopped"],
+    ]);
+    // The failing step carries its retry's clock and the gateway's words.
+    expect(read.rows.find((row) => row.subject === SUBJECT.c)?.steps[0]).toMatchObject({ standing: "failed", attempts: 3, lastError: "NodeUnreachable" });
+    expect(read.rows.find((row) => row.subject === SUBJECT.c)?.steps[0]?.nextAttemptAt).toBeInstanceOf(Date);
+  });
+
+  it("THE CUT (P1): a page of the grouped read, its total the grouping's own and the counts' — the same number by two roads", async () => {
+    const page = await seam.subjectsAcrossOperators(VIEWER.seated, P, { limit: 2, offset: 2 });
+    expect(page.rows.map((row) => row.subject)).toEqual([SUBJECT.c, SUBJECT.e]);
+    const counts = await seam.jobCountsAcrossOperators(VIEWER.seated, P);
+    expect(page.total).toBe(counts.subjects);
+    expect((await seam.subjectsAcrossOperators(VIEWER.seated, { ...P, attention: true }, { limit: 1, offset: 0 })).total).toBe(counts.attentionSubjects);
+    // Past the last page: nothing, never a wrap.
+    expect((await seam.subjectsAcrossOperators(VIEWER.seated, P, { limit: 25, offset: 25 })).rows).toEqual([]);
+    expect(await seam.subjectsAcrossOperators(VIEWER.unseated, P, { limit: 25, offset: 0 })).toEqual({ rows: [], total: 0 });
+  });
+
+  it("THE SEARCH (addendum 1, D): a subject by its first eight, whatever the case; an asset by the ids platform found for its name; a stranger finds nothing — and the counts are the search's", async () => {
+    expect(await subjectsOf({ ...P, search: { text: "CC1B00B0", assetIds: [] } })).toEqual([SUBJECT.b]);
+    expect(await subjectsOf({ ...P, search: { text: "nothing-here", assetIds: [SUBJECT.c] } })).toEqual([SUBJECT.c]);
+    expect(await subjectsOf({ ...P, search: { text: "zz-nobody", assetIds: [] } })).toEqual([]);
+    // A `%` is a character, never a pattern: it matches no subject's id.
+    expect(await subjectsOf({ ...P, search: { text: "%", assetIds: [] } })).toEqual([]);
+    expect(await seam.jobCountsAcrossOperators(VIEWER.seated, { ...P, search: { text: "cc1a00a0", assetIds: [] } })).toMatchObject({ jobs: 6, subjects: 1 });
+    // The jobs read takes the same search on the same terms.
+    expect((await seam.jobsAcrossOperators(VIEWER.seated, { ...P, search: { text: "cc1b", assetIds: [] } }, { limit: 100, offset: 0 })).total).toBe(2);
   });
 });

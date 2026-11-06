@@ -43,6 +43,8 @@ import type {
   HoldingsView,
   IngestedSettlementView,
   InterpreterCursor,
+  JobCounts,
+  JobRead,
   JobsFilter,
   JobsRead,
   JobStanding,
@@ -58,6 +60,7 @@ import type {
   SeatView,
   ServiceObservation,
   SettlementSummary,
+  SubjectsRead,
   SettlementView,
 } from "./views";
 
@@ -322,12 +325,17 @@ const whole = (value: string | null | undefined): number => Number.parseInt(valu
  * `JOB_KINDS` names seven and has not followed `affirm` and `counter_update`.
  */
 export const CHAIN_JOB_KINDS: readonly string[] = chainJobs.kind.enumValues;
+/** One of the nine, as a type — what the console's kind words are keyed by (console chore 1, stop 3). */
+export type ChainJobKind = (typeof chainJobs.kind.enumValues)[number];
 
 /**
  * A JOB THAT STEPPED ASIDE FOR A PERSON'S HAND (chain chore 4; R1b, stop 2):
  * `failed` with no retry scheduled — written by `jobs::yielded` alone, and only
  * a `mediate` ever yields (`chain.rs`' one `JobOutcome::Yielded`); every other
- * failure schedules its retry.
+ * failure schedules its retry. The shape alone, never a standing by itself:
+ * a `mediate`'s is AWAITING or DECIDED, any other kind's STOPPED (console chore
+ * 1, stop 1 (d)) — the predicate names the kind rather than trusting every
+ * writer to have kept to it.
  */
 const YIELDED = sql`(${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is null)`;
 
@@ -357,6 +365,51 @@ const DECIDED = sql`exists (select 1 from ${chainMediationHands} as ${sql.identi
     and ${HAND.kind} = 'decision')`;
 
 /**
+ * AWAITING A MEDIATOR (console chore 1, stop 1 (d); R1c's hands): a `mediate`
+ * that stepped aside and on whose settlement no person's decision is laid. Its
+ * KIND IS NAMED: the founder's database held an `affirm` failed with no retry
+ * — a row the recovery script of 26 September planted, which no code in the
+ * tree writes (`jobs::failed` always schedules; `jobs::yielded` is reached from
+ * `run_mediate_job` alone) — and R1c's predicate read it as awaiting a mediator.
+ */
+const AWAITING = sql`(${YIELDED} and ${chainJobs.kind} = 'mediate' and not ${DECIDED})`;
+
+/**
+ * STOPPED (console chore 1, stop 1 (d)): failed, no retry scheduled, and not a
+ * `mediate` — the gateway will not try it again and no mediator answers it, so
+ * a person has to look. An attention standing of its own: *failed — no retry
+ * scheduled* in words, never *awaiting a mediator*, never *failing*.
+ */
+const STOPPED = sql`(${YIELDED} and ${chainJobs.kind} <> 'mediate')`;
+
+/**
+ * OPEN (R1a; console chore 1, stop 4): queued, running, or failing with a retry
+ * scheduled — the gateway's still to do. Never done, never a hand's: a stopped
+ * or awaiting job is a person's, said apart. The Operators register's Jobs
+ * column, an operator's *open jobs* and its Jobs card are this one count.
+ */
+const OPEN = sql`(${chainJobs.state} in ('queued', 'running') or (${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null))`;
+
+/** A JOB'S STANDING (R1b, addendum 1, N; console chore 1): its state, the yield told apart — stopped, decided or awaiting. */
+const STANDING = sql<JobStanding>`case when ${STOPPED} then 'stopped' when ${YIELDED} then (case when ${DECIDED} then 'decided' else 'awaiting' end) else ${chainJobs.state} end`;
+
+/**
+ * THE WORST FIRST (console chore 1, stop 1 (b); the reading, F4, F5): a
+ * subject's state is the worst of its steps' standings in this order, and the
+ * subjects read ranks by it — `decided` beside `done`, last: the gateway has
+ * nothing more to do on either. ONE LIST: the SQL's rank below and the page's
+ * State both read it.
+ */
+export const SUBJECT_STANDINGS = ["awaiting", "stopped", "failed", "running", "queued", "done"] as const;
+export type SubjectStanding = (typeof SUBJECT_STANDINGS)[number];
+/** The rank `done` and `decided` share — a subject ranked below it has a step the gateway or a person still owes. */
+const SETTLED_RANK = SUBJECT_STANDINGS.indexOf("done");
+// The words are this file's constant list, never input — written into the statement as literals so `min()` compares integers.
+const RANK = sql`(case ${STANDING} ${sql.raw(SUBJECT_STANDINGS.map((standing, rank) => `when '${standing}' then ${rank}`).join(" "))} else ${sql.raw(String(SETTLED_RANK))} end)`;
+/** NEEDS ATTENTION (console chore 1, stop 1 (b)): a step not settled — queued, running, failing, stopped or awaiting. */
+const ATTENTION = sql`(${RANK} < ${sql.raw(String(SETTLED_RANK))})`;
+
+/**
  * A JOB'S SUBJECT (SPEC-0005 R1c, stop 1 (a); the reading, F6): what the job
  * is about — its settlement where it names one (`settlement_id`, filled by
  * every kind that serves a settlement, and back-filled on `settle` once the
@@ -384,6 +437,66 @@ const ON_SUBJECT = (subject: string) =>
  */
 const FAILURE_24H = sql`(${chainJobs.lastAttemptAt} >= now() - interval '24 hours'
   and (${chainJobs.attempts} > 1 or (${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)))`;
+
+/** A job's last clock (console chore 1, stop 1 (b)): its last attempt, or its creation where none is recorded. */
+const LAST_CLOCK = sql`coalesce(${chainJobs.lastAttemptAt}, ${chainJobs.createdAt})`;
+
+/** A JOB AS THE CONSOLE READS IT (R1b, stop 6; R1c; console chore 1) — the columns once, for the jobs read and the subjects read alike. */
+const JOB_COLUMNS = {
+  id: chainJobs.id,
+  tenantId: chainJobs.tenantId,
+  kind: chainJobs.kind,
+  domainRef: chainJobs.domainRef,
+  settlementId: chainJobs.settlementId,
+  subject: sql<string>`${SUBJECT}`,
+  // THE YIELD TOLD APART (addendum 1, N; console chore 1): stopped, or with its case still with a person, or decided.
+  standing: STANDING,
+  attempts: chainJobs.attempts,
+  lastAttemptAt: chainJobs.lastAttemptAt,
+  nextAttemptAt: chainJobs.nextAttemptAt,
+  lastError: chainJobs.lastError,
+  createdAt: chainJobs.createdAt,
+};
+
+/**
+ * THE JOBS PAGE'S FILTER AS CONDITIONS (R1b, stop 6; addendum 1, G; R1c;
+ * console chore 1) — an operator, a kind, the 24 hours' failures, a subject, a
+ * standing; one text for the jobs read, the counts and the subjects read.
+ */
+function jobsWhere(filter: JobsFilter): SQL | undefined {
+  const conditions: SQL[] = [];
+  if (filter.tenantId !== undefined) conditions.push(eq(chainJobs.tenantId, filter.tenantId));
+  // A KIND THE TABLE DOES NOT DECLARE MATCHES NOTHING — never every job.
+  if (filter.kind !== undefined) conditions.push(CHAIN_JOB_KINDS.includes(filter.kind) ? sql`${chainJobs.kind} = ${filter.kind}` : sql`false`);
+  if (filter.failures24h) conditions.push(FAILURE_24H);
+  if (filter.subject !== undefined) conditions.push(ON_SUBJECT(filter.subject));
+  // THE SEARCH (addendum 1, D): by the subject's own id — `starts_with`, so a `%` or `_` in it is a character, never a
+  // pattern — or by the assets a name matched, which the subject of a `tokenize` is.
+  if (filter.search !== undefined) {
+    const byId = sql`starts_with(lower(${SUBJECT}), lower(${filter.search.text}))`;
+    conditions.push(filter.search.assetIds.length === 0 ? byId : sql`(${byId} or ${inArray(SUBJECT, [...filter.search.assetIds])})`);
+  }
+  switch (filter.standing) {
+    case "queued":
+    case "running":
+    case "done":
+      conditions.push(eq(chainJobs.state, filter.standing));
+      break;
+    case "failed":
+      // FAILING: a retry scheduled. A yield is not a failing job.
+      conditions.push(sql`(${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`);
+      break;
+    case "awaiting":
+      conditions.push(AWAITING);
+      break;
+    case "stopped":
+      conditions.push(STOPPED);
+      break;
+    default:
+      break;
+  }
+  return conditions.length === 0 ? undefined : and(...conditions);
+}
 
 export class ChainSeam {
   /* NO CONSTRUCTOR PARAMETER — the wire protocol retired (#105).
@@ -1789,6 +1902,7 @@ export class ChainSeam {
           running: sql<string>`count(*) filter (where ${chainJobs.state} = 'running')`,
           failed: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`,
           failures: sql<string>`count(*) filter (where ${FAILURE_24H})`,
+          stopped: sql<string>`count(*) filter (where ${STOPPED})`,
           nextRetryAt: sql<Date | null>`min(${chainJobs.nextAttemptAt}) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`.mapWith(
             chainJobs.nextAttemptAt,
           ),
@@ -1796,11 +1910,12 @@ export class ChainSeam {
         .from(chainJobs);
       // COUNTED BY SETTLEMENT: a case is one, however many engine jobs stepped aside for it — by the job's subject, which
       // on a `mediate` is its settlement (`settlement_id`, the column the hands are keyed on, else `domain_ref`'s first
-      // half), so a yield a writer left unlinked is still counted once, as R1b counted it (R1c).
+      // half), so a yield a writer left unlinked is still counted once, as R1b counted it (R1c). A `mediate`'s alone
+      // (console chore 1, stop 1 (d)): a stopped job of any other kind is `stopped`, counted beside `failed`.
       const [awaiting] = await tx
         .select({ n: sql<string>`count(distinct ${SUBJECT})` })
         .from(chainJobs)
-        .where(sql`${YIELDED} and not ${DECIDED}`);
+        .where(AWAITING);
       const [oldest] = await tx
         .select({ createdAt: chainJobs.createdAt })
         .from(chainJobs)
@@ -1811,6 +1926,7 @@ export class ChainSeam {
         queued: whole(counts?.queued),
         running: whole(counts?.running),
         failed: whole(counts?.failed),
+        stopped: whole(counts?.stopped),
         awaitingMediator: whole(awaiting?.n),
         failuresLast24h: whole(counts?.failures),
         oldestQueuedAt: oldest?.createdAt ?? null,
@@ -1827,46 +1943,10 @@ export class ChainSeam {
    * ids; `platform` names the operators.
    */
   async jobsAcrossOperators(viewerUserId: string, filter: JobsFilter, page: { limit: number; offset: number }): Promise<JobsRead> {
-    const conditions: SQL[] = [];
-    if (filter.tenantId !== undefined) conditions.push(eq(chainJobs.tenantId, filter.tenantId));
-    // A KIND THE TABLE DOES NOT DECLARE MATCHES NOTHING — never every job.
-    if (filter.kind !== undefined) conditions.push(CHAIN_JOB_KINDS.includes(filter.kind) ? sql`${chainJobs.kind} = ${filter.kind}` : sql`false`);
-    if (filter.failures24h) conditions.push(FAILURE_24H);
-    if (filter.subject !== undefined) conditions.push(ON_SUBJECT(filter.subject));
-    switch (filter.standing) {
-      case "queued":
-      case "running":
-      case "done":
-        conditions.push(eq(chainJobs.state, filter.standing));
-        break;
-      case "failed":
-        // FAILING: a retry scheduled. A yield is not a failing job.
-        conditions.push(sql`(${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`);
-        break;
-      case "awaiting":
-        conditions.push(sql`${YIELDED} and not ${DECIDED}`);
-        break;
-      default:
-        break;
-    }
-    const where = conditions.length === 0 ? undefined : and(...conditions);
+    const where = jobsWhere(filter);
     return withUser(viewerUserId, async (tx) => {
       const rows = await tx
-        .select({
-          id: chainJobs.id,
-          tenantId: chainJobs.tenantId,
-          kind: chainJobs.kind,
-          domainRef: chainJobs.domainRef,
-          settlementId: chainJobs.settlementId,
-          subject: sql<string>`${SUBJECT}`,
-          // THE YIELD TOLD APART (addendum 1, N): with its case still with a person, or decided.
-          standing: sql<JobStanding>`case when ${YIELDED} then (case when ${DECIDED} then 'decided' else 'awaiting' end) else ${chainJobs.state} end`,
-          attempts: chainJobs.attempts,
-          lastAttemptAt: chainJobs.lastAttemptAt,
-          nextAttemptAt: chainJobs.nextAttemptAt,
-          lastError: chainJobs.lastError,
-          createdAt: chainJobs.createdAt,
-        })
+        .select(JOB_COLUMNS)
         .from(chainJobs)
         .where(where)
         .orderBy(desc(chainJobs.createdAt), desc(chainJobs.id))
@@ -1880,6 +1960,132 @@ export class ChainSeam {
         .from(chainJobs)
         .where(where);
       return { rows, total: whole(count?.n), subjects: whole(count?.subjects) };
+    });
+  }
+
+  /**
+   * THE JOBS PAGE'S COUNTS (console chore 1, stop 1 (c)) — over the whole of a
+   * filter: an operator, a kind, a subject; never a standing, whose links these
+   * numbers are. Every standing's jobs; the subjects in all, needing attention,
+   * needing a person, and the subjects of the done jobs (the reading, F2); the
+   * last clocks; and the oldest job a person has to answer. The page's
+   * sentence, its *Show* row, its standing links, an operator's Jobs card and a
+   * subject's own sentence are each one call of this — so every number on them
+   * is the count of the rows its link lists. Under `withUser` alone, through
+   * 0065's console policy on `chain_jobs` and 0066's on the hands.
+   */
+  async jobCountsAcrossOperators(viewerUserId: string, filter: Pick<JobsFilter, "tenantId" | "kind" | "subject" | "search">): Promise<JobCounts> {
+    const where = jobsWhere({
+      ...(filter.tenantId !== undefined ? { tenantId: filter.tenantId } : {}),
+      ...(filter.kind !== undefined ? { kind: filter.kind } : {}),
+      ...(filter.subject !== undefined ? { subject: filter.subject } : {}),
+      ...(filter.search !== undefined ? { search: filter.search } : {}),
+    });
+    return withUser(viewerUserId, async (tx) => {
+      const [counted] = await tx
+        .select({
+          jobs: sql<string>`count(*)`,
+          queued: sql<string>`count(*) filter (where ${chainJobs.state} = 'queued')`,
+          running: sql<string>`count(*) filter (where ${chainJobs.state} = 'running')`,
+          failing: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`,
+          stopped: sql<string>`count(*) filter (where ${STOPPED})`,
+          awaiting: sql<string>`count(*) filter (where ${AWAITING})`,
+          done: sql<string>`count(*) filter (where ${chainJobs.state} = 'done')`,
+          open: sql<string>`count(*) filter (where ${OPEN})`,
+          failures24h: sql<string>`count(*) filter (where ${FAILURE_24H})`,
+          subjects: sql<string>`count(distinct ${SUBJECT})`,
+          attentionSubjects: sql<string>`count(distinct ${SUBJECT}) filter (where ${ATTENTION})`,
+          awaitingSubjects: sql<string>`count(distinct ${SUBJECT}) filter (where ${AWAITING})`,
+          stoppedSubjects: sql<string>`count(distinct ${SUBJECT}) filter (where ${STOPPED})`,
+          personSubjects: sql<string>`count(distinct ${SUBJECT}) filter (where ${AWAITING} or ${STOPPED})`,
+          doneSubjects: sql<string>`count(distinct ${SUBJECT}) filter (where ${chainJobs.state} = 'done')`,
+          lastAt: sql<Date | null>`max(${LAST_CLOCK})`.mapWith(chainJobs.createdAt),
+          lastDoneAt: sql<Date | null>`max(${LAST_CLOCK}) filter (where ${chainJobs.state} = 'done')`.mapWith(chainJobs.createdAt),
+        })
+        .from(chainJobs)
+        .where(where);
+      // THE OLDEST A PERSON HAS TO ANSWER: the sentence's one subject, or *the oldest waiting since*.
+      const [oldest] = await tx
+        .select({
+          tenantId: chainJobs.tenantId,
+          kind: chainJobs.kind,
+          settlementId: chainJobs.settlementId,
+          subject: sql<string>`${SUBJECT}`,
+          standing: sql<"awaiting" | "stopped">`${STANDING}`,
+          since: sql<Date>`${LAST_CLOCK}`.mapWith(chainJobs.createdAt),
+        })
+        .from(chainJobs)
+        .where(and(where, sql`(${AWAITING} or ${STOPPED})`))
+        .orderBy(asc(LAST_CLOCK), asc(chainJobs.id))
+        .limit(1);
+      return {
+        jobs: whole(counted?.jobs),
+        queued: whole(counted?.queued),
+        running: whole(counted?.running),
+        failing: whole(counted?.failing),
+        stopped: whole(counted?.stopped),
+        awaiting: whole(counted?.awaiting),
+        done: whole(counted?.done),
+        open: whole(counted?.open),
+        failures24h: whole(counted?.failures24h),
+        subjects: whole(counted?.subjects),
+        attentionSubjects: whole(counted?.attentionSubjects),
+        awaitingSubjects: whole(counted?.awaitingSubjects),
+        stoppedSubjects: whole(counted?.stoppedSubjects),
+        personSubjects: whole(counted?.personSubjects),
+        doneSubjects: whole(counted?.doneSubjects),
+        lastAt: counted?.lastAt ?? null,
+        lastDoneAt: counted?.lastDoneAt ?? null,
+        oldest: oldest ?? null,
+      };
+    });
+  }
+
+  /**
+   * EVERY SUBJECT, ONE ROW EACH (console chore 1, stop 1 (b); the reading, P1):
+   * a page of the subjects an operator's — or every operator's — jobs stand on,
+   * by the worst standing among each one's steps (`SUBJECT_STANDINGS`' order),
+   * then its last clock, newest first; under `attention`, only those with a
+   * step not settled. THE CUT IS THE GROUPED QUERY'S, so a page costs the same
+   * at four thousand jobs as at a hundred; the page's own steps are then read
+   * typed, first to last, and grouped here. `total` is the subjects the filter
+   * matched, said by the same grouping.
+   */
+  async subjectsAcrossOperators(
+    viewerUserId: string,
+    filter: Pick<JobsFilter, "tenantId" | "search"> & { attention?: boolean },
+    page: { limit: number; offset: number },
+  ): Promise<SubjectsRead> {
+    const where = jobsWhere({
+      ...(filter.tenantId !== undefined ? { tenantId: filter.tenantId } : {}),
+      ...(filter.search !== undefined ? { search: filter.search } : {}),
+    });
+    return withUser(viewerUserId, async (tx) => {
+      const picked = (
+        await tx.execute(sql`
+          select g.tenant_id as "tenantId", g.subject as "subject", count(*) over () as "total"
+            from (select ${chainJobs.tenantId} as tenant_id, ${SUBJECT} as subject, max(${LAST_CLOCK}) as last, min(${RANK}) as rank
+                    from ${chainJobs}${where === undefined ? sql`` : sql` where ${where}`}
+                   group by 1, 2) g
+           ${filter.attention ? sql`where g.rank < ${sql.raw(String(SETTLED_RANK))}` : sql``}
+           order by g.rank, g.last desc, g.subject
+           limit ${page.limit} offset ${page.offset}`)
+      ).rows as { tenantId: string; subject: string; total: string }[];
+      if (picked.length === 0) return { rows: [], total: 0 };
+      const steps = await tx
+        .select(JOB_COLUMNS)
+        .from(chainJobs)
+        .where(and(where, inArray(SUBJECT, [...new Set(picked.map((row) => row.subject))])))
+        .orderBy(asc(chainJobs.createdAt), asc(chainJobs.id));
+      const grouped = new Map<string, JobRead[]>();
+      for (const step of steps) {
+        const key = `${step.tenantId} ${step.subject}`;
+        grouped.set(key, [...(grouped.get(key) ?? []), step]);
+      }
+      return {
+        rows: picked.map((row) => ({ tenantId: row.tenantId, subject: row.subject, steps: grouped.get(`${row.tenantId} ${row.subject}`) ?? [] })),
+        total: whole(picked[0]?.total),
+      };
     });
   }
 
@@ -1948,13 +2154,13 @@ export class ChainSeam {
     });
   }
 
-  /** EACH OPERATOR'S OPEN JOBS, by tenant: queued, running, and failed with a retry scheduled — never done, never a hand's. */
+  /** EACH OPERATOR'S OPEN JOBS, by tenant: queued, running, and failed with a retry scheduled — never done, never a hand's (`OPEN`). */
   async queueByTenant(viewerUserId: string): Promise<Map<string, number>> {
     const rows = await withUser(viewerUserId, (tx) =>
       tx
         .select({
           tenantId: chainJobs.tenantId,
-          open: sql<string>`count(*) filter (where ${chainJobs.state} in ('queued', 'running') or (${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null))`,
+          open: sql<string>`count(*) filter (where ${OPEN})`,
         })
         .from(chainJobs)
         .groupBy(chainJobs.tenantId),
