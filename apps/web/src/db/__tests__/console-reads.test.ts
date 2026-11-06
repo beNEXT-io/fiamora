@@ -69,6 +69,9 @@ describe.runIf(UNDER_GATE)("R1c (0066), stop 2 — custody, the issuers and the 
       `insert into platform_seats (user_id, note) values ($1, 'the R1c reads test')`,
       [STAFF.seated],
     );
+    // HALFORD'S OWNER (the review pass, commit 6): Halford holds a row in every one of the five, so an owner's zero
+    // there is a refusal — Ade's at ABC alone would leave four of the five empty, and a membership-shaped widening unseen.
+    await owner.query(`insert into memberships (tenant_id, user_id, role) values ($1, $2, 'owner')`, [H, W.people.martin.id]);
     await owner.query(
       `insert into platform_seats (user_id, note, revoked_at, revoked_by, revoke_note) values ($1, 'the R1c reads test', now(), $2, 'left the platform team')`,
       [STAFF.revoked, STAFF.seated],
@@ -121,7 +124,15 @@ describe.runIf(UNDER_GATE)("R1c (0066), stop 2 — custody, the issuers and the 
   });
 
   it("an operator's own owner with no platform seat reads NONE of the five — not even their own operator's", async () => {
-    // Ade owns ABC — the base world's one membership — and ABC's entity is among the rows a seat reads.
+    // Martin owns Halford, which holds a row in EVERY one of the five (planted, counted above): a widening by membership
+    // would hand him his own, so his zero is a refusal in every table, not an empty one. Ade owns ABC, whose entity is
+    // among the rows a seat reads.
+    const halford = W.tenants.halford.id;
+    for (const table of ["chain_issuer_accounts", "chain_investor_accounts", "chain_asset_seats", "legal_entities", "chain_mediation_hands"]) {
+      const { rows } = await owner.query<{ n: number }>(`select count(*)::int as n from ${table} where tenant_id = $1`, [halford]);
+      expect(rows[0]!.n, `Halford holds a row in ${table}`).toBeGreaterThan(0);
+    }
+    expect(await readAs(W.people.martin.id)).toEqual(NOTHING);
     expect(await readAs(W.people.ade.id)).toEqual(NOTHING);
   });
 

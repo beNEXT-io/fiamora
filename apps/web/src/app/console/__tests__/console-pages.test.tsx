@@ -1006,6 +1006,9 @@ describe("R1c — the operator invitation's pages and routes, and the forms that
     expect(invitationId).toBe(rows[0]!.id);
     expect(await act(withdrawInvitation, { invitationId, reason: "short" })).toBe(`/console/invitations/${invitationId}/withdraw?msg=operator_invitation_reason_too_short`);
     expect(await act(withdrawInvitation, { invitationId, reason: "the firm chose another platform" })).toBe("/console/invitations?msg=operator_invitation_withdrawn");
+    // ITS LINK, STILL IN THE COOKIE FROM THE ISSUE, IS SHOWN NO MORE (the review pass): a withdrawn invitation opens nothing.
+    expect(who.jar.has("fiamora_operator_link")).toBe(true);
+    expect(await (await operatorLink(new NextRequest("http://localhost:3000/console/operator-link"))).text()).toContain(INVITATIONS_WORDS.linkGone);
     const html = await invitationsPage();
     const withdrawn = html.slice(html.indexOf(`aria-label="${INVITATIONS_WORDS.groups.withdrawn}"`));
     expect(words(withdrawn).join(" ")).toContain("the firm chose another platform");

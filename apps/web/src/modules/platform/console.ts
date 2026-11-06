@@ -613,8 +613,10 @@ export async function grantPlatformSeat(
  * transaction's. Refusals by name: `reason_too_short`; `not_live` — a seat
  * revoked already, or an id that names no seat, the same answer; and
  * `own_seat` — a person may not revoke their own seat from a page: another
- * person who holds a seat revokes it, so the platform is never left without
- * one by a slip.
+ * person who holds a seat revokes it, so no one ends the last seat by a slip
+ * of their own. The check is the app's, not the database's: two holders
+ * revoking each other at the same instant could still leave none, and then
+ * `pnpm console:seat` grants again from outside (the review pass).
  */
 export async function revokePlatformSeat(viewerUserId: string, request: { seatId: string; reason: string }): Promise<void> {
   const { userId: actor } = await resolveConsole(viewerUserId);

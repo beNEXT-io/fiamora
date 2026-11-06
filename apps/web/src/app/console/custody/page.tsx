@@ -16,8 +16,8 @@ import { CUSTODY_WORDS } from "../_components/words";
  * app never sees; `key-of` names a public key by label, from the host. Then,
  * per operator, its issuer accounts and its investor accounts, registered and
  * not, and the assets under the platform's seat. A key in the Holders
- * register's form: short, the whole on hover. No CSV: the whole key is on no
- * page and in no file here.
+ * register's form: short, the whole on hover — public keys, so the hover is
+ * no leak. No CSV: the whole key is in no file here.
  *
  * NO LINK INTO `/o/[slug]`: an operator's name opens its page in the console
  * (P-4). A person with no live platform seat reads the one sentence

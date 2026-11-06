@@ -264,9 +264,14 @@ export type TenantDoor =
  * in order to narrow it with policy", SPEC-0003 C1): with a seat held,
  * `platform_seat_held()` admits every operator's rows on the console's
  * tables, so a read here would see more than the new tenant. The callers'
- * bodies read nothing but `users` — global and unpolicied — and write the new
- * tenant's four rows; this docblock is where that limit is said, and the
- * console's own reads never come through here.
+ * bodies read `users` — global and unpolicied — and `operator_invitations`
+ * alone: *New operator* asks whether a pending invitation holds the slug
+ * (addendum 1, G), the redeem re-reads, locks and accepts its own invitation
+ * by its token; and they write the new tenant's four rows. This docblock is
+ * where that limit is said, and the console's own reads never come through
+ * here. The id must name no tenant yet: an existing one is refused inside the
+ * transaction (`TenantAlreadyMadeError`), so this door makes an operator and
+ * never enters one (P-4).
  *
  * Every value is validated before the transaction opens (A4) and bound as a
  * parameter; every `set_config` is transaction-local, so nothing outlives the
@@ -291,8 +296,21 @@ export async function withTenantMade<T>(
   return db.transaction(async (tx) => {
     await tx.execute(sql`select set_config('app.tenant_id', ${validTenantId}, true)`);
     for (const [name, value] of settings) await tx.execute(sql`select set_config(${name}, ${value}, true)`);
+    // A TENANT MADE, NEVER ONE ENTERED (the review pass; P-4): the id must name no tenant yet. Under either door an
+    // existing row is visible here — the seat's console read, the bound tenant's own isolation — so an operator passed
+    // to this door is refused before the body runs, and the console never acts inside one through it.
+    const existing = await tx.execute(sql`select 1 from tenants where id = ${validTenantId}`);
+    if (existing.rows.length > 0) throw new TenantAlreadyMadeError(validTenantId);
     return fn(tx);
   });
+}
+
+/** `withTenantMade` was handed the id of a tenant that exists — it makes one; it never enters one. */
+export class TenantAlreadyMadeError extends Error {
+  readonly name = "TenantAlreadyMadeError";
+  constructor(tenantId: string) {
+    super(`withTenantMade: tenant ${tenantId} exists already — this door makes a tenant, it never enters one (P-4)`);
+  }
 }
 
 /** A door the type does not name opens nothing — refused before any transaction. */

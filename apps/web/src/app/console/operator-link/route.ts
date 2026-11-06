@@ -30,7 +30,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
   const held = seated ? await readOperatorLink() : null;
   const invitation = held ? await readOperatorInvitationByToken(held.token) : null;
-  const shown = held !== null && invitation !== null && invitation.id === held.invitationId;
+  // A PENDING INVITATION'S LINK ALONE (the review pass): withdrawn within the cookie's five minutes, it opens nothing,
+  // so it is not shown — the route says the link is gone, as for any it will not show.
+  const shown = held !== null && invitation !== null && invitation.id === held.invitationId && invitation.state === "pending";
   const lines = shown
     ? [invitation.ownerEmail, absoluteIssuedInviteLink(`${OPERATOR_JOIN_ROUTE}?invite=${held.token}`, authEnv().AUTH_URL)]
     : [INVITATIONS_WORDS.linkGone];

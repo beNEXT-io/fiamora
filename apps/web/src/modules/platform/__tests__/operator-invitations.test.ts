@@ -262,6 +262,44 @@ describe("R1c, stop 4 — redeeming one", () => {
     expect((await invitationsOf("r1c-invite-leaver"))[0]?.state).toBe("withdrawn");
   });
 
+  it("TWO REDEEMS SERIALISE ON THE ROW (the review pass): a redeem queued on the row's lock while it is accepted, or withdrawn, elsewhere is refused by what happened — by name — and makes nothing", async () => {
+    /** Until a backend of this database is queued on a lock — the redeem, behind the owner's. Five seconds at most. */
+    const queued = async () => {
+      for (let tries = 0; tries < 200; tries += 1) {
+        const { rows } = await owner.query<{ n: number }>(
+          `select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+        );
+        if (rows[0]!.n > 0) return;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error("the redeem never queued on the row's lock");
+    };
+    // THE TENANT THE OTHER REDEEM MADE — committed first, so the accepted row can name it.
+    const { rows: elsewhere } = await owner.query<{ id: string }>(`insert into tenants (name, slug) values ('R1c Invite Made Elsewhere', 'r1c-invite-made-elsewhere') returning id`);
+    for (const [state, write] of [
+      ["accepted", `update operator_invitations set state = 'accepted', accepted_at = now(), accepted_by = $2, accepted_tenant_id = $3 where id = $1`],
+      ["withdrawn", `update operator_invitations set state = 'withdrawn', withdrawn_at = now(), withdrawn_by = $2, withdraw_note = 'withdrawn while a redeem waited' where id = $1`],
+    ] as const) {
+      const issued = await issueOperatorInvitation(PERSON.staff, fields(`r1c-invite-raced-${state}`));
+      const before = await census();
+      const holder = await owner.connect();
+      try {
+        await holder.query("begin");
+        await holder.query(`select id from operator_invitations where id = $1 for update`, [issued.invitationId]);
+        const redeem = redeemOperatorInvitation({ token: issued.token, userId: PERSON.owner, email: EMAIL.owner }).catch((cause: unknown) => cause);
+        await queued();
+        await holder.query(write, state === "accepted" ? [issued.invitationId, PERSON.stranger, elsewhere[0]!.id] : [issued.invitationId, PERSON.other]);
+        await holder.query("commit");
+        const refusal = await redeem;
+        expect(refusal, state).toBeInstanceOf(OperatorRedeemRefusal);
+        expect((refusal as OperatorRedeemRefusal).reason, state).toBe(state);
+        expect(await census(), `${state}: nothing made`).toEqual(before);
+      } finally {
+        holder.release();
+      }
+    }
+  });
+
   it("the slug taken meanwhile: refused slug_taken inside the redeem's transaction — nothing made, the invitation left pending for a seat to withdraw", async () => {
     const issued = await issueOperatorInvitation(PERSON.staff, fields("r1c-invite-raced"));
     // MEANWHILE, OUTSIDE THE CONSOLE: New operator refuses a slug a pending invitation holds (addendum 1, G — below), so

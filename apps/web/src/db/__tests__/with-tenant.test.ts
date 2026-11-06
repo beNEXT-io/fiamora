@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Pool } from "pg";
-import { InvalidPublicSlugError, type TenantDoor, db, withPublicSlug, withTenant, withTenantMade } from "../index";
+import { InvalidPublicSlugError, TenantAlreadyMadeError, type TenantDoor, db, withPublicSlug, withTenant, withTenantMade } from "../index";
 import { InvalidTenantIdError, assertTenantId, isTenantId } from "../tenant-id";
 import { TENANT_A, TENANT_B, cleanup, ownerPool, seedTwoTenants } from "./helpers";
 
@@ -182,6 +182,21 @@ describe("withTenantMade (0066)", () => {
     await withTenantMade(TENANT, { by: "invitation", invitationId: INVITATION, tokenHash: HASH }, async (tx) => tx.execute(`select 1`));
     const after = await db.execute(SETTINGS);
     expect(after.rows[0]).toEqual({ tenant: "unset", user: "unset", invitation: "unset", hash: "unset" });
+  });
+
+  it("A TENANT MADE, NEVER ONE ENTERED (the review pass; P-4): an id that names a tenant already is refused inside the transaction, through either door — the body never runs", async () => {
+    const EXISTING = "0066a000-0000-4000-8000-000000000004";
+    const owner = ownerPool();
+    try {
+      await owner.query(`insert into tenants (id, name, slug) values ($1, 'R1c Made Already Ltd', 'r1c-made-already')`, [EXISTING]);
+      const body = vi.fn(async () => "entered");
+      await expect(withTenantMade(EXISTING, { by: "seat", userId: USER }, body)).rejects.toBeInstanceOf(TenantAlreadyMadeError);
+      await expect(withTenantMade(EXISTING, { by: "invitation", invitationId: INVITATION, tokenHash: HASH }, body)).rejects.toBeInstanceOf(TenantAlreadyMadeError);
+      expect(body).not.toHaveBeenCalled();
+    } finally {
+      await owner.query(`delete from tenants where id = $1`, [EXISTING]);
+      await owner.end();
+    }
   });
 
   it.each([

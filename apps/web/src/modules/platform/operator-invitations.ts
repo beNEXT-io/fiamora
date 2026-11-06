@@ -299,9 +299,14 @@ export async function redeemOperatorInvitation(request: { token: string; userId:
   const tenantId = randomUUID();
   try {
     return await withTenantMade(tenantId, { by: "invitation", invitationId: invitation.id, tokenHash: hashToken(input.token) }, async (tx) => {
+      // LOCKED, OR NOT THERE TO LOCK: under 0066's redeem policy the lock reaches a PENDING row alone, so a row
+      // accepted or withdrawn while this waited — by the redeem it queued behind, or by a seat — comes back as nothing.
+      // Re-read unlocked (the token's read admits any state) and say which (the review pass).
       const [row] = await tx.select().from(operatorInvitations).where(eq(operatorInvitations.id, invitation.id)).for("update");
-      if (!row || row.state === "accepted") throw new OperatorRedeemRefusal("accepted");
-      if (row.state === "withdrawn") throw new OperatorRedeemRefusal("withdrawn");
+      if (!row) {
+        const [now] = await tx.select({ state: operatorInvitations.state }).from(operatorInvitations).where(eq(operatorInvitations.id, invitation.id));
+        throw new OperatorRedeemRefusal(now?.state === "withdrawn" ? "withdrawn" : "accepted");
+      }
       if (judgeExpiry(row.expiresAt, new Date()) === "expired") throw new OperatorRedeemRefusal("expired");
       // The issuer's seat, asked again under the lock — the door asks it a third time, at the insert itself.
       const asked = await tx.execute(sql`select operator_invitation_issuer_seated() as seated`);

@@ -694,6 +694,8 @@ describe("security substrate", () => {
       staff: "0066d001-0000-4000-8000-000000000001",
       revoked: "0066d001-0000-4000-8000-000000000002",
       nobody: "0066d001-0000-4000-8000-000000000003",
+      /** The pending invitation's owner, by its address — the one person its redeem may name as accepter. */
+      owner: "0066d001-0000-4000-8000-000000000004",
     };
     const ACCEPTED_TENANT = "0066d002-0000-4000-8000-000000000001";
     const INV = {
@@ -706,13 +708,16 @@ describe("security substrate", () => {
     };
     type Door = { tenant?: boolean; userId?: string; invitationId?: string; tokenHash?: string };
     type Attempt = (door: Door, slug: string) => Promise<string>;
+    /** The redeem's UPDATE, attempted: a pending invitation marked accepted, naming `acceptedBy` and the bound tenant. */
+    type Accept = (door: Door, invitationId: string, acceptedBy: string) => Promise<string>;
 
     /** The world planted as the owner, then every attempt as the app — one transaction, rolled back in `finally`. */
-    async function doors(body: (attempt: Attempt) => Promise<void>): Promise<void> {
+    async function doors(body: (attempt: Attempt, accept: Accept) => Promise<void>): Promise<void> {
       await rolledBack(async (tx) => {
         await tx.query(
-          `insert into users (id, email) values ($1, 'r1c-door-staff@example.invalid'), ($2, 'r1c-door-revoked@example.invalid'), ($3, 'r1c-door-nobody@example.invalid')`,
-          [P.staff, P.revoked, P.nobody],
+          `insert into users (id, email) values ($1, 'r1c-door-staff@example.invalid'), ($2, 'r1c-door-revoked@example.invalid'), ($3, 'r1c-door-nobody@example.invalid'),
+                                                ($4, 'r1c-door-owner@example.invalid')`,
+          [P.staff, P.revoked, P.nobody, P.owner],
         );
         await tx.query(`insert into platform_seats (user_id, note) values ($1, 'the door test''s live seat')`, [P.staff]);
         await tx.query(
@@ -750,7 +755,27 @@ describe("security substrate", () => {
             await tx.query("rollback to savepoint door");
           }
         };
-        await body(attempt);
+        const accept: Accept = async (door, invitationId, acceptedBy) => {
+          await tx.query("savepoint door");
+          try {
+            await tx.query(
+              `select set_config('app.tenant_id', $1, true), set_config('app.user_id', $2, true),
+                      set_config('app.operator_invitation', $3, true), set_config('app.invitation_token_hash', $4, true)`,
+              [ACCEPTED_TENANT, door.userId ?? "", door.invitationId ?? "", door.tokenHash ?? ""],
+            );
+            const { rowCount } = await tx.query(
+              `update operator_invitations set state = 'accepted', accepted_at = now(), accepted_by = $2, accepted_tenant_id = $3 where id = $1`,
+              [invitationId, acceptedBy, ACCEPTED_TENANT],
+            );
+            return rowCount === 1 ? "admitted" : "untouched";
+          } catch (cause) {
+            const code = (cause as { code?: string }).code;
+            return code === "42501" ? "refused" : `error ${code}: ${(cause as Error).message}`;
+          } finally {
+            await tx.query("rollback to savepoint door");
+          }
+        };
+        await body(attempt, accept);
       });
     }
 
@@ -794,6 +819,18 @@ describe("security substrate", () => {
           await attempt({ invitationId: INV.revokedIssuer.id, tokenHash: INV.revokedIssuer.hash }, INV.revokedIssuer.slug),
           "its id, its hash, its slug, pending and unexpired — and its issuer unseated",
         ).toBe("refused");
+      });
+    });
+
+    it("THE REDEEM'S WRITE CARRIES ITS OWN DOOR (the review pass): the seat door cannot mark a pending invitation accepted; the invitation door can, as its owner — and never naming another accepter", async () => {
+      await doors(async (_attempt, accept) => {
+        // A LIVE SEAT WITH A TENANT BOUND — the seat door's transaction: the withdraw's USING admits the pending row, and a
+        // redeem WITH CHECK that asked only for the accepted shape would have admitted the write. It asks the door too.
+        expect(await accept({ userId: P.staff }, INV.pending.id, P.owner), "the seat door, no token").toBe("refused");
+        const door = { invitationId: INV.pending.id, tokenHash: INV.pending.hash };
+        expect(await accept(door, INV.pending.id, P.nobody), "the invitation door, another accepter").toBe("refused");
+        expect(await accept({ tokenHash: INV.pending.hash }, INV.pending.id, P.owner), "the hash without the id").toBe("refused");
+        expect(await accept(door, INV.pending.id, P.owner), "the invitation door, its owner").toBe("admitted");
       });
     });
 
@@ -2120,7 +2157,9 @@ describe("security substrate", () => {
       },
       {
         // SPEC-0005 R1c (0066; the reading, F3) — the invitee's one write, by the token's hash: a PENDING row
-        // accepted, now, naming the tenant its own transaction binds. Also what lets the redeem lock the row.
+        // accepted, now, by its owner's address, naming the tenant its own transaction binds. Also what lets the redeem
+        // lock the row. ITS WITH CHECK CARRIES ITS OWN DOOR (the review pass): the token's hash and the invitation's id
+        // again — the UPDATE policies' USINGs and WITH CHECKs are OR'd apart, so the withdraw's USING must not reach it.
         tbl: "operator_invitations",
         polname: "operator_invitations_redeem",
         cmd: "w",
@@ -2128,7 +2167,7 @@ describe("security substrate", () => {
         roles: "fiamora_app",
         usingExpr: "((token_hash = NULLIF(current_setting('app.invitation_token_hash'::text, true), ''::text)) AND (state = 'pending'::text))",
         checkExpr:
-          "((state = 'accepted'::text) AND (accepted_at = now()) AND (accepted_tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))",
+          "((token_hash = NULLIF(current_setting('app.invitation_token_hash'::text, true), ''::text)) AND (id = (NULLIF(current_setting('app.operator_invitation'::text, true), ''::text))::uuid) AND (state = 'accepted'::text) AND (accepted_at = now()) AND (accepted_by = ( SELECT u.id FROM users u WHERE (u.email = operator_invitations.owner_email))) AND (accepted_tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid))",
       },
       {
         // SPEC-0005 R1c (0066) — the ONE invitation whose token the caller holds, by its hash (0016's and 0060's

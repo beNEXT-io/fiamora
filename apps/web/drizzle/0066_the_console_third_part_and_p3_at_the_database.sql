@@ -121,14 +121,28 @@ CREATE POLICY chain_mediation_hands_platform_seat_read ON chain_mediation_hands
 --       (0016's and 0060's GUC, reused — `withInvitationToken`): the redeem's
 --       read, before any tenant exists. Unset matches nothing.
 --   `operator_invitations_redeem`         FOR UPDATE — the invitee's one
---       write, by the same hash: a PENDING row becomes accepted, now, naming
---       the tenant the redeem's own transaction binds (the R1c reading, F3).
+--       write, by the same hash: a PENDING row becomes accepted, now, by the
+--       person whose address it was issued to, naming the tenant the redeem's
+--       own transaction binds — its WITH CHECK asking the token's hash and the
+--       invitation's id again, as the invitation door sets them (the R1c
+--       reading, F3; the review pass).
 --       It is also what lets the redeem lock the row: `SELECT … FOR UPDATE`
 --       needs an UPDATE policy's USING as well as a SELECT's.
 --
 -- A ROW'S HISTORY IS THE DATABASE'S, NOT THE WRITER'S (0065's review): each
 -- write policy says what the row must BE — the person from the session's
 -- `app.user_id`, the clock the transaction's, the state it moves to.
+--
+-- EACH UPDATE POLICY'S WITH CHECK CARRIES ITS OWN DOOR (R1c's review pass):
+-- Postgres does not pair a permissive policy's USING with its own WITH CHECK —
+-- across the UPDATE policies the USINGs are OR'd and the WITH CHECKs are OR'd.
+-- So in a transaction holding a live seat AND a bound tenant (the seat door,
+-- `withTenantMade`), the withdraw's USING admits a pending row and a redeem
+-- WITH CHECK that asked only for the accepted shape would admit it as
+-- accepted, with no token. The redeem's WITH CHECK therefore asks the token's
+-- hash and the invitation's id from the transaction, as the invitation door
+-- sets them, and the accepter by the row's own owner address — and the
+-- withdraw's asks the seat, as it always did.
 --
 -- THE GRANTS — 0060's column census, one level up:
 --   `fiamora_app`   SELECT, INSERT on the table; UPDATE of the lifecycle's
@@ -170,8 +184,11 @@ CREATE POLICY operator_invitations_redeem ON operator_invitations
   FOR UPDATE TO fiamora_app
   USING (token_hash = nullif(current_setting('app.invitation_token_hash', true), '') AND state = 'pending')
   WITH CHECK (
-    state = 'accepted'
+    token_hash = nullif(current_setting('app.invitation_token_hash', true), '')
+    AND id = nullif(current_setting('app.operator_invitation', true), '')::uuid
+    AND state = 'accepted'
     AND accepted_at = now()
+    AND accepted_by = (SELECT u.id FROM users u WHERE u.email = owner_email)
     AND accepted_tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid
   );--> statement-breakpoint
 
