@@ -11,8 +11,11 @@
  *   (`slug_invited`); the token stored only as its hash; an expired pending
  *   row replaced, *expired — reissued*, never revived.
  *   WITHDRAW: the reason's floor; pending only.
- *   REDEEM: unknown, another address, withdrawn, expired by the clock, a second
- *   use — each refused, nothing made; the first use makes the operator, its
+ *   NEW OPERATOR (addendum 1, G): a slug a pending invitation holds refused,
+ *   `slug_invited`; an expired one holds nothing.
+ *   REDEEM: unknown, another address, withdrawn, expired by the clock, its
+ *   issuer's seat revoked (addendum 1, C), a second use — each refused, nothing
+ *   made; the first use makes the operator, its
  *   owner the redeemer, its `TenantCreated` authored by the issuer and naming
  *   the invitation, the row accepted; the slug taken meanwhile refused, the
  *   invitation left pending.
@@ -42,13 +45,22 @@ import {
 } from "@/modules/platform";
 
 const id = (group: string, n: string) => `0bc1a0e0-${group}-4000-8000-0000000000${n}`;
-const PERSON = { staff: id("0001", "01"), other: id("0001", "02"), nobody: id("0001", "03"), owner: id("0001", "04"), stranger: id("0001", "05") };
+const PERSON = {
+  staff: id("0001", "01"),
+  other: id("0001", "02"),
+  nobody: id("0001", "03"),
+  owner: id("0001", "04"),
+  stranger: id("0001", "05"),
+  // A PLATFORM PERSON WHO LEAVES (addendum 1, C): seated, issues, and is revoked.
+  leaver: id("0001", "06"),
+};
 const EMAIL = {
   staff: "staff@r1c-invite.invalid",
   other: "other@r1c-invite.invalid",
   nobody: "nobody@r1c-invite.invalid",
   owner: "owner@r1c-invite.invalid",
   stranger: "stranger@r1c-invite.invalid",
+  leaver: "leaver@r1c-invite.invalid",
 } as const;
 const sha = (token: string) => createHash("sha256").update(token).digest("hex");
 let owner: Pool;
@@ -81,7 +93,11 @@ beforeAll(async () => {
   for (const [name, userId] of Object.entries(PERSON)) {
     await owner.query(`insert into users (id, email) values ($1, $2)`, [userId, EMAIL[name as keyof typeof EMAIL]]);
   }
-  await owner.query(`insert into platform_seats (user_id, note) values ($1, 'the R1c invitation test'), ($2, 'the R1c invitation test')`, [PERSON.staff, PERSON.other]);
+  await owner.query(`insert into platform_seats (user_id, note) values ($1, 'the R1c invitation test'), ($2, 'the R1c invitation test'), ($3, 'the R1c invitation test')`, [
+    PERSON.staff,
+    PERSON.other,
+    PERSON.leaver,
+  ]);
 });
 
 afterAll(async () => {
@@ -153,6 +169,21 @@ describe("R1c, stop 4 — issuing an operator invitation", () => {
   });
 });
 
+describe("R1c, addendum 1, G — a slug a pending invitation holds", () => {
+  it("New operator refuses it, slug_invited, writing nothing; an expired invitation holds nothing, and the slug is made", async () => {
+    const issued = await issueOperatorInvitation(PERSON.staff, fields("r1c-invite-held-slug"));
+    const before = await census();
+    const refusal = await createOperator({ ...fields("r1c-invite-held-slug", EMAIL.stranger), name: "R1c Invite Squatter" }, PERSON.other).catch((cause: unknown) => cause);
+    expect(refusal).toBeInstanceOf(OperatorRefusal);
+    expect((refusal as OperatorRefusal).code).toBe("slug_invited");
+    expect(await census()).toEqual(before);
+    // EXPIRED, IT HOLDS NOTHING (ruling 3: replaced, never revived) — the slug is New operator's to make.
+    await owner.query(`update operator_invitations set expires_at = now() - interval '1 minute' where id = $1`, [issued.invitationId]);
+    const made = await createOperator({ ...fields("r1c-invite-held-slug", EMAIL.stranger), name: "R1c Invite Made After" }, PERSON.other);
+    expect(made.slug).toBe("r1c-invite-held-slug");
+  });
+});
+
 describe("R1c, stop 4 — withdrawing one", () => {
   it("the reason's floor; then who, when, why on the row; once withdrawn, not_pending — and the invitations page reads it by its state", async () => {
     const issued = await issueOperatorInvitation(PERSON.staff, fields("r1c-invite-withdrawn"));
@@ -213,9 +244,29 @@ describe("R1c, stop 4 — redeeming one", () => {
     expect((await owner.query(`select count(*)::int as n from tenants where slug = 'r1c-invite-made'`)).rows[0].n).toBe(1);
   });
 
+  it("ITS ISSUER'S SEAT REVOKED (addendum 1, C): refused issuer_revoked, by name, before the door — nothing made, the row left pending; the read says why, and an issuer still seated reads seated", async () => {
+    const live = await issueOperatorInvitation(PERSON.staff, fields("r1c-invite-live-issuer"));
+    expect((await readOperatorInvitationByToken(live.token))?.issuerSeated, "an issuer still seated").toBe(true);
+    const issued = await issueOperatorInvitation(PERSON.leaver, fields("r1c-invite-leaver"));
+    await owner.query(
+      `update platform_seats set revoked_at = now(), revoked_by = $2, revoke_note = 'the R1c invitation test: the issuer leaves' where user_id = $1 and revoked_at is null`,
+      [PERSON.leaver, PERSON.staff],
+    );
+    expect((await readOperatorInvitationByToken(issued.token))?.issuerSeated, "the issuer's seat revoked").toBe(false);
+    const before = await census();
+    await expect(redeemOperatorInvitation({ token: issued.token, userId: PERSON.owner, email: EMAIL.owner })).rejects.toMatchObject({ reason: "issuer_revoked" });
+    expect(await census()).toEqual(before);
+    // THE ROW STAYS PENDING — no new state: a live seat withdraws it from the invitations page.
+    expect((await invitationsOf("r1c-invite-leaver"))[0]?.state).toBe("pending");
+    await withdrawOperatorInvitation(PERSON.other, { invitationId: issued.invitationId, reason: "its issuer left the platform" });
+    expect((await invitationsOf("r1c-invite-leaver"))[0]?.state).toBe("withdrawn");
+  });
+
   it("the slug taken meanwhile: refused slug_taken inside the redeem's transaction — nothing made, the invitation left pending for a seat to withdraw", async () => {
     const issued = await issueOperatorInvitation(PERSON.staff, fields("r1c-invite-raced"));
-    await createOperator({ ...fields("r1c-invite-raced", EMAIL.stranger), name: "R1c Invite Raced Elsewhere" }, PERSON.other);
+    // MEANWHILE, OUTSIDE THE CONSOLE: New operator refuses a slug a pending invitation holds (addendum 1, G — below), so
+    // the competing tenant is a writer the console does not govern — a race, or the migration role — planted as the owner.
+    await owner.query(`insert into tenants (name, slug) values ('R1c Invite Raced Elsewhere', 'r1c-invite-raced')`);
     const before = await census();
     const refusal = await redeemOperatorInvitation({ token: issued.token, userId: PERSON.owner, email: EMAIL.owner }).catch((cause: unknown) => cause);
     expect(refusal).toBeInstanceOf(OperatorRedeemRefusal);

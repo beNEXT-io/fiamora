@@ -361,6 +361,8 @@ export const CONSOLE_MESSAGES = {
   // The review pass (R1a): a form posted twice meets its own first post here, so the sentence points at the list
   // rather than saying nothing was created — the first post may have created it.
   operator_slug_taken: "That slug is taken — the Operators page shows who holds it; nothing new was created.",
+  // ADDENDUM 1, G: a slug a pending invitation holds — made here, the invitee's link would fail.
+  operator_slug_invited: "A pending invitation holds that slug — the Invitations page shows it; withdraw it there or choose another; nothing was created.",
   operator_email_invalid: "The owner's address is not an e-mail address; nothing was created.",
   operator_note_too_long: "The note is at most 200 characters; nothing was created.",
   // One transaction (R-1): a failure wrote nothing, so the sentence may say so.
@@ -395,6 +397,40 @@ export const CONSOLE_MESSAGES = {
   string
 >;
 export type ConsoleMessage = keyof typeof CONSOLE_MESSAGES;
+
+/**
+ * EACH FORM'S OWN REFUSALS (addendum 1, F) — the messages its action comes
+ * back with, and the only ones its page reads the draft for: another page's
+ * banner, or a crafted `?msg=`, opens the form empty. New operator's: every
+ * `OperatorRefusal` by name and its fault. The invitation's: the same four
+ * fields' refusals, the invitation's own `slug_invited`, and its fault.
+ * `words-table.test.ts` holds both equal to the module's live
+ * `OPERATOR_REFUSALS` (rule 15), so a refusal the module gains is a red test,
+ * not a form that forgets what was typed.
+ */
+export const NEW_OPERATOR_REFUSED = [
+  "operator_name_required",
+  "operator_slug_invalid",
+  "operator_slug_reserved",
+  "operator_slug_taken",
+  "operator_slug_invited",
+  "operator_email_invalid",
+  "operator_note_too_long",
+  "operator_failed",
+] as const satisfies readonly ConsoleMessage[];
+export const INVITE_OPERATOR_REFUSED = [
+  "operator_name_required",
+  "operator_slug_invalid",
+  "operator_slug_reserved",
+  "operator_slug_taken",
+  "operator_slug_invited",
+  "operator_email_invalid",
+  "operator_note_too_long",
+  "operator_invitation_slug_invited",
+  "operator_invitation_failed",
+] as const satisfies readonly ConsoleMessage[];
+/** Whether `message` is one of `refused` — a form's own refusal, the draft's one key. */
+export const refusedBy = (refused: readonly ConsoleMessage[], message: ConsoleMessage | null): boolean => message !== null && refused.includes(message);
 
 /**
  * A CONSOLE PAGE WITH ITS MESSAGE (R1c): `<page>?msg=<code>`, the code typed

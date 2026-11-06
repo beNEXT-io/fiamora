@@ -318,13 +318,14 @@ const R1B_RUN = process.env.SHOTS_SET === "r1b";
 if (R1B_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=r1b is the plain fixture's: unset SHOTS_CHAIN — the console's pictures plant their own chain rows");
 /**
  * R1c — A SET OF ITS OWN (the order's stop 10): `SHOTS_SET=r1c` on the PLAIN fixture takes six, as Sam F. — the jobs
- * page with Subject and State, three jobs planted on Halford Demo for it: a tokenize done, a tokenize failed with its
- * retry's clock, a mediate queued under a settlement's reference (r1c-01); Halford Demo's page with the Issuer column
+ * page with Subject and State on Halford Demo's planted world: a tokenize done, a tokenize failed with its retry's
+ * clock, and a held case and a decided case on real settlements and hands (r1c-01; addendum 1, A); Halford Demo's page with the Issuer column
  * (r1c-02); custody, an issuer account registered and one not and asset B under the platform's seat planted for it
  * (r1c-03); the seats, a colleague's seat granted and revoked planted beside Sam's (r1c-04); the invite form (r1c-05);
  * and the invitations page with one pending, planted (r1c-06). Every plant taken back after its picture, at the run's
- * start and in its finally, into `docs/gates/r1c/`. R1b's set stays as history, not re-run: its r1b-05 planter stands
- * jobs on no settlement row, which R1c's awaiting edge — read on the hands, by `settlement_id` — no longer counts.
+ * start and in its finally, into `docs/gates/r1c/`. R1b's set stays as history, not re-run, as R1a's does: its r1b-04
+ * reads the issuers' gap R1c retired, and its r1b-05 stands jobs on no settlement, which the hands' predicate reads
+ * otherwise — the hands are planted here, in R1c's own jobs picture (addendum 1, A).
  */
 const R1C_RUN = process.env.SHOTS_SET === "r1c";
 if (R1C_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=r1c is the plain fixture's: unset SHOTS_CHAIN — the console's pictures plant their own chain rows");
@@ -4331,36 +4332,101 @@ async function r1cHalford(client, table, column, names) {
 }
 
 /**
- * r1c-01's THREE JOBS ON HALFORD DEMO (stop 1 (a), (b)): a tokenize on A, done — its Subject the asset's name; a
- * tokenize on B, failed with a retry scheduled — its State the retry's clock; a mediate queued under a settlement's
- * reference, no settlement row — its Subject the reference's first eight, the whole on hover. Removed by id, asked after
- * by the ids and by the mediate's reference.
+ * r1c-01's WORLD ON HALFORD DEMO (stop 1; addendum 1, A — the planters on real settlements and hands): a tokenize on A,
+ * done — its Subject the asset's name; a tokenize on B, failed with a retry scheduled — its State the retry's clock;
+ * and two cases on B, each a pending settlement with its engine's `mediate` yielded to a person's hand: the HELD case a
+ * hold (awaiting a mediator), the DECIDED case a decision, with its verdict and its own `mediate` queued (stepped aside
+ * — decided). Every mediate job keyed on its settlement, as both writers key one; the hands Priya's, on her mediator
+ * seat on B; B's chain row planted for the settlements to name, unconfirmed. Removed child first, and asked after.
  */
-const R1C_JOBS = { done: r1cId("1"), retry: r1cId("2"), queued: r1cId("3"), settlement: r1cId("a1"), verdict: r1cId("b1") };
+const R1C_JOBS = {
+  done: r1cId("1"),
+  retry: r1cId("2"),
+  heldYield: r1cId("3"),
+  decidedYield: r1cId("4"),
+  decision: r1cId("5"),
+  held: r1cId("a1"),
+  decided: r1cId("a2"),
+  engine: r1cId("b1"),
+  verdict: r1cId("b2"),
+  chainAsset: r1cId("f1"),
+  code: "R1CSHOT2",
+};
+const R1C_SETTLEMENTS = [R1C_JOBS.held, R1C_JOBS.decided];
+const r1cYieldLine = (job, settlement, datum) =>
+  `mediate job ${job} yields — a person's hand on settlement ${settlement} (${datum}); verdict ${R1C_JOBS.engine} not linked, nothing signed, never retried`;
 async function plantR1cJobs() {
   await withDatabase(async (client) => {
     const assets = await r1cHalford(client, "assets", "name", [A, B]);
+    const tenant = assets[A].tenant_id;
+    const { rows: held } = await client.query(`select count(*)::int as n from chain_assets where asset_id = $1`, [assets[B].id]);
+    assert(held[0].n === 0, `${B} has a chain row here already — r1c-01 plants none beside a real one`);
+    const { rows: seat } = await client.query(
+      `select s.id, s.user_id from seats s join users u on u.id = s.user_id
+        where s.tenant_id = $1 and s.asset_id = $2 and s.role = 'mediator' and s.revoked_at is null and u.email = 'priya@halford.demo'`,
+      [tenant, assets[B].id],
+    );
+    assert(seat.length === 1, `no live mediator seat of Priya's on ${B} for r1c-01's hands — is the fixture planted?`);
+    await client.query(`insert into chain_assets (id, tenant_id, asset_id, code, supply) values ($1, $2, $3, $4, 1000)`, [
+      R1C_JOBS.chainAsset, tenant, assets[B].id, R1C_JOBS.code,
+    ]);
     await client.query(
-      `insert into chain_jobs (id, tenant_id, kind, domain_ref, params, state, attempts, last_attempt_at, next_attempt_at, last_error, created_at)
-       values ($1, $2, 'tokenize', $3, '{}', 'done', 1, now() - interval '2 hours', null, null, now() - interval '2 hours 5 minutes'),
-              ($4, $2, 'tokenize', $5, '{}', 'failed', 2, now() - interval '4 minutes', now() + interval '11 minutes', 'rpc_unavailable', now() - interval '40 minutes'),
-              ($6, $2, 'mediate', $7, $8, 'queued', 0, null, null, null, now() - interval '1 minute')`,
+      `insert into chain_settlements (id, tenant_id, origin, chain_asset_id, domain_state) values ($1, $3, 'external', $4, 'pending'), ($2, $3, 'external', $4, 'pending')`,
+      [R1C_JOBS.held, R1C_JOBS.decided, tenant, R1C_JOBS.chainAsset],
+    );
+    await client.query(
+      `insert into verdicts (id, tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference)
+       values ($1, $2, $3, 'INVEST', true, '[]'::jsonb, 'r1c-shots.1', '{}'::jsonb, 'r1c-01:decision')`,
+      [R1C_JOBS.verdict, tenant, seat[0].user_id],
+    );
+    // The gateway writes the hold's clock to the second (`SecondsFormat::Secs`).
+    const holdUntil = `${new Date(Date.now() + 22 * 3600_000).toISOString().slice(0, 19)}Z`;
+    await client.query(
+      `insert into chain_mediation_hands (tenant_id, settlement_id, kind, verdict_id, until, seat_id, user_id)
+       values ($1, $2, 'decision', $3, null, $4, $5), ($1, $6, 'hold', null, $7, $4, $5)`,
+      [tenant, R1C_JOBS.decided, R1C_JOBS.verdict, seat[0].id, seat[0].user_id, R1C_JOBS.held, holdUntil],
+    );
+    await client.query(
+      `insert into chain_jobs (id, tenant_id, kind, domain_ref, params, state, attempts, last_attempt_at, next_attempt_at, last_error, settlement_id, created_at)
+       values ($1, $2, 'tokenize', $3, '{}', 'done', 1, now() - interval '2 hours', null, null, null, now() - interval '2 hours 5 minutes'),
+              ($4, $2, 'tokenize', $5, '{}', 'failed', 2, now() - interval '4 minutes', now() + interval '11 minutes', 'rpc_unavailable', null, now() - interval '40 minutes'),
+              ($6, $2, 'mediate', $7, $8, 'failed', 1, now() - interval '30 minutes', null, $9, $10, now() - interval '35 minutes'),
+              ($11, $2, 'mediate', $12, $8, 'failed', 1, now() - interval '25 minutes', null, $13, $14, now() - interval '28 minutes'),
+              ($15, $2, 'mediate', $16, $17, 'queued', 0, null, null, null, $14, now() - interval '2 minutes')`,
       [
-        R1C_JOBS.done, assets[A].tenant_id, assets[A].id,
+        R1C_JOBS.done, tenant, assets[A].id,
         R1C_JOBS.retry, assets[B].id,
-        R1C_JOBS.queued, `${R1C_JOBS.settlement}:${R1C_JOBS.verdict}`, { verdictId: R1C_JOBS.verdict, outcome: "approved" },
+        R1C_JOBS.heldYield, `${R1C_JOBS.held}:${R1C_JOBS.engine}`, { verdictId: R1C_JOBS.engine, outcome: "approved" },
+        r1cYieldLine(R1C_JOBS.heldYield, R1C_JOBS.held, `hold until ${holdUntil}`), R1C_JOBS.held,
+        R1C_JOBS.decidedYield, `${R1C_JOBS.decided}:${R1C_JOBS.engine}`,
+        r1cYieldLine(R1C_JOBS.decidedYield, R1C_JOBS.decided, `decision ${R1C_JOBS.verdict}`), R1C_JOBS.decided,
+        R1C_JOBS.decision, `${R1C_JOBS.decided}:${R1C_JOBS.verdict}`, { verdictId: R1C_JOBS.verdict, outcome: "approved" },
       ],
     );
   });
-  log("planted r1c-01's jobs on halford-demo — a tokenize done, a tokenize failed with a retry scheduled, a mediate queued");
+  log("planted r1c-01's world on halford-demo — two tokenize jobs; a held case and a decided case on real settlements and hands");
 }
 async function removeR1cJobs() {
   return withDatabase(async (client) => {
-    const ids = [R1C_JOBS.done, R1C_JOBS.retry, R1C_JOBS.queued];
-    const { rowCount } = await client.query(`delete from chain_jobs where id = any($1)`, [ids]);
-    const { rows } = await client.query(`select id from chain_jobs where id = any($1) or split_part(domain_ref, ':', 1) = $2`, [ids, R1C_JOBS.settlement]);
-    assert(rows.length === 0, `r1c-01's jobs outlived their picture: ${rows.length} job(s) by their ids or the mediate's reference`);
-    return rowCount ?? 0;
+    const ids = [R1C_JOBS.done, R1C_JOBS.retry, R1C_JOBS.heldYield, R1C_JOBS.decidedYield, R1C_JOBS.decision];
+    let removed = 0;
+    for (const [sql, params] of [
+      [`delete from chain_mediation_hands where settlement_id = any($1)`, [R1C_SETTLEMENTS]],
+      [`delete from chain_jobs where id = any($1) or settlement_id = any($2)`, [ids, R1C_SETTLEMENTS]],
+      [`delete from chain_settlements where id = any($1)`, [R1C_SETTLEMENTS]],
+      [`delete from verdicts where id = $1`, [R1C_JOBS.verdict]],
+      [`delete from chain_assets where id = $1 or code = $2`, [R1C_JOBS.chainAsset, R1C_JOBS.code]],
+    ]) {
+      removed += (await client.query(sql, params)).rowCount ?? 0;
+    }
+    const { rows } = await client.query(
+      `select (select count(*) from chain_jobs where id = any($1) or settlement_id = any($2) or split_part(domain_ref, ':', 1) = any($3))::int
+            + (select count(*) from chain_settlements where id = any($2))::int
+            + (select count(*) from chain_assets where id = $4 or code = $5)::int as n`,
+      [ids, R1C_SETTLEMENTS, R1C_SETTLEMENTS, R1C_JOBS.chainAsset, R1C_JOBS.code],
+    );
+    assert(rows[0].n === 0, `r1c-01's world outlived its picture: ${rows[0].n} row(s) by their ids, its settlements or its code`);
+    return removed;
   });
 }
 
@@ -4515,15 +4581,22 @@ const R1C_PEOPLE = [
           "Last attempt",
           A,
           B,
-          `${R1C_JOBS.settlement.slice(0, 8)}`,
+          `${R1C_JOBS.held.slice(0, 8)}`,
           "failed — retry at",
           " UTC",
+          // THE HANDS DECIDE (addendum 1, A): the held case awaits, the decided case stepped aside, its decision queued.
+          "awaiting a mediator",
+          "stepped aside — decided",
           "queued",
           "done",
           "rpc_unavailable",
         ],
         // THE SUBJECT IS A LINK TO THE JOBS ABOUT IT, the whole reference on hover — and never into the operator (P-4).
-        htmlIncludes: [`href="/console/jobs?subject=${R1C_JOBS.settlement}"`, `title="${R1C_JOBS.settlement}:${R1C_JOBS.verdict}"`, 'href="/console/jobs?subject='],
+        htmlIncludes: [
+          `href="/console/jobs?subject=${R1C_JOBS.held}"`,
+          `title="${R1C_JOBS.held}:${R1C_JOBS.engine}"`,
+          `href="/console/jobs?subject=${R1C_JOBS.decided}"`,
+        ],
         // EIGHT FROM NINE: *Next attempt* folded into State, *Reference* replaced by Subject.
         never: ["Next attempt", 'href="/o/'],
         // THE TABLE FITS 1280 PX WITHOUT THE PAGE SCROLLING (stop 1 (b); r1b-05's fault), asked of the page AND of the
@@ -4540,7 +4613,8 @@ const R1C_PEOPLE = [
           assert(box.inner <= box.room, `${at}: the jobs table is ${box.inner} px in its ${box.room} px column — it scrolls inside its box`);
           log(`✓ the jobs page fits 1280 px — the page ${wide} px; the table ${box.inner} px in its ${box.room} px column`);
         },
-        after: r1cAfter("r1c-01's three jobs", removeR1cJobs, 3),
+        // Five jobs, two hands, two settlements, a verdict and B's chain row.
+        after: r1cAfter("r1c-01's world", removeR1cJobs, 11),
       },
       {
         name: "r1c-02-sam-console-operator-issuer",

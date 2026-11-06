@@ -631,8 +631,38 @@ describe("security substrate", () => {
           result: "boolean",
           body:
             // THE ID AND THE HASH (the R1c reading, F4): the id names the invitation, the hash proves the transaction
-            // holds its token — an id read off the console opens nothing.
-            " SELECT EXISTS ( SELECT 1 FROM public.operator_invitations i WHERE i.id = nullif(pg_catalog.current_setting('app.operator_invitation', true), '')::pg_catalog.uuid AND i.token_hash = nullif(pg_catalog.current_setting('app.invitation_token_hash', true), '') AND i.slug = p_slug AND i.state = 'pending' AND i.expires_at > pg_catalog.now() ) ",
+            // holds its token — an id read off the console opens nothing. AND THE ISSUER'S LIVE SEAT (addendum 1, C): a
+            // revoked person's outstanding links die with the seat.
+            " SELECT EXISTS ( SELECT 1 FROM public.operator_invitations i WHERE i.id = nullif(pg_catalog.current_setting('app.operator_invitation', true), '')::pg_catalog.uuid AND i.token_hash = nullif(pg_catalog.current_setting('app.invitation_token_hash', true), '') AND i.slug = p_slug AND i.state = 'pending' AND i.expires_at > pg_catalog.now() AND EXISTS ( SELECT 1 FROM public.platform_seats s WHERE s.user_id = i.invited_by AND s.revoked_at IS NULL ) ) ",
+          owner_bypasses_rls: true,
+          app: true,
+          chain: false,
+          public: false,
+        },
+      ]);
+    });
+
+    it("pins the redeem's question before the door (addendum 1, C) — the issuer's live seat, keyed by the token's hash alone, in the door's shape", async () => {
+      const { rows } = await owner.query(
+        `select p.prosecdef as definer, p.provolatile as volatility, p.proconfig as config,
+                pg_get_function_arguments(p.oid) as args, pg_get_function_result(p.oid) as result,
+                regexp_replace(p.prosrc, '\\s+', ' ', 'g') as body,
+                (r.rolsuper or r.rolbypassrls) as owner_bypasses_rls,
+                has_function_privilege('fiamora_app', p.oid, 'EXECUTE') as app,
+                has_function_privilege('fiamora_chain', p.oid, 'EXECUTE') as chain,
+                exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0) as public
+           from pg_proc p join pg_roles r on r.oid = p.proowner
+          where p.pronamespace = 'public'::regnamespace and p.proname = 'operator_invitation_issuer_seated'`,
+      );
+      expect(rows).toEqual([
+        {
+          definer: true,
+          volatility: "s",
+          config: ['search_path=""'],
+          args: "",
+          result: "boolean",
+          // THE ONE INVITATION THE TRANSACTION HOLDS THE TOKEN OF — nothing about any other, or about any person.
+          body: " SELECT EXISTS ( SELECT 1 FROM public.operator_invitations i JOIN public.platform_seats s ON s.user_id = i.invited_by AND s.revoked_at IS NULL WHERE i.token_hash = nullif(pg_catalog.current_setting('app.invitation_token_hash', true), '') ) ",
           owner_bypasses_rls: true,
           app: true,
           chain: false,
@@ -671,6 +701,8 @@ describe("security substrate", () => {
       accepted: { id: "0066d003-0000-4000-8000-000000000002", slug: "r1c-door-accepted", hash: "b".repeat(64) },
       withdrawn: { id: "0066d003-0000-4000-8000-000000000003", slug: "r1c-door-withdrawn", hash: "c".repeat(64) },
       expired: { id: "0066d003-0000-4000-8000-000000000004", slug: "r1c-door-expired", hash: "d".repeat(64) },
+      // PENDING AND UNEXPIRED, its issuer's seat revoked (addendum 1, C) — every other clause of the door true.
+      revokedIssuer: { id: "0066d003-0000-4000-8000-000000000005", slug: "r1c-door-revoked-issuer", hash: "e".repeat(64) },
     };
     type Door = { tenant?: boolean; userId?: string; invitationId?: string; tokenHash?: string };
     type Attempt = (door: Door, slug: string) => Promise<string>;
@@ -696,6 +728,7 @@ describe("security substrate", () => {
         await tx.query(plant, [INV.accepted.id, "R1c Door Accepted Ltd", INV.accepted.slug, INV.accepted.hash, days(7), "accepted", P.staff, new Date(), P.nobody, ACCEPTED_TENANT, null, null, null]);
         await tx.query(plant, [INV.withdrawn.id, "R1c Door Withdrawn Ltd", INV.withdrawn.slug, INV.withdrawn.hash, days(7), "withdrawn", P.staff, null, null, null, new Date(), P.staff, "withdrawn for the decoy"]);
         await tx.query(plant, [INV.expired.id, "R1c Door Expired Ltd", INV.expired.slug, INV.expired.hash, days(-1), "pending", P.staff, null, null, null, null, null, null]);
+        await tx.query(plant, [INV.revokedIssuer.id, "R1c Door Revoked Issuer Ltd", INV.revokedIssuer.slug, INV.revokedIssuer.hash, days(7), "pending", P.revoked, null, null, null, null, null, null]);
         await tx.query("set local role fiamora_app");
 
         let n = 0;
@@ -752,6 +785,15 @@ describe("security substrate", () => {
           const invitation = INV[state];
           expect(await attempt({ invitationId: invitation.id, tokenHash: invitation.hash }, invitation.slug), state).toBe("refused");
         }
+      });
+    });
+
+    it("the INVITATION door REFUSES a pending, unexpired invitation whose issuer's seat is revoked — the link dies with the seat (addendum 1, C)", async () => {
+      await doors(async (attempt) => {
+        expect(
+          await attempt({ invitationId: INV.revokedIssuer.id, tokenHash: INV.revokedIssuer.hash }, INV.revokedIssuer.slug),
+          "its id, its hash, its slug, pending and unexpired — and its issuer unseated",
+        ).toBe("refused");
       });
     });
 

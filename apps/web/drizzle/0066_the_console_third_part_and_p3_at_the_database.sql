@@ -190,10 +190,14 @@ GRANT UPDATE (state, accepted_at, accepted_by, accepted_tenant_id, withdrawn_by,
 --   THE INVITATION DOOR — an operator invitation is being redeemed:
 --       `operator_invitation_admits(slug)`, true only for a PENDING, unexpired
 --       invitation whose id is the transaction's `app.operator_invitation`,
---       whose token's hash is its `app.invitation_token_hash`, and whose slug
---       is the row's. The id names it; the hash proves the transaction holds
---       its token, so a page that read an id off the console cannot open the
---       door with it (the R1c reading, F4).
+--       whose token's hash is its `app.invitation_token_hash`, whose slug is
+--       the row's, and whose issuer still holds a live platform seat. The id
+--       names it; the hash proves the transaction holds its token, so a page
+--       that read an id off the console cannot open the door with it (the R1c
+--       reading, F4). The issuer's seat (addendum 1, C): a revoked person's
+--       outstanding links die with the seat — the redeem refuses first, by
+--       name (`operator_invitation_issuer_seated()` below), and this refuses
+--       the same if anything bypassed it.
 --
 -- RESTRICTIVE, so it narrows and never widens: it is AND'd with 0001's
 -- permissive `tenants_self_isolation`, whose WITH CHECK still asks the row's
@@ -231,11 +235,39 @@ AS $$
        AND i.slug = p_slug
        AND i.state = 'pending'
        AND i.expires_at > pg_catalog.now()
+       AND EXISTS (
+         SELECT 1 FROM public.platform_seats s
+          WHERE s.user_id = i.invited_by AND s.revoked_at IS NULL
+       )
   )
 $$;--> statement-breakpoint
 
 REVOKE ALL ON FUNCTION operator_invitation_admits(text) FROM PUBLIC;--> statement-breakpoint
 GRANT EXECUTE ON FUNCTION operator_invitation_admits(text) TO fiamora_app;--> statement-breakpoint
+
+-- THE REDEEM'S OWN QUESTION, ASKED BEFORE THE DOOR (addendum 1, C): does the
+-- person who issued the invitation this transaction holds the token of still
+-- hold a live platform seat? The invitee holds no seat and cannot read
+-- `platform_seats` (0065's two reads are the person's own and a seat
+-- holder's), so the redeem asks this, and refuses `issuer_revoked` by name
+-- before it ever reaches `tenants` (rule 29). Keyed by the token's hash alone
+-- — the one invitation the transaction proves it holds — it answers nothing
+-- about any other invitation or any person. `operator_invitation_admits`'
+-- shape: SECURITY DEFINER, STABLE, search_path pinned empty, every name
+-- qualified, EXECUTE to the app alone; it fails closed the same way.
+CREATE FUNCTION operator_invitation_issuer_seated() RETURNS boolean
+  LANGUAGE sql STABLE SECURITY DEFINER
+  SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.operator_invitations i
+      JOIN public.platform_seats s ON s.user_id = i.invited_by AND s.revoked_at IS NULL
+     WHERE i.token_hash = nullif(pg_catalog.current_setting('app.invitation_token_hash', true), '')
+  )
+$$;--> statement-breakpoint
+
+REVOKE ALL ON FUNCTION operator_invitation_issuer_seated() FROM PUBLIC;--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION operator_invitation_issuer_seated() TO fiamora_app;--> statement-breakpoint
 
 CREATE POLICY tenants_made_from_the_console ON tenants
   AS RESTRICTIVE

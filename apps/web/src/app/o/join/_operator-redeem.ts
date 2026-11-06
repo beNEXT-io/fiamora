@@ -27,6 +27,8 @@ const KEYS: Record<OperatorRedeemRefusalReason, RedeemMessage> = {
   unknown: "operator_link_none",
   // The slug taken meanwhile — the invitation stays pending for a seat to withdraw and replace.
   slug_taken: "operator_link_taken",
+  // Its issuer's seat revoked (addendum 1, C) — the row stays pending, for a live seat to withdraw.
+  issuer_revoked: "operator_link_issuer_revoked",
 };
 
 /** Where a redeemed or a refused operator invitation lands: an address on this origin. */

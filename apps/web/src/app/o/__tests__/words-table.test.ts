@@ -44,7 +44,7 @@ import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVe
 import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, AuditHolderParty, AuditRefusalRow, AuditView, ExceptionRow, ExceptionStatus } from "@/modules/platform";
 import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, tabsFor } from "@/modules/platform";
 // R1a: the console's one refusal and its form's refusals, by name.
-import { NO_PLATFORM_SEAT, OPERATOR_INVITATION_REFUSALS, OPERATOR_REFUSALS, PLATFORM_SEAT_REFUSALS } from "@/modules/platform";
+import { NO_PLATFORM_SEAT, OPERATOR_INVITATION_REFUSALS, OPERATOR_REDEEM_REFUSALS, OPERATOR_REFUSALS, PLATFORM_SEAT_REFUSALS } from "@/modules/platform";
 import type { QueueAcross } from "@/modules/chain";
 import type { ConsoleHome, OperatorRow } from "@/modules/platform";
 import {
@@ -52,8 +52,11 @@ import {
   CONSOLE_WORDS,
   CUSTODY_WORDS,
   INVITATIONS_WORDS,
+  INVITE_OPERATOR_REFUSED,
+  NEW_OPERATOR_REFUSED,
   SEATS_WORDS,
   invitationMaskLine,
+  refusedBy,
   messageHref,
   pendingInvitationsLine,
   registeredCount,
@@ -3068,6 +3071,7 @@ describe("R1a — the console's sentences, by name", () => {
       operator_slug_invalid: "The slug is lower-case letters, digits and hyphens, beginning and ending with a letter or a digit; nothing was created.",
       operator_slug_reserved: "That slug is one the platform's own pages use — choose another; nothing was created.",
       operator_slug_taken: "That slug is taken — the Operators page shows who holds it; nothing new was created.",
+      operator_slug_invited: "A pending invitation holds that slug — the Invitations page shows it; withdraw it there or choose another; nothing was created.",
       operator_email_invalid: "The owner's address is not an e-mail address; nothing was created.",
       operator_note_too_long: "The note is at most 200 characters; nothing was created.",
       // One transaction (R-1): a failure wrote nothing, so the sentence may say so.
@@ -3219,6 +3223,27 @@ describe("R1a — the console's sentences, by name", () => {
       },
       noInvitation: "No invitation has that address.",
       linkGone: "This link was shown once. Create a new invitation to show another.",
+    });
+    // EACH FORM'S OWN REFUSALS (addendum 1, F), held to the module's live list (rule 15): New operator's every
+    // OperatorRefusal and its fault; the invitation's the same fields', its own slug_invited, and its fault.
+    const fieldsRefused = OPERATOR_REFUSALS.map((code) => `operator_${code}`);
+    expect([...NEW_OPERATOR_REFUSED].sort()).toEqual([...fieldsRefused, "operator_failed"].sort());
+    expect([...INVITE_OPERATOR_REFUSED].sort()).toEqual([...fieldsRefused, "operator_invitation_slug_invited", "operator_invitation_failed"].sort());
+    // …and only those: a banner from another page reads no draft.
+    expect(refusedBy(NEW_OPERATOR_REFUSED, "operator_slug_reserved")).toBe(true);
+    expect(refusedBy(NEW_OPERATOR_REFUSED, "operator_invitation_created")).toBe(false);
+    expect(refusedBy(INVITE_OPERATOR_REFUSED, "platform_seat_granted")).toBe(false);
+    expect(refusedBy(INVITE_OPERATOR_REFUSED, null)).toBe(false);
+    // THE CHOOSER'S ANSWER TO EVERY REDEEM REFUSAL, by name — seven since addendum 1, C.
+    expect(OPERATOR_REDEEM_REFUSALS).toEqual(["unknown", "accepted", "withdrawn", "expired", "address", "slug_taken", "issuer_revoked"]);
+    expect(Object.fromEntries(Object.entries(SEAT_WORDS).filter(([key]) => key.startsWith("operator_link_")))).toEqual({
+      operator_link_address: "this operator invitation is for another address — sign in with the address it was sent to",
+      operator_link_accepted: "this operator invitation has already been used — its operator exists",
+      operator_link_withdrawn: "this operator invitation was withdrawn",
+      operator_link_expired: "this operator invitation has expired — ask the platform for a new one",
+      operator_link_none: "no operator invitation is being redeemed",
+      operator_link_taken: "the operator's address was taken before this invitation was used — ask the platform for a new one",
+      operator_link_issuer_revoked: "the person who sent this operator invitation no longer acts for the platform — ask the platform for a new one",
     });
     expect(pendingInvitationsLine(1)).toBe("1 invitation pending");
     expect(pendingInvitationsLine(2)).toBe("2 invitations pending");

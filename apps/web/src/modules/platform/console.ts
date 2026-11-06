@@ -28,7 +28,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { withTenantMade, withUser } from "@/db";
-import { assets, legalEntities, marketplaces, memberships, platformSeats, seats, tenants, users } from "@/db/schema";
+import { assets, legalEntities, marketplaces, memberships, operatorInvitations, platformSeats, seats, tenants, users } from "@/db/schema";
 import { ChainSeam } from "@/modules/chain";
 import type { ChainHalfRead, GatewayInstance, JobRead, JobsFilter, QueueAcross } from "@/modules/chain";
 import { type TenantCreation, recordEventIn, tenantCreations } from "@/modules/ledger";
@@ -50,7 +50,7 @@ export class ConsoleRefusal extends Error {
 }
 
 /** Why `createOperator` made nothing — each a key the form page says a sentence for (`operator_<code>`). */
-export const OPERATOR_REFUSALS = ["name_required", "slug_invalid", "slug_reserved", "slug_taken", "email_invalid", "note_too_long"] as const;
+export const OPERATOR_REFUSALS = ["name_required", "slug_invalid", "slug_reserved", "slug_taken", "slug_invited", "email_invalid", "note_too_long"] as const;
 export type OperatorRefusalCode = (typeof OPERATOR_REFUSALS)[number];
 
 /** A refusal by name: nothing was written. */
@@ -783,7 +783,18 @@ export async function createOperator(
   const fields = operatorFieldsOf(request);
   const tenantId = randomUUID();
   try {
-    return await withTenantMade(tenantId, { by: "seat", userId: actor }, (tx) => writeOperator(tx, tenantId, fields, actor));
+    return await withTenantMade(tenantId, { by: "seat", userId: actor }, async (tx) => {
+      // A SLUG A PENDING INVITATION HOLDS (addendum 1, G): refused here, the invitations page named — made now, the
+      // invitee's link would fail `slug_taken`. One in date only: an expired pending row holds nothing (ruling 3). Read
+      // under the seat door's `app.user_id`, which 0066's console read admits.
+      const [invited] = await tx
+        .select({ id: operatorInvitations.id })
+        .from(operatorInvitations)
+        .where(and(eq(operatorInvitations.slug, fields.slug), eq(operatorInvitations.state, "pending"), sql`${operatorInvitations.expiresAt} > now()`))
+        .limit(1);
+      if (invited) throw new OperatorRefusal("slug_invited");
+      return writeOperator(tx, tenantId, fields, actor);
+    });
   } catch (cause) {
     if (isUniqueViolation(cause, "tenants_slug_unique")) throw new OperatorRefusal("slug_taken");
     throw cause;

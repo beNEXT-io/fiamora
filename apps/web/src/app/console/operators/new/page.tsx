@@ -5,7 +5,7 @@ import { readFormDraft } from "@/app/_lib/form-draft-cookie";
 import { cancelClass, formClass, submitClass } from "@/app/o/_components/shared";
 import { consoleAt } from "../../_components/console-reads";
 import { OperatorFields } from "../../_components/operator-fields";
-import { CONSOLE_MESSAGES, CONSOLE_PATHS, OPERATOR_FORM, consoleMessageOf } from "../../_components/words";
+import { CONSOLE_MESSAGES, CONSOLE_PATHS, NEW_OPERATOR_REFUSED, OPERATOR_FORM, consoleMessageOf, refusedBy } from "../../_components/words";
 import { makeOperator } from "./actions";
 
 /**
@@ -33,8 +33,9 @@ export default async function NewOperatorPage({
   if (!session) redirect("/sign-in");
   if (!(await consoleAt(session.userId))) notFound();
   const message = consoleMessageOf((await searchParams).msg);
-  // A REFUSED FORM KEEPS WHAT WAS TYPED (R1c, stop 8): the draft read back only where a message came back with it.
-  const draft = message ? await readFormDraft("new-operator") : null;
+  // A REFUSED FORM KEEPS WHAT WAS TYPED (R1c, stop 8): the draft read back only where THIS FORM'S OWN REFUSAL came back
+  // with it (addendum 1, F) — another page's banner, or a crafted message, opens the form empty.
+  const draft = refusedBy(NEW_OPERATOR_REFUSED, message) ? await readFormDraft("new-operator") : null;
 
   return (
     <main className="flex flex-col gap-4">

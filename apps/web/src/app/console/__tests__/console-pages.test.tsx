@@ -136,7 +136,20 @@ async function sweep(): Promise<void> {
   // R1c: this file's operator invitations, before the tenants an accepted one names and the people it names.
   await owner.query(`delete from operator_invitations where slug like 'r1a-pages-%' or owner_email like '%@r1a-pages.invalid' or slug in ('new', 'join')`);
   // R1b: the register's, the operator page's and the jobs page's rows too, child tables before their parents.
-  for (const table of ["events", "chain_jobs", "chain_assets", "seats", "marketplaces", "asset_policies", "assets", "legal_entities", "memberships"]) {
+  for (const table of [
+    "events",
+    "chain_mediation_hands",
+    "chain_jobs",
+    "chain_settlements",
+    "chain_assets",
+    "seats",
+    "verdicts",
+    "marketplaces",
+    "asset_policies",
+    "assets",
+    "legal_entities",
+    "memberships",
+  ]) {
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [all]);
   }
   await owner.query(`delete from tenants where id = any($1::uuid[])`, [all]);
@@ -447,11 +460,12 @@ describe("R1b — the console's pages in the founder's words and registers", () 
   const VERDICT = { engine: id("0007", "01"), person: id("0007", "02") };
   const BULK = 101;
 
-  const job = (domainRef: string, kind: string, state: string, extra: string, error: string | null, createdAgo: string) =>
+  /** A job, keyed on its settlement where one is planted (under the gate) — as both writers fill `settlement_id`. */
+  const job = (domainRef: string, kind: string, state: string, extra: string, error: string | null, createdAgo: string, settlement: string | null = null) =>
     owner.query(
-      `insert into chain_jobs (tenant_id, kind, domain_ref, state, attempts, last_attempt_at, next_attempt_at, last_error, created_at)
-       values ($1, $2, $3, $4, ${extra}, $5, now() - $6::interval)`,
-      [OWNED, kind, domainRef, state, error, createdAgo],
+      `insert into chain_jobs (tenant_id, kind, domain_ref, state, attempts, last_attempt_at, next_attempt_at, last_error, created_at, settlement_id)
+       values ($1, $2, $3, $4, ${extra}, $5, now() - $6::interval, $7)`,
+      [OWNED, kind, domainRef, state, error, createdAgo, settlement],
     );
 
   beforeAll(async () => {
@@ -470,10 +484,36 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     await owner.query(`insert into marketplaces (id, tenant_id, name, slug) values ($1, $2, 'R1b Pages Market', 'r1a-pages-r1b-market')`, [MARKET, OWNED]);
     await owner.query(`insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'issuer', $4)`, [OWNED, ASSET, PERSON.max, PERSON.tia]);
     if (UNDER_GATE) await plantChainHalf(owner, { tenantId: OWNED, assetId: ASSET, onChainAssetId: ON_CHAIN_SPANS.consolePages.from + 1 });
+    // REAL SETTLEMENTS AND HANDS (addendum 1, A), under the gate, where the chain half exists: both cases pending, a
+    // hold on the held one, a person's decision on the decided one — laid FIRST, the decoy a predicate that lost
+    // `settlement_id` would read for the held case too (rule 16). Off the gate, the jobs alone: no settlement to key.
+    const keyed = UNDER_GATE;
+    if (keyed) {
+      const { rows: chain } = await owner.query<{ id: string }>(`select id from chain_assets where tenant_id = $1 and asset_id = $2`, [OWNED, ASSET]);
+      await owner.query(
+        `insert into chain_settlements (id, tenant_id, origin, chain_asset_id, domain_state) values ($1, $3, 'external', $4, 'pending'), ($2, $3, 'external', $4, 'pending')`,
+        [SETTLE.decided, SETTLE.held, OWNED, chain[0]!.id],
+      );
+      const { rows: mediator } = await owner.query<{ id: string }>(
+        `insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'mediator', $3) returning id`,
+        [OWNED, ASSET, PERSON.tia],
+      );
+      await owner.query(
+        `insert into verdicts (id, tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference)
+         values ($1, $2, $3, 'INVEST', true, '[]'::jsonb, 'r1a-pages-r1b.1', '{}'::jsonb, 'r1a-pages-r1b:decision')`,
+        [VERDICT.person, OWNED, PERSON.tia],
+      );
+      await owner.query(
+        `insert into chain_mediation_hands (tenant_id, settlement_id, kind, verdict_id, until, seat_id, user_id)
+         values ($1, $2, 'decision', $3, null, $4, $5), ($1, $6, 'hold', null, now() + interval '1 day', $4, $5)`,
+        [OWNED, SETTLE.decided, VERDICT.person, mediator[0]!.id, PERSON.tia, SETTLE.held],
+      );
+    }
     // A job of every standing the page names — the decided case's yield FIRST, so a reader counting every yield finds it.
-    await job(`${SETTLE.decided}:${VERDICT.engine}`, "mediate", "failed", "1, now() - interval '3 hours', null", "mediate job yields — a person's hand", "4 hours");
-    await job(`${SETTLE.held}:${VERDICT.engine}`, "mediate", "failed", "1, now() - interval '2 hours', null", "mediate job yields — a person's hand", "3 hours");
-    await job(`${SETTLE.decided}:${VERDICT.person}`, "mediate", "done", "1, now() - interval '1 hour', null", null, "2 hours");
+    const on = (settlement: string) => (keyed ? settlement : null);
+    await job(`${SETTLE.decided}:${VERDICT.engine}`, "mediate", "failed", "1, now() - interval '3 hours', null", "mediate job yields — a person's hand", "4 hours", on(SETTLE.decided));
+    await job(`${SETTLE.held}:${VERDICT.engine}`, "mediate", "failed", "1, now() - interval '2 hours', null", "mediate job yields — a person's hand", "3 hours", on(SETTLE.held));
+    await job(`${SETTLE.decided}:${VERDICT.person}`, "mediate", "done", "1, now() - interval '1 hour', null", null, "2 hours", on(SETTLE.decided));
     await job("r1a-pages-r1b:failing", "tokenize", "failed", "2, now() - interval '10 minutes', now() + interval '5 minutes'", "NodeUnreachable", "90 minutes");
     await job("r1a-pages-r1b:waiting", "settle", "queued", "0, null, now() + interval '30 seconds'", "the investor's account is not provisioned yet", "30 minutes");
     await owner.query(
@@ -653,17 +693,20 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     // THE STATE, ITS RETRY FOLDED IN: the failing job's clock, to the second, on one line — the words before it free to
     // wrap, so the eight columns fit 1280 px (r1c-01 measures the fit; a page test cannot).
     expect(mine).toMatch(/<span>failed — retry at <span class="whitespace-nowrap">\d{2}:\d{2}:\d{2} UTC<\/span><\/span>/);
-    // BOTH YIELDS AWAIT A MEDIATOR: this page's plant is jobs alone — no settlement, no hand — so neither is decided;
-    // a yield read by the hands is proved at the seam on real ones (`reads.test.ts`, R1c).
+    // THE HANDS DECIDE (addendum 1, A): under the gate the decided case's yield stepped aside for a person's decision,
+    // and the held case's awaits one; off the gate the plant is jobs alone — no settlement to key — and both await.
     expect(seen).toContain(JOBS_WORDS.standings.awaiting);
-    expect(seen).not.toContain(JOBS_WORDS.standings.decided);
+    if (UNDER_GATE) expect(seen).toContain(JOBS_WORDS.standings.decided);
+    else expect(seen).not.toContain(JOBS_WORDS.standings.decided);
     expect(seen).toContain(JOBS_WORDS.standings.failed);
     expect(seen).toContain("NodeUnreachable");
     expect(mine).toMatch(/<span class="\[overflow-wrap:anywhere\] text-neutral-600">waiting — the investor&#x27;s account is not provisioned yet<\/span>/);
     expect(anchors(mine)).toContainEqual([`/console/operators/${SLUG_R1B.owned}`, NAME_R1B.owned]);
     expect(anchors(mine).filter(([href]) => href.startsWith("/o")), "the console never enters an operator").toEqual([]);
 
-    expect(refs(await jobs({ operator: SLUG_R1B.owned, state: "awaiting" }))).toEqual([`${SETTLE.held}:${VERDICT.engine}`, `${SETTLE.decided}:${VERDICT.engine}`]);
+    expect(refs(await jobs({ operator: SLUG_R1B.owned, state: "awaiting" }))).toEqual(
+      UNDER_GATE ? [`${SETTLE.held}:${VERDICT.engine}`] : [`${SETTLE.held}:${VERDICT.engine}`, `${SETTLE.decided}:${VERDICT.engine}`],
+    );
     // THE FIFTH FILTER (R1c, stop 1 (a)): a subject's link lists every job about it — the decided case's yield and its
     // decision's own job — and a subject's link is on the page.
     expect(anchors(mine).map(([href]) => href)).toContain(`/console/jobs?subject=${SETTLE.decided}`);
@@ -859,9 +902,11 @@ describe("R1c — the operator invitation's pages and routes, and the forms that
     const refused = await newOperator({ msg: "operator_slug_reserved" });
     expect(words(refused)).toContain(CONSOLE_MESSAGES.operator_slug_reserved);
     expect(fieldValues(refused)).toEqual(TYPED);
-    // THE DECOY: the draft is still in the jar; a visit with no message opens every field empty.
+    // THE DECOY: the draft is still in the jar; a visit with no message opens every field empty — and so does a visit
+    // whose message is another page's banner, not this form's refusal (addendum 1, F).
     expect(who.jar.has("fiamora_form_draft")).toBe(true);
     expect(fieldValues(await newOperator())).toEqual(EMPTY);
+    expect(fieldValues(await newOperator({ msg: "operator_invitation_created" }))).toEqual(EMPTY);
     // NO VALUE TRAVELS IN A URL: the address the action sent the person to carries the code alone.
     expect(await post(TYPED)).not.toContain("typed-owner");
     // A success clears the draft for a later visit.
@@ -881,8 +926,9 @@ describe("R1c — the operator invitation's pages and routes, and the forms that
     expect(await act(issueInvitation, { ...TYPED, slug: SLUG.one })).toBe("/console/operators/invite?msg=operator_slug_taken");
     expect(words(await invitePage({ msg: "operator_slug_taken" }))).toContain(CONSOLE_MESSAGES.operator_slug_taken);
     expect((await owner.query(`select count(*)::int as n from operator_invitations where slug like 'r1a-pages-%' or slug = 'new'`)).rows[0].n).toBe(before);
-    // THE DECOY again, for this form: a draft held, no message, every field empty.
+    // THE DECOY again, for this form: a draft held, no message — or another page's banner — every field empty.
     expect(fieldValues(await invitePage())).toEqual(EMPTY);
+    expect(fieldValues(await invitePage({ msg: "platform_seat_granted" }))).toEqual(EMPTY);
   });
 
   it("issued: the invitations page with its banner, the link's MASK and the way to the route — the token in no markup; the route shows it once, then never again; the operators page counts it pending", async () => {

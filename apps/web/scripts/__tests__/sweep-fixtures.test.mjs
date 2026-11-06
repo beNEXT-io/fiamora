@@ -156,26 +156,42 @@ describe("sweepFixtures", () => {
     }
   });
 
-  it("R1c (stop 4) — sweeps a run's operator invitations, by its addresses and by its people, before the tenants and people they name; and FAILS on one whose owner the delete cannot match but the check can", async () => {
+  it("R1c (stop 4; addendum 1, H) — sweeps a run's operator invitations BY THEIR OWNER'S ADDRESS ALONE; one owned by another address that a run's person issued or withdrew is never deleted — counted by name, its people spared, the run red; and FAILS on one whose owner the delete cannot match but the check can", async () => {
     const insert = `insert into operator_invitations (name, slug, owner_email, token_hash, expires_at, invited_by, state, withdrawn_at, withdrawn_by, withdraw_note)
                     values ($1, $2, $3, $4, now() + interval '7 days', $5, $6, $7, $8, $9)`;
     const hash = (digit) => digit.repeat(64);
-    const { rows: staff } = await owner.query(`insert into users (email) values ($1) returning id`, [`${PREFIX}-inviter@example.com`]);
+    const count = async (digits) =>
+      (await owner.query(`select count(*)::int as n from operator_invitations where token_hash = any($1::text[])`, [digits.map(hash)])).rows[0].n;
     const { rows: outsider } = await owner.query(`insert into users (email) values ('sweep-outside-issuer@example.org') returning id`);
+    const said = [];
+    const error = vi.spyOn(console, "error").mockImplementation((line) => {
+      said.push(String(line));
+    });
     try {
-      // BY ITS PEOPLE: owned by nobody the run made, issued and withdrawn by the run's person.
-      await owner.query(insert, ["Sweep Outside Owner", "sweep-outside-owner", "sweep-outside-owner@example.org", hash("a"), staff[0].id, "withdrawn", new Date(), staff[0].id, "the sweep test"]);
-      // BY ITS ADDRESS: issued by nobody the run made, owned by the run's address.
+      // SWEPT, BY ITS ADDRESS: owned by the run's address, issued by nobody the run made.
       await owner.query(insert, [`${PREFIX} Owned`, `${PREFIX}-owned`, `${PREFIX}-owner@example.com`, hash("b"), outsider[0].id, "pending", null, null, null]);
       await expect(sweep()).resolves.toBe(true);
-      expect((await owner.query(`select count(*)::int as n from operator_invitations where token_hash = any($1::text[])`, [[hash("a"), hash("b")]])).rows[0].n).toBe(0);
+      expect(await count(["b"])).toBe(0);
 
-      // PLANTED OUTSIDE THE DELETE (#56): `.invalid` — the check's address, not the delete's; a label neither sees.
+      // PLANTED OUTSIDE THE DELETE (#56), BY ITS PEOPLE: owned by an address nobody's patterns see, issued and withdrawn
+      // by the run's person — a run's staff inviting a real address. Never deleted; counted by name; the issuer spared.
+      const { rows: inviter } = await owner.query(`insert into users (email) values ($1) returning id`, [`${PREFIX}-inviter-two@example.com`]);
+      await owner.query(insert, ["Sweep Outside Owner", "sweep-outside-owner", "sweep-outside-owner@example.org", hash("a"), inviter[0].id, "withdrawn", new Date(), inviter[0].id, "the sweep test"]);
+      await expect(sweep()).resolves.toBe(false);
+      expect(process.exitCode).toBe(1);
+      expect(said.join("\n")).toContain("1 operator invitations issued or withdrawn by a run's person");
+      expect(await count(["a"]), "never deleted").toBe(1);
+      expect((await owner.query(`select count(*)::int as n from users where id = $1`, [inviter[0].id])).rows[0].n, "its issuer spared").toBe(1);
+      await owner.query(`delete from operator_invitations where token_hash = $1`, [hash("a")]);
+      process.exitCode = undefined;
+
+      // PLANTED OUTSIDE THE DELETE (#56), BY ITS ADDRESS: `.invalid` — the check's address, not the delete's; a label neither sees.
       await owner.query(insert, ["Stranded", "stranded-invitation", `${PREFIX}-owner@example.invalid`, hash("c"), outsider[0].id, "pending", null, null, null]);
       await expect(sweep()).resolves.toBe(false);
       expect(process.exitCode).toBe(1);
-      expect((await owner.query(`select count(*)::int as n from operator_invitations where token_hash = $1`, [hash("c")])).rows[0].n, "the row survives").toBe(1);
+      expect(await count(["c"]), "the row survives").toBe(1);
     } finally {
+      error.mockRestore();
       await owner.query(`delete from operator_invitations where token_hash = any($1::text[])`, [[hash("a"), hash("b"), hash("c")]]);
       await owner.query(`delete from users where id = $1`, [outsider[0].id]);
     }

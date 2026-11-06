@@ -392,6 +392,7 @@ export const SEAT_WORDS = {
   operator_link_expired: "this operator invitation has expired — ask the platform for a new one",
   operator_link_none: "no operator invitation is being redeemed",
   operator_link_taken: "the operator's address was taken before this invitation was used — ask the platform for a new one",
+  operator_link_issuer_revoked: "the person who sent this operator invitation no longer acts for the platform — ask the platform for a new one",
 } as const;
 
 /**
@@ -436,7 +437,7 @@ export const SEAT_INVITE_ANSWERS = ["seat_pending", "seat_held", "seat_invalid",
 
 /**
  * The redeems' keys, each its `?msg=` sentence on the chooser — the seat's six (W3 §2; addendum 1, ruling 4; W4's
- * `seat_forbidden`) and, since R1c, an operator invitation's six (`operator_link_…`, stop 4).
+ * `seat_forbidden`) and, since R1c, an operator invitation's seven (`operator_link_…`, stop 4; `issuer_revoked`, addendum 1, C).
  */
 const REDEEM_MESSAGES = [
   "seat_address",
@@ -451,6 +452,7 @@ const REDEEM_MESSAGES = [
   "operator_link_expired",
   "operator_link_none",
   "operator_link_taken",
+  "operator_link_issuer_revoked",
 ] as const satisfies readonly (keyof typeof SEAT_WORDS)[];
 export type RedeemMessage = (typeof REDEEM_MESSAGES)[number];
 

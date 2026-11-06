@@ -50,8 +50,11 @@ export class OperatorInvitationRefusal extends Error {
   }
 }
 
-/** Why a redeem made nothing — each a key the chooser says a sentence for. */
-export const OPERATOR_REDEEM_REFUSALS = ["unknown", "accepted", "withdrawn", "expired", "address", "slug_taken"] as const;
+/**
+ * Why a redeem made nothing — each a key the chooser says a sentence for. `issuer_revoked` (addendum 1, C): the
+ * person who issued it no longer holds a live platform seat, and their outstanding links died with it.
+ */
+export const OPERATOR_REDEEM_REFUSALS = ["unknown", "accepted", "withdrawn", "expired", "address", "slug_taken", "issuer_revoked"] as const;
 export type OperatorRedeemRefusalReason = (typeof OPERATOR_REDEEM_REFUSALS)[number];
 
 export class OperatorRedeemRefusal extends Error {
@@ -219,6 +222,8 @@ export interface OperatorInvitationByToken {
   ownerEmail: string;
   state: "pending" | "accepted" | "withdrawn";
   expiresAt: Date;
+  /** Whether its issuer still holds a live platform seat — 0066's `operator_invitation_issuer_seated()` (addendum 1, C). */
+  issuerSeated: boolean;
 }
 
 /**
@@ -227,11 +232,16 @@ export interface OperatorInvitationByToken {
  * SELECT policy, as `readSeatInvitationByToken` reads the seat's. Holding a
  * token authorises READING the invitation, not redeeming it: the redeem
  * applies the address on top.
+ *
+ * AND WHETHER ITS ISSUER IS STILL SEATED (addendum 1, C), asked in the same
+ * transaction of 0066's `operator_invitation_issuer_seated()`: the invitee
+ * cannot read `platform_seats`, so the function answers for the one
+ * invitation whose token's hash the transaction carries, and nothing else.
  */
 export async function readOperatorInvitationByToken(token: string): Promise<OperatorInvitationByToken | null> {
   if (typeof token !== "string" || token.length === 0 || token.length > 200) return null;
-  const rows = await withInvitationToken(hashToken(token), (tx) =>
-    tx
+  return withInvitationToken(hashToken(token), async (tx) => {
+    const [row] = await tx
       .select({
         id: operatorInvitations.id,
         slug: operatorInvitations.slug,
@@ -240,9 +250,12 @@ export async function readOperatorInvitationByToken(token: string): Promise<Oper
         expiresAt: operatorInvitations.expiresAt,
       })
       .from(operatorInvitations)
-      .limit(1),
-  );
-  return rows[0] ?? null;
+      .limit(1);
+    if (!row) return null;
+    const asked = await tx.execute(sql`select operator_invitation_issuer_seated() as seated`);
+    const [answer] = asked.rows as Array<{ seated: unknown }>;
+    return { ...row, issuerSeated: answer?.seated === true };
+  });
 }
 
 const redeemSchema = z.object({
@@ -259,9 +272,12 @@ const redeemSchema = z.object({
  *
  * THE ORDER IS THE DESIGN, the seat redeem's (`redeemSeatInvitation`): the
  * row read by the token's hash, before any tenant exists; then judged —
- * accepted or withdrawn by its state, expiry at this instant, and the
- * session's address against the owner's — any of them refusing with its
- * reason, writing nothing. Then ONE TRANSACTION through the invitation door
+ * accepted or withdrawn by its state, expiry at this instant, its issuer's
+ * seat (addendum 1, C: a revoked person's links die with the seat, said by
+ * name before the door is tried — rule 29), and the session's address against
+ * the owner's — any of them refusing with its reason, writing nothing. The
+ * door itself asks the issuer's seat again, so a revocation between the read
+ * and the insert is refused by the database. Then ONE TRANSACTION through the invitation door
  * (`withTenantMade`): the row re-read FOR UPDATE (two redeems of one link
  * serialise on it — 0066's redeem policy is what lets the invitee lock it),
  * judged again; the operator made by `writeOperator`, the issuer its
@@ -277,6 +293,7 @@ export async function redeemOperatorInvitation(request: { token: string; userId:
   if (invitation.state === "accepted") throw new OperatorRedeemRefusal("accepted");
   if (invitation.state === "withdrawn") throw new OperatorRedeemRefusal("withdrawn");
   if (judgeExpiry(invitation.expiresAt, new Date()) === "expired") throw new OperatorRedeemRefusal("expired");
+  if (!invitation.issuerSeated) throw new OperatorRedeemRefusal("issuer_revoked");
   if (invitation.ownerEmail !== input.email.toLowerCase()) throw new OperatorRedeemRefusal("address");
 
   const tenantId = randomUUID();
@@ -286,6 +303,9 @@ export async function redeemOperatorInvitation(request: { token: string; userId:
       if (!row || row.state === "accepted") throw new OperatorRedeemRefusal("accepted");
       if (row.state === "withdrawn") throw new OperatorRedeemRefusal("withdrawn");
       if (judgeExpiry(row.expiresAt, new Date()) === "expired") throw new OperatorRedeemRefusal("expired");
+      // The issuer's seat, asked again under the lock — the door asks it a third time, at the insert itself.
+      const asked = await tx.execute(sql`select operator_invitation_issuer_seated() as seated`);
+      if ((asked.rows[0] as { seated?: unknown } | undefined)?.seated !== true) throw new OperatorRedeemRefusal("issuer_revoked");
       const made = await writeOperator(
         tx,
         tenantId,
