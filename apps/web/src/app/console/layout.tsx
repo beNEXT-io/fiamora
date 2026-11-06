@@ -47,6 +47,8 @@ export default async function ConsoleShell({ children }: { children: ReactNode }
         { href: CONSOLE_PATHS.custody, text: CONSOLE_WORDS.custody },
         // R1c (stop 3): the platform seats, their grant and revoke pages beneath.
         { href: CONSOLE_PATHS.seats, text: CONSOLE_WORDS.seats, beneath: [`${CONSOLE_PATHS.seats}/`] },
+        // R1c (stop 4): the operator invitations, their withdraw pages beneath.
+        { href: CONSOLE_PATHS.invitations, text: CONSOLE_WORDS.invitations, beneath: [`${CONSOLE_PATHS.invitations}/`] },
       ],
     },
   ];

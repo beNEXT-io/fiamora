@@ -1,5 +1,8 @@
+import { formDraftCookie } from "@/app/_lib/form-draft-cookie";
 import { inviteCookie } from "@/app/_lib/invite-cookie";
 import { inviteLinkCookie } from "@/app/_lib/invite-link-cookie";
+import { operatorHopCookie } from "@/app/_lib/operator-hop-cookie";
+import { operatorLinkCookie } from "@/app/_lib/operator-link-cookie";
 import { seatHopCookie } from "@/app/_lib/seat-hop-cookie";
 import { seatLinkCookie } from "@/app/_lib/seat-link-cookie";
 import { verificationRefCookie } from "@/app/_lib/verification-ref-cookie";
@@ -16,9 +19,12 @@ import { pendingCookie, sessionCookie } from "@/auth";
  * a credential that admits its bearer to a venue.
  *
  * They are all here for the same reason they all go through `hardenedCookie`:
- * each one is a credential. That is the whole membership rule, and it is why
- * this list needs no judgement call per row — a cookie that did not need
- * hardening would not be in `hardenedCookie`'s callers either.
+ * each one is a credential — or, since R1c, a value a person typed that a
+ * refused form keeps (`fiamora_form_draft`: an address on a possibly shared
+ * machine, which must not outlive a sign-out either). That is the whole
+ * membership rule, and it is why this list needs no judgement call per row —
+ * a cookie that did not need hardening would not be in `hardenedCookie`'s
+ * callers either.
  *
  * GETTERS, NOT VALUES, and that is not a style choice. `hardenedCookie` REFUSES
  * to issue the relaxed form in production over http, by throwing. A list of
@@ -41,4 +47,10 @@ export const HARDENED_COOKIES = [
   // its operator; and its token, across the invitee's sign-in.
   seatLinkCookie,
   seatHopCookie,
+  // SPEC-0005 R1c (stop 4): an operator invitation's link, back to the platform
+  // person who issued it; and its token, across the invitee's sign-in.
+  operatorLinkCookie,
+  operatorHopCookie,
+  // SPEC-0005 R1c (stop 8; the reading, F7): what a refused form keeps.
+  formDraftCookie,
 ] as const;

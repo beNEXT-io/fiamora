@@ -2,6 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { getSession } from "@/auth";
+import { clearFormDraft, setFormDraft } from "@/app/_lib/form-draft-cookie";
 import { logDriverError } from "@/app/_lib/log";
 import { ConsoleRefusal, OperatorRefusal, createOperator } from "@/modules/platform";
 import { CONSOLE_PATHS, type ConsoleMessage } from "../../_components/words";
@@ -36,22 +37,25 @@ export async function makeOperator(formData: FormData): Promise<void> {
   const session = await getSession();
   if (!session) redirect("/sign-in");
 
+  const typed = { name: field(formData, "name"), slug: field(formData, "slug"), ownerEmail: field(formData, "ownerEmail"), note: field(formData, "note") };
   let destination: string;
   try {
-    const made = await createOperator(
-      { name: field(formData, "name"), slug: field(formData, "slug"), ownerEmail: field(formData, "ownerEmail"), note: field(formData, "note") },
-      session.userId,
-    );
+    const made = await createOperator(typed, session.userId);
+    // R1c (stop 8): a success leaves no draft behind for a later visit to find.
+    await clearFormDraft();
     // R1b (stop 7; addendum 1, O): the code follows the act — `?created=`.
     destination = `${CONSOLE_PATHS.operators}?created=${encodeURIComponent(made.slug)}`;
   } catch (cause) {
     if (cause instanceof ConsoleRefusal) destination = FORM;
     else if (cause instanceof OperatorRefusal) {
+      // A REFUSED FORM KEEPS WHAT WAS TYPED (R1c, stop 8): the values in the draft cookie, never in the URL.
+      await setFormDraft("new-operator", typed);
       // TYPED AS A KEY OF THE MAP THE FORM PAGE READS BACK (banner-codes' tenth decision): a code nothing can say does not compile.
       const message: ConsoleMessage = `operator_${cause.code}`;
       destination = `${FORM}?msg=${message}`;
     } else {
       logDriverError("console", "createOperator", cause);
+      await setFormDraft("new-operator", typed);
       destination = `${FORM}?msg=operator_failed`;
     }
   }

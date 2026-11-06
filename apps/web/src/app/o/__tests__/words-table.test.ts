@@ -44,15 +44,17 @@ import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVe
 import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, AuditHolderParty, AuditRefusalRow, AuditView, ExceptionRow, ExceptionStatus } from "@/modules/platform";
 import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, tabsFor } from "@/modules/platform";
 // R1a: the console's one refusal and its form's refusals, by name.
-import { NO_PLATFORM_SEAT, OPERATOR_REFUSALS, PLATFORM_SEAT_REFUSALS } from "@/modules/platform";
+import { NO_PLATFORM_SEAT, OPERATOR_INVITATION_REFUSALS, OPERATOR_REFUSALS, PLATFORM_SEAT_REFUSALS } from "@/modules/platform";
 import type { QueueAcross } from "@/modules/chain";
 import type { ConsoleHome, OperatorRow } from "@/modules/platform";
 import {
   CONSOLE_MESSAGES,
   CONSOLE_WORDS,
   CUSTODY_WORDS,
+  INVITATIONS_WORDS,
   SEATS_WORDS,
   messageHref,
+  pendingInvitationsLine,
   registeredCount,
   CREATED_WORDS,
   JOBS_WORDS,
@@ -3063,6 +3065,7 @@ describe("R1a — the console's sentences, by name", () => {
     expect(CONSOLE_MESSAGES).toEqual({
       operator_name_required: "A name is required — at most 120 characters; nothing was created.",
       operator_slug_invalid: "The slug is lower-case letters, digits and hyphens, beginning and ending with a letter or a digit; nothing was created.",
+      operator_slug_reserved: "That slug is one the platform's own pages use — choose another; nothing was created.",
       operator_slug_taken: "That slug is taken — the Operators page shows who holds it; nothing new was created.",
       operator_email_invalid: "The owner's address is not an e-mail address; nothing was created.",
       operator_note_too_long: "The note is at most 200 characters; nothing was created.",
@@ -3077,6 +3080,13 @@ describe("R1a — the console's sentences, by name", () => {
       platform_seat_failed: "The act did not finish — nothing was written; try again.",
       platform_seat_granted: "Seat granted.",
       platform_seat_revoked: "Seat revoked.",
+      // R1c (stop 4): the operator invitation's acts.
+      operator_invitation_slug_invited: "A pending invitation already holds that slug — the Invitations page shows it; no second invitation was created.",
+      operator_invitation_not_pending: "That invitation is not pending — it was accepted or withdrawn already; nothing was written.",
+      operator_invitation_reason_too_short: "A reason is required — at least ten characters; nothing was written.",
+      operator_invitation_failed: "The invitation was not created — nothing was written; try again.",
+      operator_invitation_created: "Invitation created — its link is below, shown once.",
+      operator_invitation_withdrawn: "Invitation withdrawn.",
     });
     // Every code createOperator and the seat acts refuse by has its sentence, and no sentence names a code nothing refuses by.
     expect(Object.keys(CONSOLE_MESSAGES).sort()).toEqual(
@@ -3087,6 +3097,10 @@ describe("R1a — the console's sentences, by name", () => {
         "platform_seat_failed",
         "platform_seat_granted",
         "platform_seat_revoked",
+        ...OPERATOR_INVITATION_REFUSALS.map((code) => `operator_invitation_${code}`),
+        "operator_invitation_failed",
+        "operator_invitation_created",
+        "operator_invitation_withdrawn",
       ].sort(),
     );
     expect(messageHref("/console/seats", "platform_seat_granted")).toBe("/console/seats?msg=platform_seat_granted");
@@ -3102,7 +3116,9 @@ describe("R1a — the console's sentences, by name", () => {
       jobs: "Jobs",
       custody: "Custody",
       seats: "Seats",
+      invitations: "Invitations",
       newOperator: "New operator",
+      inviteOperator: "Invite an operator",
       platform: "The platform",
       role: "platform seat",
       gateway: "The gateway",
@@ -3165,6 +3181,46 @@ describe("R1a — the console's sentences, by name", () => {
       },
       noSeat: "No platform seat has that address.",
     });
+  });
+
+  it("the operator invitation's words (R1c, stop 4): its form, the register's four groups and columns, the link's mask, the withdraw page, the pending line", () => {
+    expect(INVITATIONS_WORDS).toEqual({
+      title: "Operator invitations",
+      form: {
+        title: "Invite an operator",
+        lead: "The owner signs in at the link with this address and makes the operator; the invitation lives seven days and is used once.",
+        submit: "Create the invitation",
+      },
+      groups: { pending: "Pending", accepted: "Accepted", withdrawn: "Withdrawn", expired: "Expired" },
+      columns: ["Operator", "Slug", "Owner's address", "Issued", "State"],
+      expires: "expires",
+      accepted: "accepted",
+      withdrawn: "withdrawn",
+      expired: "expired",
+      withdraw: "Withdraw",
+      mask: "The link, for",
+      maskTail: "— shown once:",
+      showLink: "show the link",
+      none: "No invitations.",
+      emptyGroup: "None.",
+      pendingNoun: "invitation",
+      pendingTail: "pending",
+      withdrawForm: {
+        title: "Withdraw an operator invitation",
+        operator: "Operator",
+        slug: "Slug",
+        owner: "Owner's address",
+        issued: "Issued",
+        reason: "Reason",
+        reasonHint: "at least ten characters — why the invitation ends",
+        submit: "Withdraw the invitation",
+        cancel: "Cancel",
+      },
+      noInvitation: "No invitation has that address.",
+      linkGone: "This link was shown once. Create a new invitation to show another.",
+    });
+    expect(pendingInvitationsLine(1)).toBe("1 invitation pending");
+    expect(pendingInvitationsLine(2)).toBe("2 invitations pending");
   });
 
   it("the desk's two ways in: the profile block's Console row, and the chooser's third list with its one row", () => {
@@ -3441,7 +3497,16 @@ describe("R1b — who created an operator, four ways, by the event's payload (st
     // An actor in no `users` row: said so, never guessed.
     expect(createdBy({ kind: "console", by: null })).toBe("by an unknown person");
     expect(createdBy({ kind: "sign-in", by: null, byOwner: false })).toBe("by an unknown person, at sign-in");
-    expect(CREATED_WORDS).toEqual({ beforeConsole: "before the console", byItsOwner: "by its owner, at sign-in", atSignIn: "at sign-in", unknown: "an unknown person" });
+    // R1c (stop 4): through an operator invitation — the issuer its author.
+    expect(createdBy({ kind: "invitation", by: SAM })).toBe("by Sam F., through an invitation");
+    expect(createdBy({ kind: "invitation", by: null })).toBe("by an unknown person, through an invitation");
+    expect(CREATED_WORDS).toEqual({
+      beforeConsole: "before the console",
+      byItsOwner: "by its owner, at sign-in",
+      atSignIn: "at sign-in",
+      throughInvitation: "through an invitation",
+      unknown: "an unknown person",
+    });
   });
 
   it("createdByForFile — the CSV's four forms: the address, `its owner, at sign-in`, `⟨address⟩, at sign-in`, `before the console` (addendum 1, M)", () => {

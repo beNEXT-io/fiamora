@@ -18,7 +18,15 @@
  * The charter's §2a carries the rule.
  */
 import type { GatewayInstance, QueueAcross } from "@/modules/chain";
-import type { ConsoleHome, JobSubject, OperatorCreation, OperatorRefusalCode, OperatorRow, PlatformSeatRefusalCode } from "@/modules/platform";
+import type {
+  ConsoleHome,
+  JobSubject,
+  OperatorCreation,
+  OperatorInvitationRefusalCode,
+  OperatorRefusalCode,
+  OperatorRow,
+  PlatformSeatRefusalCode,
+} from "@/modules/platform";
 import {
   ON_CHAIN_WORDS,
   type StackedCell,
@@ -49,7 +57,13 @@ export const CONSOLE_PATHS = {
   custody: "/console/custody",
   seats: "/console/seats",
   newSeat: "/console/seats/new",
+  invitations: "/console/invitations",
+  inviteOperator: "/console/operators/invite",
 } as const;
+
+/** An operator invitation's withdraw page (R1c, stop 4: the act-page shape). */
+export const consoleInvitationWithdrawPath = (invitationId: string): string =>
+  `${CONSOLE_PATHS.invitations}/${encodeURIComponent(invitationId)}/withdraw`;
 
 /** An operator's own page in the console — never its desk (P-4). */
 export const consoleOperatorPath = (slug: string): string => `${CONSOLE_PATHS.operators}/${encodeURIComponent(slug)}`;
@@ -65,7 +79,9 @@ export const CONSOLE_WORDS = {
   jobs: "Jobs",
   custody: "Custody",
   seats: "Seats",
+  invitations: "Invitations",
   newOperator: "New operator",
+  inviteOperator: "Invite an operator",
   /** The profile block: the line above the name, and the role beneath it (addendum 1, G). */
   platform: "The platform",
   role: "platform seat",
@@ -112,6 +128,8 @@ export const CREATED_WORDS = {
   beforeConsole: "before the console",
   byItsOwner: "by its owner, at sign-in",
   atSignIn: "at sign-in",
+  /** R1c (stop 4): made through an operator invitation — the issuer its author, the invitee the one who clicked. */
+  throughInvitation: "through an invitation",
   unknown: "an unknown person",
 } as const;
 
@@ -266,6 +284,55 @@ export const SEATS_WORDS = {
   noSeat: "No platform seat has that address.",
 } as const;
 
+/**
+ * THE OPERATOR INVITATION (R1c, stop 4; the brief's 3.7 (a)): its form — the
+ * New operator form's four fields — the invitations register by state, the
+ * link's mask (shown once, never its token), and the withdraw page.
+ */
+export const INVITATIONS_WORDS = {
+  title: "Operator invitations",
+  form: {
+    title: "Invite an operator",
+    lead: "The owner signs in at the link with this address and makes the operator; the invitation lives seven days and is used once.",
+    submit: "Create the invitation",
+  },
+  /** The register's four groups, each by its state. */
+  groups: { pending: "Pending", accepted: "Accepted", withdrawn: "Withdrawn", expired: "Expired" },
+  columns: ["Operator", "Slug", "Owner's address", "Issued", "State"],
+  /** A pending row's state cell: its expiry, to the minute. */
+  expires: "expires",
+  accepted: "accepted",
+  withdrawn: "withdrawn",
+  expired: "expired",
+  withdraw: "Withdraw",
+  /** THE MASK — the link is the route's to show, once; the page never holds the token (rule 19). */
+  mask: "The link, for",
+  maskTail: "— shown once:",
+  showLink: "show the link",
+  none: "No invitations.",
+  emptyGroup: "None.",
+  /** The operators page's line, counted in the request: `2 invitations pending`. */
+  pendingNoun: "invitation",
+  pendingTail: "pending",
+  withdrawForm: {
+    title: "Withdraw an operator invitation",
+    operator: "Operator",
+    slug: "Slug",
+    owner: "Owner's address",
+    issued: "Issued",
+    reason: "Reason",
+    reasonHint: "at least ten characters — why the invitation ends",
+    submit: "Withdraw the invitation",
+    cancel: "Cancel",
+  },
+  noInvitation: "No invitation has that address.",
+  /** The link route's answer when the cookie names nothing it will show — asked twice, or never issued here. */
+  linkGone: "This link was shown once. Create a new invitation to show another.",
+} as const;
+
+/** The operators page's line where invitations are pending: `1 invitation pending`, `2 invitations pending`. */
+export const pendingInvitationsLine = (n: number): string => `${count(n, INVITATIONS_WORDS.pendingNoun)} ${INVITATIONS_WORDS.pendingTail}`;
+
 /** The New operator form (R1b, stop 7: the act is *Create*). */
 export const OPERATOR_FORM = {
   title: "New operator",
@@ -282,6 +349,8 @@ export const OPERATOR_FORM = {
 export const CONSOLE_MESSAGES = {
   operator_name_required: "A name is required — at most 120 characters; nothing was created.",
   operator_slug_invalid: "The slug is lower-case letters, digits and hyphens, beginning and ending with a letter or a digit; nothing was created.",
+  // R1c (stop 8): a word the console's and the desk's own pages take — an operator by it could never be reached.
+  operator_slug_reserved: "That slug is one the platform's own pages use — choose another; nothing was created.",
   // The review pass (R1a): a form posted twice meets its own first post here, so the sentence points at the list
   // rather than saying nothing was created — the first post may have created it.
   operator_slug_taken: "That slug is taken — the Operators page shows who holds it; nothing new was created.",
@@ -298,13 +367,24 @@ export const CONSOLE_MESSAGES = {
   platform_seat_failed: "The act did not finish — nothing was written; try again.",
   platform_seat_granted: "Seat granted.",
   platform_seat_revoked: "Seat revoked.",
+  // R1c (stop 4): the operator invitation's acts — the shared four fields refuse as New operator's do, above.
+  operator_invitation_slug_invited: "A pending invitation already holds that slug — the Invitations page shows it; no second invitation was created.",
+  operator_invitation_not_pending: "That invitation is not pending — it was accepted or withdrawn already; nothing was written.",
+  operator_invitation_reason_too_short: "A reason is required — at least ten characters; nothing was written.",
+  operator_invitation_failed: "The invitation was not created — nothing was written; try again.",
+  operator_invitation_created: "Invitation created — its link is below, shown once.",
+  operator_invitation_withdrawn: "Invitation withdrawn.",
 } as const satisfies Record<
   | `operator_${OperatorRefusalCode}`
   | "operator_failed"
   | `platform_seat_${PlatformSeatRefusalCode}`
   | "platform_seat_failed"
   | "platform_seat_granted"
-  | "platform_seat_revoked",
+  | "platform_seat_revoked"
+  | `operator_invitation_${OperatorInvitationRefusalCode}`
+  | "operator_invitation_failed"
+  | "operator_invitation_created"
+  | "operator_invitation_withdrawn",
   string
 >;
 export type ConsoleMessage = keyof typeof CONSOLE_MESSAGES;
@@ -333,16 +413,18 @@ export function personWords(person: { name: string | null; email: string }): str
 }
 
 /**
- * THE CREATED BY-LINE (R1b, stop 4; addendum 1, K): four forms, by the event's
- * payload — the console's door `by ⟨actor⟩`; sign-in's `by its owner, at
- * sign-in` while the actor still owns it, `by ⟨actor⟩, at sign-in` once they
- * no longer do; no event `before the console`. An actor in no `users` row is
- * said so, never guessed.
+ * THE CREATED BY-LINE (R1b, stop 4; addendum 1, K; R1c, stop 4): five forms,
+ * by the event's payload — the console's door `by ⟨actor⟩`; an invitation's
+ * `by ⟨issuer⟩, through an invitation`; sign-in's `by its owner, at sign-in`
+ * while the actor still owns it, `by ⟨actor⟩, at sign-in` once they no longer
+ * do; no event `before the console`. An actor in no `users` row is said so,
+ * never guessed.
  */
 export function createdBy(created: OperatorCreation): string {
   if (created.kind === "none") return CREATED_WORDS.beforeConsole;
   const actor = created.by === null ? CREATED_WORDS.unknown : personWords(created.by);
   if (created.kind === "console") return `by ${actor}`;
+  if (created.kind === "invitation") return `by ${actor}, ${CREATED_WORDS.throughInvitation}`;
   return created.byOwner ? CREATED_WORDS.byItsOwner : `by ${actor}, ${CREATED_WORDS.atSignIn}`;
 }
 
@@ -355,6 +437,7 @@ export function createdByForFile(created: OperatorCreation): string {
   if (created.kind === "none") return CREATED_WORDS.beforeConsole;
   const actor = created.by === null ? CREATED_WORDS.unknown : created.by.email;
   if (created.kind === "console") return actor;
+  if (created.kind === "invitation") return `${actor}, ${CREATED_WORDS.throughInvitation}`;
   return created.byOwner ? CREATED_WORDS.byItsOwner.replace(/^by /, "") : `${actor}, ${CREATED_WORDS.atSignIn}`;
 }
 

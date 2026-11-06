@@ -32,7 +32,7 @@ import { assets, legalEntities, marketplaces, memberships, platformSeats, seats,
 import { ChainSeam } from "@/modules/chain";
 import type { ChainHalfRead, GatewayInstance, JobRead, JobsFilter, QueueAcross } from "@/modules/chain";
 import { type TenantCreation, recordEventIn, tenantCreations } from "@/modules/ledger";
-import { REASON_FLOOR, SLUG_PATTERN, isUniqueViolation } from "./shared";
+import { REASON_FLOOR, RESERVED_SLUGS, SLUG_PATTERN, isUniqueViolation } from "./shared";
 
 /** The console's one refusal: one sentence, the same status, whoever asks (the desk's `NO_SEAT_HERE` shape). */
 export const NO_PLATFORM_SEAT = "You hold no platform seat.";
@@ -50,7 +50,7 @@ export class ConsoleRefusal extends Error {
 }
 
 /** Why `createOperator` made nothing — each a key the form page says a sentence for (`operator_<code>`). */
-export const OPERATOR_REFUSALS = ["name_required", "slug_invalid", "slug_taken", "email_invalid", "note_too_long"] as const;
+export const OPERATOR_REFUSALS = ["name_required", "slug_invalid", "slug_reserved", "slug_taken", "email_invalid", "note_too_long"] as const;
 export type OperatorRefusalCode = (typeof OPERATOR_REFUSALS)[number];
 
 /** A refusal by name: nothing was written. */
@@ -86,6 +86,8 @@ export interface ConsolePerson {
  */
 export type OperatorCreation =
   | { kind: "console"; by: ConsolePerson | null }
+  /** R1c: made through an operator invitation — `by` the platform person who issued it. */
+  | { kind: "invitation"; by: ConsolePerson | null }
   | { kind: "sign-in"; by: ConsolePerson | null; byOwner: boolean }
   | { kind: "none" };
 
@@ -743,6 +745,7 @@ async function operatorsRead(userId: string): Promise<{ rows: OperatorRow[]; peo
 function createdOf(creation: TenantCreation | null, by: ConsolePerson | null, ownerIds: readonly string[]): OperatorCreation {
   if (creation === null) return { kind: "none" };
   if (creation.origin === "console") return { kind: "console", by };
+  if (creation.origin === "invitation") return { kind: "invitation", by };
   return { kind: "sign-in", by, byOwner: creation.actorUserId !== null && ownerIds.includes(creation.actorUserId) };
 }
 
@@ -800,7 +803,8 @@ export interface OperatorFields {
  * THE NEW OPERATOR FORM'S RULES, ONCE (SPEC-0005 R1c, stop 4: the invitation's
  * four fields "validated as `createOperator` validates them"). Refusals by
  * name, each before anything is read or written: a name trimmed to 1–120
- * characters, a slug by `SLUG_PATTERN` (validated, never parsed), the owner's
+ * characters, a slug by `SLUG_PATTERN` (validated, never parsed) and not one
+ * the routes reserve (`RESERVED_SLUGS`, stop 8: `slug_reserved`), the owner's
  * address, a note of at most 200 after trimming.
  */
 export function operatorFieldsOf(request: { name: string; slug: string; ownerEmail: string; note?: string | null }): OperatorFields {
@@ -808,6 +812,7 @@ export function operatorFieldsOf(request: { name: string; slug: string; ownerEma
   if (name.length < 1 || name.length > 120) throw new OperatorRefusal("name_required");
   const slug = String(request.slug ?? "");
   if (!SLUG_PATTERN.test(slug)) throw new OperatorRefusal("slug_invalid");
+  if (RESERVED_SLUGS.includes(slug)) throw new OperatorRefusal("slug_reserved");
   const ownerEmail = String(request.ownerEmail ?? "").trim().toLowerCase();
   if (!ADDRESS.safeParse(ownerEmail).success) throw new OperatorRefusal("email_invalid");
   const note = String(request.note ?? "").trim();
@@ -832,7 +837,7 @@ type MadeTx = Parameters<Parameters<typeof withTenantMade>[2]>[0];
  * nothing but `users` (`withTenantMade`'s limit). A fault anywhere leaves none
  * of them (`console-atomic.test.ts`).
  */
-async function writeOperator(
+export async function writeOperator(
   tx: MadeTx,
   tenantId: string,
   fields: OperatorFields,

@@ -6,7 +6,17 @@
  * unfinished. Framework-free.
  */
 import { CHAIN_JOB_KINDS } from "@/modules/chain";
-import type { ConsoleCustody, ConsoleJob, ConsoleJobs, ConsolePerson, OperatorPage, OperatorRow, PlatformSeatRow } from "@/modules/platform";
+import type {
+  ConsoleCustody,
+  ConsoleJob,
+  ConsoleJobs,
+  ConsolePerson,
+  OperatorInvitationRow,
+  OperatorInvitationState,
+  OperatorPage,
+  OperatorRow,
+  PlatformSeatRow,
+} from "@/modules/platform";
 import { truncate } from "@/app/o/_components/shared";
 import { type HiddenField, type StackedCell, type ToneLine, clock, clockSeconds, count, num } from "@/app/o/_components/words";
 import { pageNumberOf, pageOf, queryValue as one } from "@/app/o/_components/register";
@@ -24,11 +34,13 @@ import {
   CONSOLE_PATHS,
   CREATED_WORDS,
   CUSTODY_WORDS,
+  INVITATIONS_WORDS,
   JOBS_WORDS,
   OPERATOR_COLUMNS,
   OPERATOR_PAGE_WORDS,
   REGISTER_WORDS,
   SEATS_WORDS,
+  consoleInvitationWithdrawPath,
   consoleOperatorPath,
   consoleSeatRevokePath,
   createdBy,
@@ -519,5 +531,65 @@ export function seatsView(rows: readonly PlatformSeatRow[]): SeatsView {
               act: row.revokedAt !== null ? null : row.yours ? { muted: SEATS_WORDS.yours } : { text: SEATS_WORDS.revoke, href: consoleSeatRevokePath(row.seatId) },
             })),
           },
+  };
+}
+
+/* ─── THE OPERATOR INVITATIONS (R1c, stop 4) ─────────────────────────────────── */
+
+/** One invitation's row as it draws — an accepted one's name the way to its operator's page in the console. */
+export interface InvitationRowView {
+  key: string;
+  operator: { text: string; href: string } | string;
+  slug: string;
+  owner: string;
+  issued: string;
+  state: string;
+  act: { text: string; href: string } | null;
+}
+
+/** THE INVITATIONS PAGE, FINISHED: the link's mask where one is held, then the four groups, each by its state. */
+export interface InvitationsView {
+  /** The link just issued, masked — the owner it is for and the way to the route that shows it once. Never the token. */
+  mask: { owner: string; href: string } | null;
+  groups: { key: OperatorInvitationState; title: string; rows: InvitationRowView[] | { empty: string } }[];
+}
+
+/**
+ * THE INVITATIONS PAGE'S VIEW (R1c, stop 4): pending (with *Withdraw*),
+ * accepted (the operator, a link to its console page — never its desk, P-4),
+ * withdrawn and expired, each by its state as `listOperatorInvitations` judged
+ * it. `heldLinkId` is the invitation the operator link cookie names — its id
+ * alone; the mask shows only where that invitation is still pending.
+ */
+export function invitationsView(rows: readonly OperatorInvitationRow[], heldLinkId: string | null, linkRoute: string): InvitationsView {
+  const held = heldLinkId === null ? undefined : rows.find((row) => row.id === heldLinkId && row.state === "pending");
+  const stateCell = (row: OperatorInvitationRow): string => {
+    switch (row.state) {
+      case "pending":
+        return `${INVITATIONS_WORDS.expires} ${clock(row.expiresAt)}`;
+      case "accepted":
+        return `${INVITATIONS_WORDS.accepted} ${row.acceptedAt === null ? "" : clock(row.acceptedAt)}`.trim();
+      case "withdrawn":
+        return `${INVITATIONS_WORDS.withdrawn} ${row.withdrawnAt === null ? "" : clock(row.withdrawnAt)}${row.withdrawnBy === null ? "" : ` · by ${personWords(row.withdrawnBy)}`}${row.withdrawNote === null ? "" : ` — ${row.withdrawNote}`}`;
+      case "expired":
+        return `${INVITATIONS_WORDS.expired} ${clock(row.expiresAt)}`;
+    }
+  };
+  const rowView = (row: OperatorInvitationRow): InvitationRowView => ({
+    key: row.id,
+    operator: row.operator === null ? row.name : { text: row.operator.name, href: consoleOperatorPath(row.operator.slug) },
+    slug: row.slug,
+    owner: row.ownerEmail,
+    issued: `${clock(row.invitedAt)} · by ${personWords(row.invitedBy)}`,
+    state: stateCell(row),
+    act: row.state === "pending" || row.state === "expired" ? { text: INVITATIONS_WORDS.withdraw, href: consoleInvitationWithdrawPath(row.id) } : null,
+  });
+  const states: readonly OperatorInvitationState[] = ["pending", "accepted", "withdrawn", "expired"];
+  return {
+    mask: held === undefined ? null : { owner: held.ownerEmail, href: linkRoute },
+    groups: states.map((state) => {
+      const mine = rows.filter((row) => row.state === state);
+      return { key: state, title: INVITATIONS_WORDS.groups[state], rows: mine.length === 0 ? { empty: INVITATIONS_WORDS.emptyGroup } : mine.map(rowView) };
+    }),
   };
 }

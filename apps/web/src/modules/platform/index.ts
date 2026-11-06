@@ -8,7 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { hashToken, judgeExpiry, mintToken } from "./one-time-token";
-import { REASON_FLOOR, SLUG_PATTERN, isUniqueViolation } from "./shared";
+import { REASON_FLOOR, SEAT_INVITATION_TTL_DAYS, SLUG_PATTERN, isUniqueViolation } from "./shared";
 
 export {
   CONSOLE_PAGE_SIZE,
@@ -31,6 +31,29 @@ export {
   resolveConsole,
   revokePlatformSeat,
 } from "./console";
+export {
+  OPERATOR_INVITATION_REFUSALS,
+  OPERATOR_REDEEM_REFUSALS,
+  OPERATOR_REISSUED_REASON,
+  OperatorInvitationRefusal,
+  OperatorRedeemRefusal,
+  issueOperatorInvitation,
+  listOperatorInvitations,
+  pendingOperatorInvitations,
+  readOperatorInvitation,
+  readOperatorInvitationByToken,
+  redeemOperatorInvitation,
+  withdrawOperatorInvitation,
+} from "./operator-invitations";
+export type {
+  OperatorInvitationByToken,
+  OperatorInvitationIssued,
+  OperatorInvitationRefusalCode,
+  OperatorInvitationRow,
+  OperatorInvitationState,
+  OperatorRedeemRefusalReason,
+} from "./operator-invitations";
+export { RESERVED_SLUGS, SLUG_PATTERN } from "./shared";
 export type {
   PlatformSeatRefusalCode,
   PlatformSeatRow,
@@ -9100,8 +9123,7 @@ export interface SeatRedeemed {
   created: boolean;
 }
 
-/** A seat invitation runs seven days (the brief); the marketplace's runs fourteen, and the two are different documents. */
-const SEAT_INVITATION_TTL_DAYS = 7;
+/** A seat invitation runs seven days (the brief); the marketplace's runs fourteen — `shared.ts`'s, where an operator invitation reads it too (R1c, ruling 3). */
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**

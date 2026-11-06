@@ -130,8 +130,17 @@ const INTERPOLATED = /[?&](?:msg|error)=[a-z0-9_]*\$\{/g;
  * the invitation's) as well, so a code nothing can render does not compile;
  * and `console-pages.test.tsx` posts each refusal through its action and finds
  * its sentence on the page it lands on.
+ *
+ * THE TWELFTH, AND THE DECISION FOR IT (SPEC-0005 R1c, stop 4): an operator
+ * invitation's redeem — `/o?msg=${KEYS[cause.reason]}` in
+ * `o/join/_operator-redeem.ts`, the decision spelled once for its route and
+ * sign-in's action, the ninth's shape one level up. The value is `KEYS[…]`,
+ * typed `RedeemMessage`, a member of `REDEEM_MESSAGES` (its six
+ * `operator_link_…` keys), which the chooser reads back with
+ * `redeemMessageOf` into `SEAT_WORDS[…]`, so a code nothing can render does
+ * not compile.
  */
-const EXPECTED_INTERPOLATED = 11;
+const EXPECTED_INTERPOLATED = 12;
 
 /** Every source file under `src/app` — the only place banners live or travel. */
 async function appSources(): Promise<string[]> {

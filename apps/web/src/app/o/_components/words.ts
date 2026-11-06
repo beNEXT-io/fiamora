@@ -385,6 +385,13 @@ export const SEAT_WORDS = {
   seat_none: "no invitation is being redeemed",
   // W4 (ruling 6.3; addendum 1, F): THE REDEEM'S SIXTH, on the chooser — which names no asset.
   seat_forbidden: "this invitation cannot be accepted — the asset's policy forbids one person holding its issuer and mediator seats",
+  // SPEC-0005 R1c (stop 4): AN OPERATOR INVITATION'S REDEEM, on the chooser — the seat's six one level up, nothing made.
+  operator_link_address: "this operator invitation is for another address — sign in with the address it was sent to",
+  operator_link_accepted: "this operator invitation has already been used — its operator exists",
+  operator_link_withdrawn: "this operator invitation was withdrawn",
+  operator_link_expired: "this operator invitation has expired — ask the platform for a new one",
+  operator_link_none: "no operator invitation is being redeemed",
+  operator_link_taken: "the operator's address was taken before this invitation was used — ask the platform for a new one",
 } as const;
 
 /**
@@ -427,8 +434,24 @@ export function seatMessageOf(value: string | undefined): SeatMessage | null {
  */
 export const SEAT_INVITE_ANSWERS = ["seat_pending", "seat_held", "seat_invalid", "seat_failed", "seat_duties"] as const satisfies readonly SeatMessage[];
 
-/** The redeem's six, each the key of its `?msg=` sentence on the chooser (W3 §2; addendum 1, ruling 4; W4's `seat_forbidden`). */
-const REDEEM_MESSAGES = ["seat_address", "seat_accepted", "seat_withdrawn", "seat_expired", "seat_none", "seat_forbidden"] as const satisfies readonly (keyof typeof SEAT_WORDS)[];
+/**
+ * The redeems' keys, each its `?msg=` sentence on the chooser — the seat's six (W3 §2; addendum 1, ruling 4; W4's
+ * `seat_forbidden`) and, since R1c, an operator invitation's six (`operator_link_…`, stop 4).
+ */
+const REDEEM_MESSAGES = [
+  "seat_address",
+  "seat_accepted",
+  "seat_withdrawn",
+  "seat_expired",
+  "seat_none",
+  "seat_forbidden",
+  "operator_link_address",
+  "operator_link_accepted",
+  "operator_link_withdrawn",
+  "operator_link_expired",
+  "operator_link_none",
+  "operator_link_taken",
+] as const satisfies readonly (keyof typeof SEAT_WORDS)[];
 export type RedeemMessage = (typeof REDEEM_MESSAGES)[number];
 
 /** A `?msg=` the chooser answers with the redeem's sentence — or null for anything else, the strip's own keys included. */

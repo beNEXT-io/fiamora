@@ -36,6 +36,7 @@ import {
   CONSOLE_WORDS,
   CREATED_WORDS,
   CUSTODY_WORDS,
+  INVITATIONS_WORDS,
   JOBS_WORDS,
   OPERATOR_COLUMNS,
   OPERATOR_FORM,
@@ -45,9 +46,11 @@ import {
   REGISTER_WORDS,
   SEATS_WORDS,
   operatorCreatedBanner,
+  pendingInvitationsLine,
 } from "../_components/words";
 
-const who = vi.hoisted(() => ({ userId: null as string | null, email: "", pathname: "" }));
+/** The signed-in person, the page's path, and the browser's cookies (R1c: the draft and the operator link live here). */
+const who = vi.hoisted(() => ({ userId: null as string | null, email: "", pathname: "", jar: new Map<string, string>() }));
 
 vi.mock("@/auth", () => ({
   getSession: async () =>
@@ -67,7 +70,21 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("next/headers", () => ({
   headers: async () => new Headers(who.pathname === "" ? {} : { "x-fiamora-pathname": who.pathname }),
-  cookies: async () => ({ get: () => undefined, set: () => {} }),
+  // A JAR, the seats test's shape (R1c): an action's cookie is what the page it redirects to reads.
+  cookies: async () => ({
+    get: (name: string) => {
+      const value = who.jar.get(name.replace(/^__Host-/, ""));
+      return value === undefined || value === "" ? undefined : { name, value };
+    },
+    // As a browser applies it: a cookie set empty or with `maxAge: 0` (`clearCookie`'s shape) is gone, not held empty.
+    set: (name: string, value: string, options?: { maxAge?: number }) => {
+      if (value === "" || options?.maxAge === 0) who.jar.delete(name.replace(/^__Host-/, ""));
+      else who.jar.set(name.replace(/^__Host-/, ""), value);
+    },
+    delete: (name: string) => {
+      who.jar.delete(name.replace(/^__Host-/, ""));
+    },
+  }),
 }));
 
 import ConsoleShell from "../layout";
@@ -85,6 +102,15 @@ import GrantSeatPage from "../seats/new/page";
 import RevokeSeatPage from "../seats/[seatId]/revoke/page";
 import RevokeSeatNotFound from "../seats/[seatId]/revoke/not-found";
 import { grantSeat, revokeSeat } from "../seats/actions";
+import InviteOperatorPage from "../operators/invite/page";
+import { issueInvitation } from "../operators/invite/actions";
+import ConsoleInvitationsPage from "../invitations/page";
+import WithdrawInvitationPage from "../invitations/[invitationId]/withdraw/page";
+import { withdrawInvitation } from "../invitations/actions";
+import { GET as operatorLink } from "../operator-link/route";
+import { GET as operatorJoin } from "../../o/join/operator/route";
+import { GET as operatorRedeem } from "../../o/join/operator/redeem/route";
+import { NextRequest } from "next/server";
 import { GET as operatorsFile } from "../operators.csv/route";
 
 const id = (group: string, n: string) => `c0a502e0-${group}-4000-8000-0000000000${n}`;
@@ -99,8 +125,16 @@ let owner: Pool;
 type Query = Record<string, string | string[] | undefined>;
 
 async function sweep(): Promise<void> {
-  const { rows } = await owner.query(`select id from tenants where slug like 'r1a-pages-%' or id = any($1::uuid[])`, [Object.values(TENANT)]);
+  // BY MEMBER AS WELL AS BY SLUG (R1c): every operator this file can make has its owner in this file's own domain —
+  // so a refusal that regresses and makes `new` or `join` is swept with the rest, not left to hold its owner's row.
+  const { rows } = await owner.query(
+    `select id from tenants where slug like 'r1a-pages-%' or id = any($1::uuid[])
+        or id in (select m.tenant_id from memberships m join users u on u.id = m.user_id where u.email like '%@r1a-pages.invalid')`,
+    [Object.values(TENANT)],
+  );
   const all = rows.map((row: { id: string }) => row.id);
+  // R1c: this file's operator invitations, before the tenants an accepted one names and the people it names.
+  await owner.query(`delete from operator_invitations where slug like 'r1a-pages-%' or owner_email like '%@r1a-pages.invalid' or slug in ('new', 'join')`);
   // R1b: the register's, the operator page's and the jobs page's rows too, child tables before their parents.
   for (const table of ["events", "chain_jobs", "chain_assets", "seats", "marketplaces", "asset_policies", "assets", "legal_entities", "memberships"]) {
     await owner.query(`delete from ${table} where tenant_id = any($1::uuid[])`, [all]);
@@ -207,14 +241,23 @@ describe("R1a — the console's pages, for a person who holds a live platform se
     expect(html).toContain('<nav aria-label="Menu"');
     expect(html).toContain("<main>the page itself</main>");
     const menu = html.slice(html.indexOf("</details>"), html.indexOf("</nav>"));
-    // R1b (stop 6): the jobs page, the menu's third word; R1c: custody, its fourth (stop 2), and the seats, its fifth (stop 3).
-    expect(words(menu)).toEqual([CONSOLE_WORDS.section, CONSOLE_WORDS.home, CONSOLE_WORDS.operators, CONSOLE_WORDS.jobs, CONSOLE_WORDS.custody, CONSOLE_WORDS.seats]);
+    // R1b (stop 6): the jobs page, the menu's third word; R1c: custody (stop 2), the seats (stop 3), the invitations (stop 4).
+    expect(words(menu)).toEqual([
+      CONSOLE_WORDS.section,
+      CONSOLE_WORDS.home,
+      CONSOLE_WORDS.operators,
+      CONSOLE_WORDS.jobs,
+      CONSOLE_WORDS.custody,
+      CONSOLE_WORDS.seats,
+      CONSOLE_WORDS.invitations,
+    ]);
     expect(menu).toMatch(new RegExp(`<span aria-current="page"[^>]*>${CONSOLE_WORDS.home}</span>`));
     expect(anchors(menu)).toEqual([
       ["/console/operators", CONSOLE_WORDS.operators],
       ["/console/jobs", CONSOLE_WORDS.jobs],
       ["/console/custody", CONSOLE_WORDS.custody],
       ["/console/seats", CONSOLE_WORDS.seats],
+      ["/console/invitations", CONSOLE_WORDS.invitations],
     ]);
     const block = html.slice(html.indexOf("<details"), html.indexOf("</details>"));
     expect(words(block)).toEqual([CONSOLE_WORDS.platform, "Sam P.", "Sam P.", EMAIL.sam, CONSOLE_WORDS.role, SHELL_WORDS.signOut]);
@@ -746,5 +789,195 @@ describe("R1c — the platform seats' pages: the register, Grant a seat, Revoke 
     expect(await act(grantSeat, { email: EMAIL.max, reason: REASON })).toBe("/console/seats/new");
     expect(await seatOf(PERSON.max)).toEqual([]);
     expect(words(await render(async () => RevokeSeatNotFound()))).toEqual([NO_PLATFORM_SEAT]);
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * R1c — THE OPERATOR INVITATION'S PAGES AND ROUTES (the order's stops 4 and
+ * 8): Invite an operator and its refusals; A REFUSED FORM KEEPS WHAT WAS
+ * TYPED, New operator's and the invitation's, from the draft cookie and
+ * never the URL — a fresh visit opening empty with a draft held (the decoy);
+ * the invitations page and the link's mask, the token in no markup; the
+ * one-shot link route; withdraw through its own form; and the invitee's two
+ * routes. Each act driven through its own form, a hidden field read from the
+ * page's own markup. Everything written here is this file's
+ * (`r1a-pages-…`, `…@r1a-pages.invalid`), swept with it.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("R1c — the operator invitation's pages and routes, and the forms that keep what was typed", () => {
+  const invitePage = (query: Query = {}) => render(() => InviteOperatorPage({ searchParams: Promise.resolve(query) }));
+  const invitationsPage = (query: Query = {}) => render(() => ConsoleInvitationsPage({ searchParams: Promise.resolve(query) }));
+  const withdrawPage = (invitationId: string, query: Query = {}) =>
+    render(() => WithdrawInvitationPage({ params: Promise.resolve({ invitationId }), searchParams: Promise.resolve(query) }));
+  async function act(action: (form: FormData) => Promise<void>, fields: Record<string, string>): Promise<string> {
+    const body = new FormData();
+    for (const [name, value] of Object.entries(fields)) body.set(name, value);
+    try {
+      await action(body);
+    } catch (cause) {
+      const match = /^NEXT_REDIRECT (.+)$/.exec(cause instanceof Error ? cause.message : String(cause));
+      if (match) return match[1] as string;
+      throw cause;
+    }
+    throw new Error("the action returned instead of redirecting");
+  }
+  /** A route's Set-Cookie headers applied to the jar, as a browser applies them: a value stored, an emptied one gone. */
+  function applySetCookies(response: Response): void {
+    for (const header of response.headers.getSetCookie()) {
+      const [pair] = header.split(";");
+      const at = (pair ?? "").indexOf("=");
+      const name = (pair ?? "").slice(0, at).replace(/^__Host-/, "");
+      const value = (pair ?? "").slice(at + 1);
+      if (value === "" || /max-age=0/i.test(header)) who.jar.delete(name);
+      else who.jar.set(name, value);
+    }
+  }
+  /**
+   * Every input's value and every textarea's text the form renders — what the person sees in each field. An input is
+   * found by its `name` wherever it sits in the tag: React renders `name` and `value` last, after the attributes written
+   * before them, so a pattern that expects `name` first finds nothing and reads every field as empty.
+   */
+  const inputValue = (html: string, name: string): string => {
+    const tag = (html.match(/<input\b[^>]*>/g) ?? []).find((t) => t.includes(` name="${name}"`));
+    return (tag && / value="([^"]*)"/.exec(tag)?.[1]) ?? "";
+  };
+  const textareaText = (html: string, name: string): string =>
+    [...html.matchAll(/<textarea\b([^>]*)>([^<]*)<\/textarea>/g)].find((m) => (m[1] ?? "").includes(`name="${name}"`))?.[2] ?? "";
+  const fieldValues = (html: string) => ({
+    name: inputValue(html, "name"),
+    slug: inputValue(html, "slug"),
+    ownerEmail: inputValue(html, "ownerEmail"),
+    note: textareaText(html, "note"),
+  });
+  const TYPED = { name: "R1c Pages Typed Ltd", slug: "new", ownerEmail: "typed-owner@r1a-pages.invalid", note: "what the founder typed" };
+  const EMPTY = { name: "", slug: "", ownerEmail: "", note: "" };
+
+  it("New operator, refused: the slug `new` refused by name — and the form holds what was typed; a fresh visit, the draft still held, opens empty; a success clears it", async () => {
+    who.jar.clear();
+    as("sam", "/console/operators/new");
+    expect(await post(TYPED)).toBe("/console/operators/new?msg=operator_slug_reserved");
+    const refused = await newOperator({ msg: "operator_slug_reserved" });
+    expect(words(refused)).toContain(CONSOLE_MESSAGES.operator_slug_reserved);
+    expect(fieldValues(refused)).toEqual(TYPED);
+    // THE DECOY: the draft is still in the jar; a visit with no message opens every field empty.
+    expect(who.jar.has("fiamora_form_draft")).toBe(true);
+    expect(fieldValues(await newOperator())).toEqual(EMPTY);
+    // NO VALUE TRAVELS IN A URL: the address the action sent the person to carries the code alone.
+    expect(await post(TYPED)).not.toContain("typed-owner");
+    // A success clears the draft for a later visit.
+    expect(await post({ ...TYPED, slug: "r1a-pages-typed" })).toBe("/console/operators?created=r1a-pages-typed");
+    expect(who.jar.has("fiamora_form_draft")).toBe(false);
+  });
+
+  it("Invite an operator: the operators page's way to it; its refusals by name with the form kept — a reserved slug, a slug an operator holds — writing nothing", async () => {
+    who.jar.clear();
+    as("sam", "/console/operators");
+    expect(anchors(await operators())).toContainEqual(["/console/operators/invite", CONSOLE_WORDS.inviteOperator]);
+    as("sam", "/console/operators/invite");
+    expect(words(await invitePage())).toContain(INVITATIONS_WORDS.form.submit);
+    const before = (await owner.query(`select count(*)::int as n from operator_invitations where slug like 'r1a-pages-%' or slug = 'new'`)).rows[0].n;
+    expect(await act(issueInvitation, { ...TYPED, slug: "join" })).toBe("/console/operators/invite?msg=operator_slug_reserved");
+    expect(fieldValues(await invitePage({ msg: "operator_slug_reserved" }))).toEqual({ ...TYPED, slug: "join" });
+    expect(await act(issueInvitation, { ...TYPED, slug: SLUG.one })).toBe("/console/operators/invite?msg=operator_slug_taken");
+    expect(words(await invitePage({ msg: "operator_slug_taken" }))).toContain(CONSOLE_MESSAGES.operator_slug_taken);
+    expect((await owner.query(`select count(*)::int as n from operator_invitations where slug like 'r1a-pages-%' or slug = 'new'`)).rows[0].n).toBe(before);
+    // THE DECOY again, for this form: a draft held, no message, every field empty.
+    expect(fieldValues(await invitePage())).toEqual(EMPTY);
+  });
+
+  it("issued: the invitations page with its banner, the link's MASK and the way to the route — the token in no markup; the route shows it once, then never again; the operators page counts it pending", async () => {
+    who.jar.clear();
+    as("sam", "/console/operators/invite");
+    const landed = await act(issueInvitation, { name: "R1c Pages Invited Ltd", slug: "r1a-pages-invited", ownerEmail: "invited-owner@r1a-pages.invalid", note: "" });
+    expect(landed).toBe("/console/invitations?msg=operator_invitation_created");
+    const link = who.jar.get("fiamora_operator_link") ?? "";
+    const token = link.split(":")[1] ?? "";
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const html = await invitationsPage({ msg: "operator_invitation_created" });
+    expect(words(html)).toContain(CONSOLE_MESSAGES.operator_invitation_created);
+    expect(words(html).join(" ")).toContain(`${INVITATIONS_WORDS.mask} invited-owner@r1a-pages.invalid ${INVITATIONS_WORDS.maskTail}`);
+    expect(anchors(html)).toContainEqual(["/console/operator-link", INVITATIONS_WORDS.showLink]);
+    expect(html, "the page holds no token").not.toContain(token);
+    expect(words(html)).toContain("r1a-pages-invited");
+    as("sam", "/console/operators");
+    expect(words(await operators())).toContain(pendingInvitationsLine(1));
+
+    // THE ROUTE: once — the owner's address and the link — then the cookie cleared, and asked again, gone.
+    const first = await operatorLink(new NextRequest("http://localhost:3000/console/operator-link"));
+    const shown = await first.text();
+    expect(shown).toContain("invited-owner@r1a-pages.invalid");
+    expect(shown).toContain(`/o/join/operator?invite=${token}`);
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    applySetCookies(first);
+    expect(who.jar.has("fiamora_operator_link")).toBe(false);
+    const again = await (await operatorLink(new NextRequest("http://localhost:3000/console/operator-link"))).text();
+    expect(again).toContain(INVITATIONS_WORDS.linkGone);
+    expect(again).not.toContain(token);
+  });
+
+  it("the invitee's routes: the link stores the hop and sends on to the redeem; signed out, to sign-in marked operator; signed in as another address, refused on the chooser and the hop spent; as the owner, the operator made and the desk landed on", async () => {
+    who.jar.clear();
+    as("sam");
+    await act(issueInvitation, { name: "R1c Pages Redeemed Ltd", slug: "r1a-pages-redeemed", ownerEmail: EMAIL.tia, note: "" });
+    const token = (who.jar.get("fiamora_operator_link") ?? "").split(":")[1] ?? "";
+    who.jar.clear();
+    as(null);
+    const landing = await operatorJoin(new NextRequest(`http://localhost:3000/o/join/operator?invite=${token}`));
+    expect([landing.status, landing.headers.get("location")]).toEqual([303, "http://localhost:3000/o/join/operator/redeem"]);
+    applySetCookies(landing);
+    expect(who.jar.get("fiamora_operator_hop")).toBe(token);
+    const signedOut = await operatorRedeem(new NextRequest("http://localhost:3000/o/join/operator/redeem"));
+    expect(signedOut.headers.get("location")).toBe("http://localhost:3000/sign-in?flow=operator");
+    // Another address: the chooser's sentence, nothing made, the hop spent.
+    as("max");
+    const refused = await operatorRedeem(new NextRequest("http://localhost:3000/o/join/operator/redeem"));
+    expect(refused.headers.get("location")).toBe("http://localhost:3000/o?msg=operator_link_address");
+    applySetCookies(refused);
+    expect(who.jar.has("fiamora_operator_hop")).toBe(false);
+    expect((await owner.query(`select count(*)::int as n from tenants where slug = 'r1a-pages-redeemed'`)).rows[0].n).toBe(0);
+    // No hop: no invitation being redeemed.
+    expect((await operatorRedeem(new NextRequest("http://localhost:3000/o/join/operator/redeem"))).headers.get("location")).toBe(
+      "http://localhost:3000/o?msg=operator_link_none",
+    );
+    // The owner, through the link again: the operator made, its desk.
+    applySetCookies(await operatorJoin(new NextRequest(`http://localhost:3000/o/join/operator?invite=${token}`)));
+    as("tia");
+    const made = await operatorRedeem(new NextRequest("http://localhost:3000/o/join/operator/redeem"));
+    expect(made.headers.get("location")).toBe("http://localhost:3000/o/r1a-pages-redeemed/desk");
+    // The operators page lists it, made by Sam through an invitation.
+    as("sam", "/console/operators");
+    expect(words(await operators({ q: "r1a-pages-redeemed" })).join(" ")).toContain(`by Sam P., ${CREATED_WORDS.throughInvitation}`);
+  });
+
+  it("withdraw, through its own form: the reason's floor on the act page; the withdrawal and its banner; the row under Withdrawn; the same post again not_pending", async () => {
+    who.jar.clear();
+    as("sam");
+    await act(issueInvitation, { name: "R1c Pages Withdrawn Ltd", slug: "r1a-pages-withdrawn", ownerEmail: "withdrawn-owner@r1a-pages.invalid", note: "" });
+    const { rows } = await owner.query<{ id: string }>(`select id from operator_invitations where slug = 'r1a-pages-withdrawn'`);
+    const page = await withdrawPage(rows[0]!.id);
+    expect(words(page)).toContain(INVITATIONS_WORDS.withdrawForm.submit);
+    const invitationId = /<input type="hidden" name="invitationId" value="([^"]*)"/.exec(page)?.[1] ?? "";
+    expect(invitationId).toBe(rows[0]!.id);
+    expect(await act(withdrawInvitation, { invitationId, reason: "short" })).toBe(`/console/invitations/${invitationId}/withdraw?msg=operator_invitation_reason_too_short`);
+    expect(await act(withdrawInvitation, { invitationId, reason: "the firm chose another platform" })).toBe("/console/invitations?msg=operator_invitation_withdrawn");
+    const html = await invitationsPage();
+    const withdrawn = html.slice(html.indexOf(`aria-label="${INVITATIONS_WORDS.groups.withdrawn}"`));
+    expect(words(withdrawn).join(" ")).toContain("the firm chose another platform");
+    expect(await act(withdrawInvitation, { invitationId, reason: "the firm chose another platform" })).toBe("/console/invitations?msg=operator_invitation_not_pending");
+    expect(await withdrawPage(invitationId)).toBe("NEXT_REDIRECT /console/invitations?msg=operator_invitation_not_pending");
+    expect(await withdrawPage("c0a502e0-00ee-4000-8000-000000000000")).toBe("NEXT_NOT_FOUND");
+  });
+
+  it("Max, with no seat: the invite page, the invitations page and the withdraw page the one 404; a crafted issue writes nothing; the link route shows nothing", async () => {
+    who.jar.clear();
+    as("max");
+    expect(await invitePage()).toBe("NEXT_NOT_FOUND");
+    expect(await invitationsPage()).toBe("NEXT_NOT_FOUND");
+    // A real pending invitation's own act page — the 404 is the seat's, not the address's.
+    const pending = (await owner.query<{ id: string }>(`select id from operator_invitations where slug = 'r1a-pages-invited' and state = 'pending'`)).rows[0]!.id;
+    expect(await withdrawPage(pending)).toBe("NEXT_NOT_FOUND");
+    const before = (await owner.query(`select count(*)::int as n from operator_invitations where slug like 'r1a-pages-%'`)).rows[0].n;
+    expect(await act(issueInvitation, { name: "R1c Pages Crafted Ltd", slug: "r1a-pages-crafted-invite", ownerEmail: EMAIL.max, note: "" })).toBe("/console/operators/invite");
+    expect((await owner.query(`select count(*)::int as n from operator_invitations where slug like 'r1a-pages-%'`)).rows[0].n).toBe(before);
+    expect(await (await operatorLink(new NextRequest("http://localhost:3000/console/operator-link"))).text()).toContain(INVITATIONS_WORDS.linkGone);
   });
 });
