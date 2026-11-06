@@ -226,6 +226,12 @@ const SEAT = {
   address: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}seat_address: "([^"]+)",$/m),
   ownerOnly: sentenceFrom("../src/app/o/_components/words.ts", /^ {2}seat_owner_only: "([^"]+)",$/m),
 };
+/** CONSOLE CHORE 1 (stop 1 (d); stop 9): the jobs page's standing words, read from their home (rule 30). */
+const JOBS = {
+  awaiting: sentenceFrom("../src/app/console/_components/words.ts", /^ {4}awaiting: "([^"]+)",$/m),
+  stopped: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}stoppedLink: "([^"]+)",$/m),
+  failures24h: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}failures24h: "([^"]+)",$/m),
+};
 /** The operator invitation's words (R1c, stop 4), read from their homes: the console's, and the chooser's answers. */
 const INVITE = {
   mask: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}mask: "([^"]+)",$/m),
@@ -651,8 +657,22 @@ try {
       says(jobs, ">awaiting a mediator</a>") && says(jobs, ">failures, last 24 h</a>"),
       `${jobsUrl} does not offer its standings and the failures of the last 24 hours as links`,
     );
+    // CONSOLE CHORE 1 (stop 1 (d); stop 9): EACH STANDING'S COUNT BESIDE ITS LINK — outside it, so the link's words above
+    // stand — *stopped* among them, the awaiting predicate a `mediate`'s alone.
+    for (const word of [JOBS.awaiting, JOBS.stopped, JOBS.failures24h]) {
+      assert(
+        new RegExp(`>${word}</a> <span class="tabular-nums">\\d[\\d,]*</span>`).test(markupOf(jobs)),
+        `${jobsUrl} does not say ${word}'s count beside its link`,
+      );
+    }
     const ownJobsUrl = `${jobsUrl}?operator=${encodeURIComponent(tenantSlug)}`;
-    assert(says(await read(ownJobsUrl), ">No jobs.</p>"), `${ownJobsUrl}: the run's operator, which has no job, is not said to have none`);
+    const ownJobs = await read(ownJobsUrl);
+    assert(says(ownJobs, ">No jobs.</p>"), `${ownJobsUrl}: the run's operator, which has no job, is not said to have none`);
+    // ITS SENTENCE IS ITS OWN (stop 2 (a)): the operator's counts, nothing of anyone else's.
+    assert(
+      says(ownJobs, "No subject needs a person.") && says(ownJobs, "Nothing is queued, running or failing. No job is done yet."),
+      `${ownJobsUrl}: the run's operator's sentence is not its own`,
+    );
     log("the console's registers read: the run's two newest first under Created, the owner's operator page with no way into its desk, the jobs page");
   }
 
@@ -704,6 +724,11 @@ try {
     assert(says(masked, INVITE.created) && masked.includes('role="status"'), `${consoleInvitationsUrl} did not say the invitation was created`);
     assert(says(masked, `${INVITE.mask} ${invitedEmail} ${INVITE.maskTail}`), `${consoleInvitationsUrl} shows no mask for the minted link`);
     assert(masked.includes('href="/console/operator-link"'), `${consoleInvitationsUrl} offers no way to the link's route`);
+    // CONSOLE CHORE 1 (stop 7): ONE REGISTER — the count line and the State filter with its counts, the run's invitation
+    // pending among them; the row by its slug, beneath the operator's name.
+    assert(/\d+ pending/.test(markupOf(masked)), `${consoleInvitationsUrl} has no count line naming the pending`);
+    assert(/>pending<\/a> <span class="tabular-nums">[1-9]\d*<\/span>/.test(markupOf(masked)), `${consoleInvitationsUrl}'s State filter counts no pending invitation`);
+    assert(says(masked, `>${invitedSlug}<`), `${consoleInvitationsUrl} does not list ${invitedSlug}`);
     {
       // [source: P43] THE SOURCE AS THE PAGE MEANS IT (rule 19): markup and payload re-joined, Next's dev-only
       // cookie-jar rows carved out as for the seat's link — so a token rendered into markup or serialised as a prop
@@ -818,6 +843,11 @@ try {
     assert(
       says(await consoleAs(withdrawnAt, staffBack), `${INVITE.withdrawn} Smoke invited two ${runId}.`),
       `${consoleInvitationsUrl} did not say the invitation to Smoke invited two ${runId} was withdrawn`,
+    );
+    // …and its row reads under *withdrawn*, its reason beneath the clock (stop 7).
+    assert(
+      says(await consoleAs(`${consoleInvitationsUrl}?show=withdrawn`, staffBack), "sent to the wrong firm"),
+      `${consoleInvitationsUrl}?show=withdrawn does not list the withdrawn invitation with its reason`,
     );
     const tenantsBefore = await countRows("tenants", "true");
     const late = await fetch(`${ORIGIN}/o/join/operator/redeem`, { headers: { cookie: `${invitedSession}; ${await operatorHopFor(secondToken)}` }, redirect: "manual" });
