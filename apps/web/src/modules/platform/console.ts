@@ -155,10 +155,12 @@ export interface OperatorPage {
   marketplaces: { id: string; name: string; slug: string }[];
   /** Each person once — their membership's role where they hold one, and every live seat by asset and role. */
   people: { userId: string; person: ConsolePerson; membership: "owner" | "admin" | "member" | null; seats: { assetName: string; role: "issuer" | "mediator" | "auditor" }[] }[];
-  /** Its jobs, newest first — the jobs page's rows, read by the seam: the first `CONSOLE_PAGE_SIZE` of them. */
-  jobs: ConsoleJob[];
-  /** How many jobs it has in all — so a page that shows the first hundred says so (the review). */
-  jobsTotal: number;
+  /**
+   * ITS JOBS, SUMMED (console chore 1, stop 4; ruling 3.6): the counts over its jobs and the oldest a person has to
+   * answer, named — the Jobs card's one sentence and the *open jobs* key's number, one read (the reading, F9). The
+   * jobs themselves are the jobs page's, filtered to it.
+   */
+  jobs: JobsHeadline;
 }
 
 /**
@@ -327,7 +329,8 @@ const MEMBERSHIP_ORDER = ["owner", "admin", "member"] as const;
  * with their chain halves from the seam (`chainHalvesOf`, never `platform`
  * reading `chain_assets`, rule 5); its marketplaces; its people, each once,
  * with their membership's role and every LIVE seat by asset and role; its
- * jobs, the seam's rows, each subject named. Every read under `withUser`
+ * jobs SUMMED (console chore 1, stop 4) — the counts and the oldest a person
+ * has to answer, the seam's to count. Every read under `withUser`
  * alone through 0065's and 0066's policies. THE ISSUER (R1c, stop 1 (c)):
  * each asset's legal entity's name, through 0066's console read on
  * `legal_entities` — the founder's column at R1b's walk.
@@ -360,7 +363,7 @@ export async function readOperator(viewerUserId: string, slug: string): Promise<
         .where(and(eq(seats.tenantId, row.tenantId), isNull(seats.revokedAt))),
     })),
     seam.chainHalvesOf(userId, row.tenantId),
-    seam.jobsAcrossOperators(userId, { tenantId: row.tenantId }, { limit: CONSOLE_PAGE_SIZE, offset: 0 }),
+    headlineOf(userId, seam, { tenantId: row.tenantId }, new Map([[row.tenantId, { name: row.name, slug: row.slug }]])),
   ]);
 
   const ids = [...new Set([...detail.memberships, ...detail.seats].map((entry) => entry.userId))];
@@ -391,8 +394,7 @@ export async function readOperator(viewerUserId: string, slug: string): Promise<
     assets: detail.assets.map((asset) => ({ ...asset, chain: halves.get(asset.id) ?? null })),
     marketplaces: detail.marketplaces,
     people,
-    jobs: await withSubjects(userId, jobs.rows),
-    jobsTotal: jobs.total,
+    jobs,
   };
 }
 

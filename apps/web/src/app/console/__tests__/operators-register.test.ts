@@ -293,16 +293,34 @@ const job = (n: number, overrides: Partial<ConsoleJob> = {}): ConsoleJob => ({
 });
 
 describe("R1b — the review's two cuts and one filter, said where they are made", () => {
-  const page = (jobs: ConsoleJob[], jobsTotal: number): OperatorPage => ({ row: HALFORD, assets: [], marketplaces: [], people: [], jobs, jobsTotal });
+  const page = (jobs: OperatorPage["jobs"]): OperatorPage => ({ row: HALFORD, assets: [], marketplaces: [], people: [], jobs });
+  const spoken = (spans: readonly { text: string }[]) => spans.map((span) => span.text).join("");
 
-  it("an operator's page that shows the first hundred of its jobs SAYS so, and leads to all of them on the jobs page", () => {
-    const hundred = Array.from({ length: 100 }, (_, i) => job(i + 1));
-    const view = operatorPageView(page(hundred, 140)).jobs;
-    expect("rows" in view && view.rows).toHaveLength(100);
-    expect("rows" in view && view.more).toEqual({ line: "jobs 1–100 of 140", href: "/console/jobs?operator=halford-demo" });
-    // Every job on the page: no cut to say.
-    const all = operatorPageView(page(hundred.slice(0, 3), 3)).jobs;
-    expect("rows" in all && all.more).toBeNull();
+  it("console chore 1 (stop 4; ruling 3.6): the Jobs card is one sentence and a link — Halford Demo's as drawn; the open key the same count (F9)", () => {
+    const halford = { counts: { ...NONE, jobs: 68, done: 68, subjects: 14, doneSubjects: 14, lastAt: at("2026-11-02T15:33:02.000Z") }, oldest: null };
+    const view = operatorPageView(page(halford));
+    expect("line" in view.jobs && spoken(view.jobs.line)).toBe("68 jobs on 14 subjects, none open · the last at 2 Nov 2026, 15:33:02 UTC");
+    expect("line" in view.jobs && view.jobs.link).toEqual({ text: "see the jobs", href: "/console/jobs?operator=halford-demo" });
+    expect(view.keys).toContainEqual(["open jobs", "0"]);
+    // Two open, and the key says two — the card's count, never the register row's copy.
+    const busy = operatorPageView(page({ counts: { ...halford.counts, open: 2, queued: 1, failing: 1 }, oldest: null }));
+    expect("line" in busy.jobs && spoken(busy.jobs.line).startsWith("68 jobs on 14 subjects, 2 open ·")).toBe(true);
+    expect(busy.keys).toContainEqual(["open jobs", "2"]);
+    expect(operatorPageView(page({ counts: NONE, oldest: null })).jobs).toEqual({ empty: "No jobs." });
+  });
+
+  it("console chore 1 (stop 4): Recovery — asset 36's card — the stopped subject said apart, amber, with its since; awaiting a mediator the same", () => {
+    const since = at("2026-09-26T13:02:47.000Z");
+    const recovery = {
+      counts: { ...NONE, jobs: 3, done: 2, stopped: 1, subjects: 2, stoppedSubjects: 1, personSubjects: 1, lastAt: at("2026-09-26T13:05:00.000Z") },
+      oldest: { about: { kind: "settlement" as const, id: "616752de-0000-4000-8000-000000000001" }, operator: null, standing: "stopped" as const, since },
+    };
+    const view = operatorPageView(page(recovery));
+    const line = "line" in view.jobs ? view.jobs.line : [];
+    expect(spoken(line)).toBe("3 jobs on 2 subjects, none open · 1 stopped since 26 Sep 2026 · the last at 26 Sep 2026, 13:05:00 UTC");
+    expect(line.find((span) => span.text.startsWith("1 stopped"))?.tone).toBe("amber");
+    const awaiting = operatorPageView(page({ ...recovery, counts: { ...recovery.counts, stoppedSubjects: 0, awaitingSubjects: 1 } }));
+    expect("line" in awaiting.jobs && spoken(awaiting.jobs.line)).toContain(" · 1 awaiting a mediator since 26 Sep 2026 · ");
   });
 
   it("an operator the address names and nobody holds: the list is empty, and the form names that operator — never *every operator*", () => {
@@ -408,8 +426,7 @@ describe("R1c, stop 1 — Subject, State, the heading's two numbers, the fifth f
       ],
       marketplaces: [],
       people: [],
-      jobs: [],
-      jobsTotal: 0,
+      jobs: { counts: NONE, oldest: null },
     });
     expect([...OPERATOR_PAGE_WORDS.assetColumns]).toEqual(["Asset", "Issuer", "Supply", "Currency", "Chain id", "Code", "Tokenisation"]);
     expect("rows" in view.assets && view.assets.rows.map((r) => r.cells.slice(0, 2))).toEqual([

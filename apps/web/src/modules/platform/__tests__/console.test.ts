@@ -800,8 +800,11 @@ describe("R1b — the console's reads: who created each operator, the platform c
       [EMAIL.kim, "member", []],
       [EMAIL.may, null, [{ assetName: "R1a Console Ordinaries A", role: "mediator" }]],
     ]);
-    expect(page?.jobs.map((job) => job.domainRef)).toEqual(["r1a-console:running", "r1a-console:queued", "r1a-console:retrying", "r1a-console:hand", "r1a-console:done"]);
-    expect(page?.jobs.find((job) => job.domainRef === "r1a-console:hand")?.standing).toBe("awaiting");
+    // ITS JOBS SUMMED (console chore 1, stop 4): One's five — one of every standing, its yield awaiting — and its open
+    // jobs the Operators register's own number; the oldest a person answers, One's yield, named.
+    expect(page?.jobs.counts).toMatchObject({ jobs: 5, queued: 1, running: 1, failing: 1, awaiting: 1, done: 1, open: 3, personSubjects: 1 });
+    expect(page?.jobs.counts.open, "the same number by the same count (F9)").toBe(page?.row.openJobs);
+    expect(page?.jobs.oldest).toMatchObject({ operator: { name: NAME.one, slug: SLUG.one }, standing: "awaiting" });
     // A supply is a bigint (ADR-0011 §4): written as text for the search.
     expect(JSON.stringify(page, (_, value) => (typeof value === "bigint" ? value.toString() : value))).not.toContain(NAME.two);
   });

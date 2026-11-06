@@ -654,7 +654,12 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     expect(seen).toContain("R1b Pages Market");
     expect(seen).toContain("issuer on R1b Pages Ordinaries");
     // A job's SUBJECT short, the whole reference in its hover title, a link to the jobs about it (R1c, stop 1 (a)).
-    expect(html).toContain('<a href="/console/jobs?subject=r1a-pages-r1b" title="r1a-pages-r1b:failing" class="underline underline-offset-4">r1a-page…</a>');
+    // ITS JOBS IN ONE SENTENCE AND A LINK (console chore 1, stop 4): five jobs on three subjects, two open — the failing
+    // tokenise and the waiting settle — the held case said apart, amber; the way to them on the jobs page. No table.
+    expect(html).toMatch(/5 jobs on 3 subjects, 2 open · <span class="text-amber-800">\d awaiting a mediator since \d/);
+    expect(anchors(html)).toContainEqual([`/console/jobs?operator=${SLUG_R1B.owned}`, "see the jobs"]);
+    expect(seen, "the jobs table is gone").not.toContain("Last attempt");
+    expect(seen[seen.indexOf("open jobs") + 1], "the open jobs key, the card's count").toBe("2");
     expect(anchors(html).filter(([href]) => href.startsWith("/o")), "the console reads an operator, it never enters one").toEqual([]);
   });
 

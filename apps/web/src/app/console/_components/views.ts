@@ -41,6 +41,7 @@ import {
   JOBS_WORDS,
   OPERATOR_COLUMNS,
   OPERATOR_PAGE_WORDS,
+  QUEUE_WORDS,
   REGISTER_WORDS,
   SEATS_WORDS,
   consoleInvitationWithdrawPath,
@@ -52,6 +53,7 @@ import {
   jobsOnSettlements,
   jobsSentence,
   operatorCreatedBanner,
+  operatorJobsLine,
   personWords,
   registeredCount,
   subjectSentence,
@@ -609,8 +611,8 @@ export interface OperatorPageView {
   assets: { rows: { key: string; cells: [string, string, string, string, string, string, string] }[] } | { empty: string };
   marketplaces: { rows: { key: string; cells: [string, string] }[] } | { empty: string };
   people: { rows: { key: string; cells: [string, string, string[]] }[] } | { empty: string };
-  /** Its jobs — and where it has more than the page shows, the cut said and the way to all of them on the jobs page. */
-  jobs: { rows: JobRowView[]; more: { line: string; href: string } | null } | { empty: string };
+  /** ITS JOBS, ONE SENTENCE AND A LINK (console chore 1, stop 4): the count, the subjects, the open, the person's, the last — then *see the jobs*. */
+  jobs: { line: ToneLine[]; link: { text: string; href: string } } | { empty: string };
 }
 
 /**
@@ -635,7 +637,8 @@ export function operatorPageView(page: OperatorPage): OperatorPageView {
       [keys.created, row.created.kind === "none" ? CREATED_WORDS.beforeConsole : `${clockSeconds(row.createdAt)} · ${createdBy(row.created)}`],
       [keys.owners, row.owners.length === 0 ? REGISTER_WORDS.noOwner : row.owners.map(personWords).join(", ")],
       [keys.people, num(row.people)],
-      [keys.openJobs, num(row.openJobs)],
+      // THE SAME NUMBER BY THE SAME COUNT (console chore 1, stop 4): the Jobs card's *open*, the seam's `OPEN`.
+      [keys.openJobs, num(page.jobs.counts.open)],
     ],
     assets:
       page.assets.length === 0
@@ -660,15 +663,9 @@ export function operatorPageView(page: OperatorPage): OperatorPageView {
             })),
           },
     jobs:
-      page.jobs.length === 0
+      page.jobs.counts.jobs === 0
         ? { empty: OPERATOR_PAGE_WORDS.noJobs }
-        : {
-            rows: page.jobs.map((job) => jobRowView(job, null)),
-            more:
-              page.jobsTotal > page.jobs.length
-                ? { line: jobsCut(1, page.jobs.length, page.jobsTotal), href: jobsHref({ operator: row.slug, kind: null, standing: null, failures24h: false }) }
-                : null,
-          },
+        : { line: operatorJobsLine(page.jobs), link: { text: QUEUE_WORDS.seeTheJobs, href: jobsHref({ operator: row.slug }) } },
   };
 }
 

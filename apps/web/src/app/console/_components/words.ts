@@ -186,8 +186,9 @@ export const OPERATOR_PAGE_WORDS = {
   noMarketplaces: "No marketplaces.",
   noPeople: "No people.",
   noJobs: "No jobs.",
-  /** Beside the cut where an operator has more jobs than the page shows: the way to every one of them. */
-  allJobs: "all of them on the jobs page",
+  /** THE JOBS CARD'S SENTENCE (console chore 1, stop 4): `none open` where nothing is queued, running or failing; `2 open`. */
+  noneOpen: "none open",
+  open: "open",
   noOperator: "No operator has that address.",
 } as const;
 
@@ -669,6 +670,29 @@ export function subjectSentence(about: JobSubject, operator: { name: string } | 
 /** A KIND IN WORDS (console chore 1, stop 3): `counter_update` → *counter update*; a word the table does not declare, as it is. */
 export function jobKindWords(kind: string): string {
   return Object.hasOwn(JOBS_WORDS.kinds, kind) ? JOBS_WORDS.kinds[kind as ChainJobKind] : kind;
+}
+
+/**
+ * AN OPERATOR'S JOBS CARD, ONE SENTENCE (console chore 1, stop 4; ruling 3.6;
+ * the reading, F9): *68 jobs on 14 subjects, none open · the last at 2 Nov
+ * 2026, 15:33:02 UTC* — *open* the Operators register's own count (queued,
+ * running, failing); where a subject needs a person, said apart and amber:
+ * *3 jobs on 2 subjects, none open · 1 stopped since 26 Sep 2026 · the last
+ * at …*. The page draws *see the jobs* after it.
+ */
+export function operatorJobsLine(jobs: JobsHeadline): ToneLine[] {
+  const { counts, oldest } = jobs;
+  const open = counts.open === 0 ? OPERATOR_PAGE_WORDS.noneOpen : `${num(counts.open)} ${OPERATOR_PAGE_WORDS.open}`;
+  const spans: ToneLine[] = [{ text: `${count(counts.jobs, "job")} on ${count(counts.subjects, "subject")}, ${open}`, tone: "plain" }];
+  const person = [
+    ...(counts.stoppedSubjects > 0 ? [`${num(counts.stoppedSubjects)} ${JOBS_WORDS.stoppedLink}`] : []),
+    ...(counts.awaitingSubjects > 0 ? [`${num(counts.awaitingSubjects)} ${JOBS_WORDS.standings.awaiting}`] : []),
+  ];
+  if (person.length > 0) {
+    spans.push({ text: " · ", tone: "plain" }, { text: `${person.join(", ")}${oldest === null ? "" : ` ${JOBS_WORDS.since} ${day(oldest.since)}`}`, tone: "amber" });
+  }
+  if (counts.lastAt !== null) spans.push({ text: ` · the last at ${clockSeconds(counts.lastAt)}`, tone: "plain" });
+  return spans;
 }
 
 /** The jobs page's heading line where the jobs listed and the settlements they stand on differ: `3 jobs on 2 settlements`. */

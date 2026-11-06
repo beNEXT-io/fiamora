@@ -3717,7 +3717,8 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
       noMarketplaces: "No marketplaces.",
       noPeople: "No people.",
       noJobs: "No jobs.",
-      allJobs: "all of them on the jobs page",
+      noneOpen: "none open",
+      open: "open",
       noOperator: "No operator has that address.",
     });
   });
