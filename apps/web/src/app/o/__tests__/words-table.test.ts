@@ -3598,7 +3598,9 @@ describe("R1b — who created an operator, four ways, by the event's payload (st
     const id = "4835d184-0000-4000-8000-000000000001";
     expect(subjectCell({ kind: "asset", id, name: "Riverside Loan Notes" })).toEqual({ text: "Riverside Loan Notes", beneath: "asset" });
     expect(subjectCell({ kind: "asset", id, name: null })).toEqual({ text: "asset 4835d184…", beneath: "asset" });
-    expect(subjectCell({ kind: "settlement", id })).toEqual({ text: "settlement 4835d184…", beneath: "settlement" });
+    expect(subjectCell({ kind: "settlement", id, assetName: null })).toEqual({ text: "settlement 4835d184…", beneath: "settlement" });
+    // ADDENDUM 3, D (0067): a settlement by the asset it names, its word and first eight beneath.
+    expect(subjectCell({ kind: "settlement", id, assetName: "Riverside Loan Notes" })).toEqual({ text: "Riverside Loan Notes", beneath: "settlement 4835d184…" });
     expect(subjectCell({ kind: "order", id })).toEqual({ text: "order 4835d184…", beneath: "order" });
     expect(subjectCell({ kind: "participation", id })).toEqual({ text: "participation 4835d184…", beneath: "participation" });
   });

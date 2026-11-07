@@ -448,6 +448,43 @@ const SUBJECT_OF_OPERATOR = sql`(${chainJobs.tenantId}, ${SUBJECT})`;
 /** A job's last clock (console chore 1, stop 1 (b)): its last attempt, or its creation where none is recorded. */
 const LAST_CLOCK = sql`coalesce(${chainJobs.lastAttemptAt}, ${chainJobs.createdAt})`;
 
+/**
+ * THE SETTLEMENT A JOB SERVES, AS AN ID (console chore 1, addendum 3, D): its `settlement_id`, or — for a kind that
+ * keys on its settlement and left the column empty — `domain_ref`'s first part, where that is a uuid. Never for a
+ * `tokenize`, a `settle` before its settlement exists or a `provision_investor_account`: their subjects are an asset,
+ * an order and a participation (`platform`'s `subjectOf`, the same three). A first part that is no uuid is no
+ * settlement — guarded, so it compares rather than raising.
+ */
+const SETTLEMENT_OF_JOB = sql`coalesce(${chainJobs.settlementId}, case when ${chainJobs.kind} not in ('tokenize', 'settle', 'provision_investor_account')
+  and split_part(${chainJobs.domainRef}, ':', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  then split_part(${chainJobs.domainRef}, ':', 1)::uuid end)`;
+
+/**
+ * THE ASSET A JOB'S SETTLEMENT NAMES (console chore 1, addendum 3, D; 0067) — the settlement's own column, never a
+ * guess (ruling 30): `chain_settlements.chain_asset_id` → `chain_assets.asset_id`, the domain asset's id. The seam's
+ * own two tables, read under 0067's console policy and 0065's; `platform` names the asset. Null where the job serves
+ * no settlement, or its settlement is not in the reader's sight.
+ *
+ * THE SETTLEMENT'S ID IS WORKED OUT ONCE, BEHIND `offset 0`, BEFORE IT MEETS THE TABLE (measured at 4,000 jobs): under
+ * row security Postgres applies a query's condition ahead of the policy only where every function in it is leakproof,
+ * and `split_part`, the regex and the cast are not — so `s.id = ⟨the expression⟩` stayed behind the policy as a filter,
+ * a scan of every settlement for every job (1.1 ms a job: 165 ms for a page of subjects, 4.5 s for a search). Fenced,
+ * the join is `uuid` equality, which is leakproof, and the primary key answers it.
+ */
+const SETTLEMENT_ASSET = sql`(select ca.asset_id
+  from (select ${SETTLEMENT_OF_JOB} as id offset 0) job
+  join chain_settlements s on s.tenant_id = ${chainJobs.tenantId} and s.id = job.id
+  join chain_assets ca on ca.tenant_id = s.tenant_id and ca.id = s.chain_asset_id)`;
+
+/**
+ * THE SETTLEMENTS ON THE ASSETS A NAME MATCHED (addendum 3, D): asked ONCE for the whole read — an uncorrelated list
+ * the planner hashes — never a settlement's asset per job. The ids are `assets.id`s `platform` read, so the cast holds.
+ */
+const ON_SETTLEMENTS_OF = (assetIds: readonly string[]) =>
+  sql`${SETTLEMENT_OF_JOB} in (select s.id from chain_settlements s
+    join chain_assets ca on ca.tenant_id = s.tenant_id and ca.id = s.chain_asset_id
+    where ca.asset_id = any(${sql.param([...assetIds])}::uuid[]))`;
+
 /** A JOB AS THE CONSOLE READS IT (R1b, stop 6; R1c; console chore 1) — the columns once, for the jobs read and the subjects read alike. */
 const JOB_COLUMNS = {
   id: chainJobs.id,
@@ -456,6 +493,8 @@ const JOB_COLUMNS = {
   domainRef: chainJobs.domainRef,
   settlementId: chainJobs.settlementId,
   subject: sql<string>`${SUBJECT}`,
+  // ADDENDUM 3, D: the domain asset the job's settlement names — `platform` turns it into the name a person knows.
+  settlementAssetId: sql<string | null>`${SETTLEMENT_ASSET}`,
   // THE YIELD TOLD APART (addendum 1, N; console chore 1): stopped, or with its case still with a person, or decided.
   standing: STANDING,
   attempts: chainJobs.attempts,
@@ -478,12 +517,13 @@ function jobsWhere(filter: JobsFilter): SQL | undefined {
   if (filter.failures24h) conditions.push(FAILURE_24H);
   if (filter.subject !== undefined) conditions.push(ON_SUBJECT(filter.subject));
   // THE SEARCH (addendum 1, D): by the subject's own id — `starts_with`, so a `%` or `_` in it is a character, never a
-  // pattern — or by the assets a name matched, which the subject of a `tokenize` is. The ids travel as ONE array
-  // parameter (the review, #10): a short name on a large platform matches many assets, and one parameter each would
-  // meet Postgres's limit of 65,535.
+  // pattern — or by the assets a name matched: the subject of a `tokenize`, and (addendum 3, D; 0067) the asset a
+  // settlement names, so a name finds that asset's settlements too. The ids travel as ONE array parameter (the review,
+  // #10): a short name on a large platform matches many assets, and one parameter each would meet Postgres's limit.
   if (filter.search !== undefined) {
     const byId = sql`starts_with(lower(${SUBJECT}), lower(${filter.search.text}))`;
-    conditions.push(filter.search.assetIds.length === 0 ? byId : sql`(${byId} or ${SUBJECT} = any(${sql.param([...filter.search.assetIds])}::text[]))`);
+    const ids = sql`${sql.param([...filter.search.assetIds])}::text[]`;
+    conditions.push(filter.search.assetIds.length === 0 ? byId : sql`(${byId} or ${SUBJECT} = any(${ids}) or ${ON_SETTLEMENTS_OF(filter.search.assetIds)})`);
   }
   switch (filter.standing) {
     case "queued":
@@ -2025,6 +2065,7 @@ export class ChainSeam {
           kind: chainJobs.kind,
           settlementId: chainJobs.settlementId,
           subject: sql<string>`${SUBJECT}`,
+          settlementAssetId: sql<string | null>`${SETTLEMENT_ASSET}`,
           standing: sql<"awaiting" | "stopped">`${STANDING}`,
           since: sql<Date>`${LAST_CLOCK}`.mapWith(chainJobs.createdAt),
         })

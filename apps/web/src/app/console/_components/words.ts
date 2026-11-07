@@ -651,23 +651,46 @@ export function shortReference(kind: string, reference: string): string {
 }
 
 /**
- * A JOB'S SUBJECT AS ITS CELL DRAWS IT (R1c, stop 1 (a); addendum 3, C) — the
- * Operators register's stacked shape: the name a person knows on the first
- * line, what it is beneath. An asset by its name over *asset*; one the console
- * could not name — and a settlement, an order, a participation — by its word
- * and first eight over its word: *settlement 87f8e8de…* over *settlement*.
+ * A JOB'S SUBJECT AS ITS CELL DRAWS IT (R1c, stop 1 (a); addendum 3, C, D) —
+ * the Operators register's stacked shape: the name a person knows on the first
+ * line, what it is beneath. A settlement by the asset it names (0067) over
+ * *settlement 87f8e8de…*; an asset by its name over *asset*; one the console
+ * could not name — and an order, a participation — by its word and first
+ * eight over its word: *participation de5cf1a7…* over *participation*.
  */
 export function subjectCell(about: JobSubject): { text: string; beneath: string } {
   const word = JOBS_WORDS.subjectKinds[about.kind];
+  if (about.kind === "settlement" && about.assetName !== null) return { text: about.assetName, beneath: `${word} ${firstEight(about.id)}` };
   if (about.kind === "asset" && about.name !== null) return { text: about.name, beneath: word };
   return { text: `${word} ${firstEight(about.id)}`, beneath: word };
 }
 
-/** A SUBJECT AT THE HEAD OF ITS OWN SENTENCE (stop 2 (d)): `Settlement 87f8e8de…`, `Asset Riverside Loan Notes`, `Order c0b105e0…`. */
-export function subjectHeading(about: JobSubject): string {
+/**
+ * A SUBJECT AT THE HEAD OF ITS OWN SENTENCE, WITH ITS OPERATOR (stop 2 (d);
+ * addendum 3, D): *Settlement 87f8e8de… of Riverside Loan Notes at Halford
+ * Demo Ltd* where the settlement's asset is read — else *Settlement 87f8e8de…
+ * of Halford Demo Ltd*; *Asset Riverside Loan Notes of Halford Demo Ltd*;
+ * *Order c0b105e0… of …*.
+ */
+export function subjectHeading(about: JobSubject, operator: string): string {
   const word = JOBS_WORDS.subjectKinds[about.kind];
   const capital = `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
-  return about.kind === "asset" ? `${capital} ${about.name ?? firstEight(about.id)}` : `${capital} ${firstEight(about.id)}`;
+  if (about.kind === "settlement" && about.assetName !== null) return `${capital} ${firstEight(about.id)} of ${about.assetName} at ${operator}`;
+  return `${capital} ${about.kind === "asset" ? (about.name ?? firstEight(about.id)) : firstEight(about.id)} of ${operator}`;
+}
+
+/**
+ * A SUBJECT IN THE FIRST ROW'S WORDS (addendum 3, B, D) — what a stopped or
+ * waiting job is *on*: the name a person knows where the console reads one,
+ * *a settlement of Riverside Loan Notes at Halford Demo Ltd*, *Walkthrough
+ * Ordinaries at Halford Demo Ltd*; else the addendum's words, *a settlement of
+ * Recovery — asset 36*, *an order of …*.
+ */
+function subjectOn(about: JobSubject, operator: string): string {
+  const word = JOBS_WORDS.subjectKinds[about.kind];
+  if (about.kind === "settlement" && about.assetName !== null) return `${withArticle(word)} of ${about.assetName} at ${operator}`;
+  if (about.kind === "asset" && about.name !== null) return `${about.name} at ${operator}`;
+  return `${withArticle(word)} of ${operator}`;
 }
 
 /** Whole days since a clock (stop 2 (a)): `41 days`, `1 day`, `less than a day`. */
@@ -759,7 +782,7 @@ export function jobsRows(headline: JobsHeadline, now: Date): CardRow[] {
   const one =
     oldest === null
       ? null
-      : { kind: oldest.kind, standing: oldest.standing, since: oldest.since, on: `${withArticle(JOBS_WORDS.subjectKinds[oldest.about.kind])} of ${oldest.operator?.name ?? NOBODY}` };
+      : { kind: oldest.kind, standing: oldest.standing, since: oldest.since, on: subjectOn(oldest.about, oldest.operator?.name ?? NOBODY) };
   return [
     { label: JOBS_WORDS.rows.person, number: num(person), amber: person > 0, says: needsPersonSays(counts, one, now), link: null },
     { label: JOBS_WORDS.rows.moving, number: num(counts.queued + counts.running + counts.failing), amber: moving.overdue, says: moving.says, link: null },
@@ -783,7 +806,7 @@ export function jobsRows(headline: JobsHeadline, now: Date): CardRow[] {
  * clause amber.
  */
 export function subjectSentence(about: JobSubject, operator: { name: string } | null, counts: JobCounts, now: Date): ToneLine[] {
-  const head = `${subjectHeading(about)} of ${operator?.name ?? NOBODY} — ${count(counts.jobs, "job")}`;
+  const head = `${subjectHeading(about, operator?.name ?? NOBODY)} — ${count(counts.jobs, "job")}`;
   // NOTHING OUTSTANDING IS *ALL DONE* — a `mediate` a person's decision answered reads with the done (the reading, F4).
   const outstanding = counts.queued + counts.running + counts.failing + counts.stopped + counts.awaiting;
   const last = counts.lastDoneAt ?? counts.lastAt;

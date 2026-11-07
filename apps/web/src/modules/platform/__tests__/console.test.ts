@@ -152,13 +152,15 @@ async function readAs(person: keyof typeof PERSON) {
       assets: await count(sql`select count(*)::int as n from assets where tenant_id in (${OURS})`),
       seats: await count(sql`select count(*)::int as n from seats where tenant_id in (${OURS})`),
       chainJobs: await count(sql`select count(*)::int as n from chain_jobs where tenant_id in (${OURS})`),
+      // CONSOLE CHORE 1, ADDENDUM 3, D (0067): the settlements — One's held case, planted under the gate.
+      settlements: await count(sql`select count(*)::int as n from chain_settlements where tenant_id in (${OURS})`),
       created: await count(sql`select count(*)::int as n from events where tenant_id in (${OURS}) and type = 'TenantCreated'`),
       otherEvents: await count(sql`select count(*)::int as n from events where tenant_id in (${OURS}) and type <> 'TenantCreated'`),
     };
   });
 }
 
-const NOTHING = { tenants: 0, memberships: 0, marketplaces: 0, assets: 0, seats: 0, chainJobs: 0, created: 0, otherEvents: 0 };
+const NOTHING = { tenants: 0, memberships: 0, marketplaces: 0, assets: 0, seats: 0, chainJobs: 0, settlements: 0, created: 0, otherEvents: 0 };
 
 beforeAll(async () => {
   owner = ownerPool();
@@ -293,6 +295,9 @@ describe("R1a, stop 2 — the console's reads, admitted by a live platform seat 
       // Both of One's desk seats, the revoked one among them: the console reads the table, its pages judge the rows.
       seats: 2,
       chainJobs: 7,
+      // ADDENDUM 3, D (0067): One's held case — the settlement exists under the gate alone, where One's A has its chain
+      // half. The decoys above read none of it: the owner with no seat, the revoked seat, nobody.
+      settlements: UNDER_GATE ? 1 : 0,
       created: 1,
       // THE NARROWING: Two's MarketplaceCreated stays unread.
       otherEvents: 0,
@@ -915,5 +920,83 @@ describe("console chore 1 — listJobs' size and counts, listJobSubjects, the se
     const jobs = await listJobs(PERSON.sam, { operatorSlug: SLUG_FIVE, q: "riverside", page: 1 });
     expect(jobs.rows.map((job) => job.domainRef)).toEqual([FIVE_ASSET]);
     expect([jobs.shown.jobs, jobs.headline.counts.jobs]).toEqual([1, 2]);
+  });
+});
+
+/**
+ * CONSOLE CHORE 1, ADDENDUM 3, D (0067) — A SETTLEMENT NAMED BY THE ASSET IT
+ * NAMES. Six holds TWO assets on chain and a settlement on each, so a read
+ * that guessed the asset by its operator (ruling 30's `limit 1`) names both
+ * settlements the same and one of them wrongly (rule 16). Oak's settlement
+ * keys its `mediate` by `settlement_id`; Harbour's `affirm` by `domain_ref`
+ * alone, the column left empty — both roads the seam takes. Harbour's affirm
+ * failed with no retry: the stopped job the first row names. Under the gate
+ * alone, where a chain half can be planted.
+ */
+describe.runIf(UNDER_GATE)("console chore 1, addendum 3, D (0067) — each settlement named by its own asset; the search by an asset's name finds its settlements", () => {
+  const SIX = id("0001", "06");
+  const SLUG_SIX = "r1a-console-cc1-six";
+  const SIX_ENTITY = id("0003", "06");
+  const OAK = { asset: id("0004", "06"), settlement: id("0006", "06"), name: "R1a Console Six Oak Notes" };
+  const HARBOUR = { asset: id("0004", "07"), settlement: id("0006", "07"), name: "R1a Console Six Harbour Bonds" };
+  const VERDICT = id("0007", "06");
+
+  beforeAll(async () => {
+    await owner.query(`insert into tenants (id, name, slug) values ($1, 'R1a Console Six Ltd', $2)`, [SIX, SLUG_SIX]);
+    await owner.query(
+      `insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref) values ($1, $2, 'R1a Console Six Issuer Ltd', 'company', 'GB', 'C0A501E6')`,
+      [SIX_ENTITY, SIX],
+    );
+    await owner.query(
+      `insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply) values ($1, $2, $3, $4, 'equity_share', 1000), ($5, $2, $3, $6, 'equity_share', 1000)`,
+      [OAK.asset, SIX, SIX_ENTITY, OAK.name, HARBOUR.asset, HARBOUR.name],
+    );
+    await plantDefaultPolicies(owner, [SIX]);
+    // HARBOUR'S HALF AND ITS SETTLEMENT FIRST — the decoy a guessing read meets first in the heap.
+    for (const [at, half] of [
+      [3, HARBOUR],
+      [2, OAK],
+    ] as const) {
+      await plantChainHalf(owner, { tenantId: SIX, assetId: half.asset, onChainAssetId: ON_CHAIN_SPANS.console.from + at });
+      const { rows } = await owner.query<{ id: string }>(`select id from chain_assets where tenant_id = $1 and asset_id = $2`, [SIX, half.asset]);
+      await owner.query(`insert into chain_settlements (id, tenant_id, origin, chain_asset_id, domain_state) values ($1, $2, 'external', $3, 'pending')`, [
+        half.settlement,
+        SIX,
+        rows[0]!.id,
+      ]);
+    }
+    await owner.query(
+      `insert into chain_jobs (tenant_id, kind, domain_ref, state, next_attempt_at, settlement_id, created_at) values
+         ($1, 'tokenize', $2, 'done', null, null, now() - interval '3 hours'),
+         ($1, 'mediate', $3, 'done', null, $4, now() - interval '2 hours'),
+         ($1, 'affirm', $5, 'failed', null, null, now() - interval '1 hour')`,
+      [SIX, OAK.asset, `${OAK.settlement}:${VERDICT}`, OAK.settlement, `${HARBOUR.settlement}:issuer`],
+    );
+  });
+
+  it("listJobSubjects names each settlement by ITS asset — by settlement_id and by domain_ref alike — and the asset by its own name", async () => {
+    const read = await listJobSubjects(PERSON.sam, { operatorSlug: SLUG_SIX, attention: false, page: 1 });
+    const about = (subject: string) => read.rows.find((row) => row.subject === subject)?.about;
+    expect(about(OAK.settlement)).toEqual({ kind: "settlement", id: OAK.settlement, assetName: OAK.name });
+    expect(about(HARBOUR.settlement)).toEqual({ kind: "settlement", id: HARBOUR.settlement, assetName: HARBOUR.name });
+    expect(about(OAK.asset)).toEqual({ kind: "asset", id: OAK.asset, name: OAK.name });
+  });
+
+  it("listJobs names them on every row, and the headline's oldest — Harbour's stopped affirm, the first row's one job", async () => {
+    const jobs = await listJobs(PERSON.sam, { operatorSlug: SLUG_SIX, page: 1 });
+    expect(jobs.rows.map((job) => [job.kind, job.about.kind === "settlement" ? job.about.assetName : null])).toEqual([
+      ["affirm", HARBOUR.name],
+      ["mediate", OAK.name],
+      ["tokenize", null],
+    ]);
+    expect(jobs.headline.oldest).toMatchObject({ kind: "affirm", standing: "stopped", about: { kind: "settlement", id: HARBOUR.settlement, assetName: HARBOUR.name } });
+  });
+
+  it("THE SEARCH BY AN ASSET'S NAME FINDS ITS SETTLEMENTS (the body's #6): *harbour* Harbour's settlement alone; *oak* Oak's asset and its settlement — never the other's", async () => {
+    const subjects = async (q: string) => (await listJobSubjects(PERSON.sam, { operatorSlug: SLUG_SIX, q, attention: false, page: 1 })).rows.map((row) => row.subject).sort();
+    expect(await subjects("HARBOUR")).toEqual([HARBOUR.settlement]);
+    expect(await subjects("six oak")).toEqual([OAK.asset, OAK.settlement].sort());
+    const jobs = await listJobs(PERSON.sam, { operatorSlug: SLUG_SIX, q: "harbour", page: 1 });
+    expect(jobs.rows.map((job) => job.domainRef)).toEqual([`${HARBOUR.settlement}:issuer`]);
   });
 });

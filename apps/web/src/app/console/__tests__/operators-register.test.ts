@@ -283,6 +283,7 @@ const job = (n: number, overrides: Partial<ConsoleJob> = {}): ConsoleJob => ({
   domainRef: `c0b105e0-0003-4000-8000-${String(n).padStart(12, "0")}`,
   settlementId: null,
   subject: `c0b105e0-0003-4000-8000-${String(n).padStart(12, "0")}`,
+  settlementAssetId: null,
   about: { kind: "order", id: `c0b105e0-0003-4000-8000-${String(n).padStart(12, "0")}` },
   standing: "done",
   attempts: 1,
@@ -314,7 +315,7 @@ describe("R1b — the review's two cuts and one filter, said where they are made
     const since = at("2026-09-26T13:02:47.000Z");
     const recovery = {
       counts: { ...NONE, jobs: 3, done: 2, stopped: 1, subjects: 2, stoppedSubjects: 1, personSubjects: 1, lastAt: at("2026-09-26T13:05:00.000Z") },
-      oldest: { about: { kind: "settlement" as const, id: "616752de-0000-4000-8000-000000000001" }, operator: null, kind: "affirm", standing: "stopped" as const, since },
+      oldest: { about: { kind: "settlement" as const, id: "616752de-0000-4000-8000-000000000001", assetName: null }, operator: null, kind: "affirm", standing: "stopped" as const, since },
     };
     const view = operatorPageView(page(recovery));
     const line = "line" in view.jobs ? view.jobs.line : [];
@@ -370,7 +371,7 @@ describe("R1c, stop 1 — Subject, State, the heading's two numbers, the fifth f
 
   it("the Subject, stacked (addendum 3, C) — an asset's name over *asset*; a settlement, an order, a participation — and an asset the console could not name — by its word and first eight over its word; the whole reference on hover; a link to the jobs about it, never into the operator", () => {
     const mediate = jobRowView(
-      job(1, { kind: "mediate", domainRef: `${SETTLEMENT}:${VERDICT}`, settlementId: SETTLEMENT, subject: SETTLEMENT, about: { kind: "settlement", id: SETTLEMENT } }),
+      job(1, { kind: "mediate", domainRef: `${SETTLEMENT}:${VERDICT}`, settlementId: SETTLEMENT, subject: SETTLEMENT, about: { kind: "settlement", id: SETTLEMENT, assetName: null } }),
       null,
     );
     expect(mediate.subject).toEqual({ text: "settlement 4835d184…", beneath: "settlement", title: `${SETTLEMENT}:${VERDICT}`, href: `/console/jobs?subject=${SETTLEMENT}` });

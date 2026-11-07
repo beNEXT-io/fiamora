@@ -209,6 +209,11 @@ export interface JobRead {
    * participation. The jobs page's Subject and its `?subject=` filter.
    */
   readonly subject: string;
+  /**
+   * THE ASSET ITS SETTLEMENT NAMES (console chore 1, addendum 3, D; 0067): the domain asset's id, from the
+   * settlement's own `chain_asset_id` — null where the job serves no settlement. `platform` names it.
+   */
+  readonly settlementAssetId: string | null;
   readonly standing: JobStanding;
   readonly attempts: number;
   readonly lastAttemptAt: Date | null;
@@ -282,6 +287,8 @@ export interface JobCounts {
     kind: string;
     settlementId: string | null;
     subject: string;
+    /** The asset its settlement names, as `JobRead`'s (addendum 3, D). */
+    settlementAssetId: string | null;
     standing: "awaiting" | "stopped";
     since: Date;
   } | null;

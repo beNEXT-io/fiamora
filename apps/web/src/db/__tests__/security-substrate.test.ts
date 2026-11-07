@@ -503,6 +503,8 @@ describe("security substrate", () => {
         read("chain_issuer_accounts"),
         read("chain_jobs"),
         read("chain_mediation_hands"),
+        // CONSOLE CHORE 1, ADDENDUM 3, D (0067): the settlements — so a settlement's row names its asset.
+        read("chain_settlements"),
         read("events", "((type = 'TenantCreated'::text) AND ( SELECT platform_seat_held() AS platform_seat_held))"),
         read("legal_entities"),
         read("marketplaces"),
@@ -1862,6 +1864,18 @@ describe("security substrate", () => {
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
       },
       {
+        // SPEC-0005 console chore 1, addendum 3, D (0067) — the console's read: a settlement names its asset, so the
+        // jobs page names a settlement by it. 0066's shape — SELECT alone, to the app alone, the one predicate; it names
+        // no `app.tenant_id`.
+        tbl: "chain_settlements",
+        polname: "chain_settlements_platform_seat_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
+        checkExpr: "",
+      },
+      {
         // RULING 24, TIER 1. A chain event carries no tenant, so the watcher
         // cannot enter tenant scope until it knows whose the event is — and
         // working that out is a read. Measured: without this the service saw
@@ -2437,6 +2451,9 @@ describe("security substrate", () => {
       // table has no tenant column to narrow on — see the census entry above.
       "chain_service_status_app_read",
       "chain_service_status_service_write",
+      // SPEC-0005 console chore 1, addendum 3, D (0067). The settlements' read — a settlement names its asset, so the
+      // console names a settlement by it — asking `platform_seat_held()`, 0066's shape. SELECT-only, re-derived below.
+      "chain_settlements_platform_seat_read",
       "chain_settlements_service_discovery",
       // SPEC-0005 C3 (0057, the ruling of 4 Oct): the app reads the
       // interpreter's row of the cursor. The table has no tenant column to

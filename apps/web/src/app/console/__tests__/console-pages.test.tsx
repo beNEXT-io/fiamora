@@ -696,8 +696,9 @@ describe("R1b — the console's pages in the founder's words and registers", () 
       JOBS_WORDS.rows.person,
       UNDER_GATE ? "1" : "2",
       expect.stringMatching(
+        // ADDENDUM 3, D (0067): under the gate the held case is a real settlement on R1b Pages Ordinaries — named by it.
         UNDER_GATE
-          ? new RegExp(`^a mediate on a settlement of R1b Pages Owned Ltd, waiting since ${day}, less than a day, for a mediator to decide the case$`)
+          ? new RegExp(`^a mediate on a settlement of R1b Pages Ordinaries at R1b Pages Owned Ltd, waiting since ${day}, less than a day, for a mediator to decide the case$`)
           : new RegExp(`^2 waiting for a mediator, 0 stopped — the oldest since ${day} \\(less than a day\\)$`),
       ),
       JOBS_WORDS.rows.moving,
@@ -733,6 +734,10 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     expect(page).not.toContain("failing — retry at");
     // STACKED: the name a person knows over what it is — the run's subject an asset the console cannot name.
     expect(page).toMatch(/title="r1a-pages-r1b" class="underline underline-offset-4">asset r1a-page…<\/a><span class="text-neutral-600">asset<\/span>/);
+    // ADDENDUM 3, D (0067): the held case, a real settlement under the gate — its asset's name over *settlement ⟨first eight⟩*.
+    if (UNDER_GATE) {
+      expect(page).toContain(`title="${SETTLE.held}" class="underline underline-offset-4">R1b Pages Ordinaries</a><span class="text-neutral-600">settlement ${SETTLE.held.slice(0, 8)}…</span>`);
+    }
     // THE ONE CLOCK, NO SECONDS; and the founder's widths on the five `<col>`s — 200 · 150 · 330 · 90 · 150, each the
     // content's width and the cell's own 16 px.
     expect(page).toMatch(/<span class="whitespace-nowrap">\d+ [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC<\/span>/);
@@ -823,7 +828,12 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     const page = await jobs({ subject: SETTLE.decided, view: "jobs", state: "done" });
     const seen = words(page);
     const first = seen[seen.indexOf(JOBS_WORDS.title) + 1] ?? "";
-    expect(first).toMatch(UNDER_GATE ? /^Settlement c0a502e0… of R1b Pages Owned Ltd — 2 jobs, all done; the last on \d+ [A-Z][a-z]{2} \d{4} at \d{2}:\d{2} UTC\.$/ : /^Settlement c0a502e0… of R1b Pages Owned Ltd — 2 jobs;?$/);
+    // ADDENDUM 3, D (0067): under the gate the settlement is real, so its head names its asset; off it, its first eight alone.
+    expect(first).toMatch(
+      UNDER_GATE
+        ? /^Settlement c0a502e0… of R1b Pages Ordinaries at R1b Pages Owned Ltd — 2 jobs, all done; the last on \d+ [A-Z][a-z]{2} \d{4} at \d{2}:\d{2} UTC\.$/
+        : /^Settlement c0a502e0… of R1b Pages Owned Ltd — 2 jobs;?$/,
+    );
     if (!UNDER_GATE) {
       // Off the gate the engine's yield waits: *1 needs a person*, said as the rows say it, amber — and its step beneath, amber.
       expect(page).toMatch(/<span class="text-amber-800">1 needs a person: a mediate, waiting since \d+ [A-Z][a-z]{2} \d{4}, less than a day, for a mediator to decide the case<\/span>/);

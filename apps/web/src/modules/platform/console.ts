@@ -132,15 +132,18 @@ export interface ConsoleHome {
 }
 
 /**
- * A JOB'S SUBJECT, NAMED (SPEC-0005 R1c, stop 1 (a); the reading, F6): an
- * asset by its name — a `tokenize`'s; a settlement — every kind that serves
- * one, `settle` once the worker made it; a `settle`'s order before then; a
- * `provision_investor_account`'s participation. The id is the seam's
- * `subject`, the jobs page's `?subject=`.
+ * A JOB'S SUBJECT, NAMED (SPEC-0005 R1c, stop 1 (a); the reading, F6;
+ * console chore 1, addendum 3, D): an asset by its name — a `tokenize`'s; a
+ * settlement — every kind that serves one, `settle` once the worker made it —
+ * by the name of the asset it names (0067), null where the console could not
+ * read one; a `settle`'s order before then; a `provision_investor_account`'s
+ * participation, which stays its first eight (the console does not read an
+ * investor's records). The id is the seam's `subject`, the jobs page's
+ * `?subject=`.
  */
 export type JobSubject =
   | { kind: "asset"; id: string; name: string | null }
-  | { kind: "settlement"; id: string }
+  | { kind: "settlement"; id: string; assetName: string | null }
   | { kind: "order"; id: string }
   | { kind: "participation"; id: string };
 
@@ -400,19 +403,25 @@ export async function readOperator(viewerUserId: string, slug: string): Promise<
 }
 
 /**
- * EACH JOB'S SUBJECT, NAMED (R1c, stop 1 (a)): the seam says what a job is
- * about by id; this says what that id is — by the job's kind and whether it
- * names a settlement — and names a `tokenize`'s asset, read under `withUser`
- * through 0065's console read on `assets`. `platform` reads its own table;
- * the chain's stay the seam's (rule 5).
+ * EACH JOB'S SUBJECT, NAMED (R1c, stop 1 (a); console chore 1, addendum 3,
+ * D): the seam says what a job is about by id, and which domain asset its
+ * settlement names; this says what that id is — by the job's kind and whether
+ * it names a settlement — and names a `tokenize`'s asset and a settlement's,
+ * one read under `withUser` through 0065's console read on `assets`.
+ * `platform` reads its own table; the chain's stay the seam's (rule 5).
  */
-/** What names a subject: the settlement a job serves, its kind, and its subject's id. */
-type SubjectKey = Pick<JobRead, "settlementId" | "kind" | "subject">;
+/** What names a subject: the settlement a job serves, its kind, its subject's id, and the asset its settlement names. */
+type SubjectKey = Pick<JobRead, "settlementId" | "kind" | "subject" | "settlementAssetId">;
 
 async function withSubjects<J extends SubjectKey>(userId: string, jobs: readonly J[]): Promise<(J & { about: JobSubject })[]> {
-  const assetIds = [...new Set(jobs.filter((job) => job.settlementId === null && job.kind === "tokenize").map((job) => job.subject))].filter((id) =>
-    person.safeParse(id).success,
-  );
+  const assetIds = [
+    ...new Set(
+      jobs.flatMap((job) => [
+        ...(job.settlementId === null && job.kind === "tokenize" ? [job.subject] : []),
+        ...(job.settlementAssetId === null ? [] : [job.settlementAssetId]),
+      ]),
+    ),
+  ].filter((id) => person.safeParse(id).success);
   const named =
     assetIds.length === 0
       ? new Map<string, string>()
@@ -425,7 +434,13 @@ async function withSubjects<J extends SubjectKey>(userId: string, jobs: readonly
 }
 
 function subjectOf(job: SubjectKey, assetNames: ReadonlyMap<string, string>): JobSubject {
-  if (job.settlementId !== null) return { kind: "settlement", id: job.settlementId };
+  // A SETTLEMENT BY THE ASSET IT NAMES (addendum 3, D) — its own column's, through the seam; null where none was read.
+  const settlement = (id: string): JobSubject => ({
+    kind: "settlement",
+    id,
+    assetName: job.settlementAssetId === null ? null : (assetNames.get(job.settlementAssetId) ?? null),
+  });
+  if (job.settlementId !== null) return settlement(job.settlementId);
   switch (job.kind) {
     case "tokenize":
       return { kind: "asset", id: job.subject, name: assetNames.get(job.subject) ?? null };
@@ -435,7 +450,7 @@ function subjectOf(job: SubjectKey, assetNames: ReadonlyMap<string, string>): Jo
       return { kind: "participation", id: job.subject };
     default:
       // Every other kind keys on its settlement (`<settlement>` or `<settlement>:<…>`), and fills the column besides.
-      return { kind: "settlement", id: job.subject };
+      return settlement(job.subject);
   }
 }
 
@@ -602,7 +617,7 @@ export async function listJobSubjects(
   // NAMED BY ITS FIRST STEP: every step of a subject names the same thing (`subjectOf`), the first as well as any.
   const firsts = await withSubjects(
     userId,
-    read.rows.map((row) => row.steps[0] ?? { settlementId: null, kind: "", subject: row.subject }),
+    read.rows.map((row) => row.steps[0] ?? { settlementId: null, kind: "", subject: row.subject, settlementAssetId: null }),
   );
   return {
     rows: read.rows.map((row, i) => ({
