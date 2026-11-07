@@ -501,6 +501,8 @@ describe("security substrate", () => {
         read("chain_assets"),
         read("chain_investor_accounts"),
         read("chain_issuer_accounts"),
+        // CHAIN CHORE 5 (0069): the acts on stopped jobs — so a retired or retried job reads by its act.
+        read("chain_job_acts"),
         read("chain_jobs"),
         read("chain_mediation_hands"),
         // CONSOLE CHORE 1, ADDENDUM 3, D (0067): the settlements — so a settlement's row names its asset.
@@ -1447,6 +1449,73 @@ describe("security substrate", () => {
     });
   });
 
+  describe("chain chore 5 (0068, 0069): the acts on stopped jobs — two definer doors, a key on the worker's table, and still no UPDATE on it for the app", () => {
+    /** The catalogue's row for one door, as `platform_seat_held()` and `operator_invitation_admits` are read above. */
+    const door = async (name: string) =>
+      (
+        await owner.query(
+          `select p.prosecdef as definer, p.provolatile as volatility, p.proconfig as config,
+                  pg_get_function_arguments(p.oid) as args, pg_get_function_result(p.oid) as result,
+                  regexp_replace(p.prosrc, '\\s+', ' ', 'g') as body,
+                  (r.rolsuper or r.rolbypassrls) as owner_bypasses_rls,
+                  has_function_privilege('fiamora_app', p.oid, 'EXECUTE') as app,
+                  has_function_privilege('fiamora_chain', p.oid, 'EXECUTE') as chain,
+                  exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0) as public
+             from pg_proc p join pg_roles r on r.oid = p.proowner
+            where p.pronamespace = 'public'::regnamespace and p.proname = $1`,
+          [name],
+        )
+      ).rows;
+    /** The checks both doors make, in their order — the seat, the actor, the floor, STOPPED, no act — as one text. */
+    const GATES =
+      "IF NOT public.platform_seat_held() THEN RAISE EXCEPTION 'no_seat'; END IF; v_actor := nullif(pg_catalog.current_setting('app.user_id', true), '')::pg_catalog.uuid; IF v_actor IS NULL THEN RAISE EXCEPTION 'no_actor'; END IF; IF pg_catalog.length(pg_catalog.btrim(coalesce(p_reason, ''))) < 10 THEN RAISE EXCEPTION 'reason'; END IF; SELECT * INTO v_job FROM public.chain_jobs j WHERE j.id = p_job FOR UPDATE; IF NOT FOUND OR v_job.state <> 'failed' OR v_job.next_attempt_at IS NOT NULL OR v_job.kind = 'mediate' THEN RAISE EXCEPTION 'not_stopped'; END IF; IF EXISTS (SELECT 1 FROM public.chain_job_acts a WHERE a.tenant_id = v_job.tenant_id AND a.job_id = v_job.id) THEN RAISE EXCEPTION 'already_acted'; END IF;";
+    const SHAPE = { definer: true, volatility: "v", config: ['search_path=""'], args: "p_job uuid, p_reason text", owner_bypasses_rls: true, app: true, chain: false, public: false };
+
+    it("pins the retry door — SECURITY DEFINER, VOLATILE, an empty search_path, its body whole, its owner past row security, EXECUTE to the app alone", async () => {
+      expect(await door("platform_retry_job")).toEqual([
+        {
+          ...SHAPE,
+          result: "uuid",
+          body:
+            // THE COPY IS A NEW ROW (the order's stop 2): the columns a raise sets, queued, every count at its default —
+            // and only where no live row of the same work stands (addendum 1, C: `superseded`) — a row failing WITH a
+            // retry scheduled among the live, since `requeue-due` brings it back (the review before the PR). Every type
+            // qualified, `pg_catalog.uuid`, for 0065's reason: a bare name meets the session's `pg_temp` first.
+            ` DECLARE v_actor pg_catalog.uuid; v_job public.chain_jobs%ROWTYPE; v_new pg_catalog.uuid; BEGIN ${GATES} IF EXISTS (SELECT 1 FROM public.chain_jobs j WHERE j.kind = v_job.kind AND j.domain_ref = v_job.domain_ref AND (j.state <> 'failed' OR j.next_attempt_at IS NOT NULL)) THEN RAISE EXCEPTION 'superseded'; END IF; INSERT INTO public.chain_jobs (tenant_id, kind, domain_ref, params, settlement_id, state) VALUES (v_job.tenant_id, v_job.kind, v_job.domain_ref, v_job.params, v_job.settlement_id, 'queued') RETURNING id INTO v_new; INSERT INTO public.chain_job_acts (tenant_id, job_id, act, retried_as, by_user_id, reason) VALUES (v_job.tenant_id, v_job.id, 'retry', v_new, v_actor, pg_catalog.btrim(p_reason)); RETURN v_new; END; `,
+        },
+      ]);
+    });
+
+    it("pins the retire door — the same shape; it writes the act alone and touches no job", async () => {
+      expect(await door("platform_retire_job")).toEqual([
+        {
+          ...SHAPE,
+          result: "void",
+          body: ` DECLARE v_actor pg_catalog.uuid; v_job public.chain_jobs%ROWTYPE; BEGIN ${GATES} INSERT INTO public.chain_job_acts (tenant_id, job_id, act, retried_as, by_user_id, reason) VALUES (v_job.tenant_id, v_job.id, 'retire', NULL, v_actor, pg_catalog.btrim(p_reason)); END; `,
+        },
+      ]);
+    });
+
+    it("THE APP HOLDS NO UPDATE AND NO DELETE ON chain_jobs — the doors write by definer, never by grant, so the worker's state stays the worker's (0027; the idempotency key's docblock)", async () => {
+      const { rows } = await owner.query(
+        `select has_table_privilege('fiamora_app', 'public.chain_jobs', 'UPDATE') as update,
+                has_table_privilege('fiamora_app', 'public.chain_jobs', 'DELETE') as delete,
+                has_table_privilege('fiamora_app', 'public.chain_job_acts', 'INSERT') as acts_insert,
+                has_table_privilege('fiamora_app', 'public.chain_job_acts', 'UPDATE') as acts_update,
+                has_table_privilege('fiamora_app', 'public.chain_job_acts', 'DELETE') as acts_delete`,
+      );
+      expect(rows).toEqual([{ update: false, delete: false, acts_insert: false, acts_update: false, acts_delete: false }]);
+    });
+
+    it("chain_jobs carries one constraint key, `(tenant_id, id)` — 0068's, a constraint and not a column — the acts' FKs point at it", async () => {
+      const { rows } = await owner.query(
+        `select conname, pg_get_constraintdef(oid) as def from pg_constraint
+          where conrelid = 'public.chain_jobs'::regclass and contype = 'u' order by conname`,
+      );
+      expect(rows).toEqual([{ conname: "chain_jobs_tenant_id_key", def: "UNIQUE (tenant_id, id)" }]);
+    });
+  });
+
   describe("drift guard: every tenant-scoped table stays protected", () => {
     it("has RLS enabled AND forced on every table carrying a tenant_id", async () => {
       const { rows } = await owner.query<{ relname: string }>(
@@ -1762,6 +1831,28 @@ describe("security substrate", () => {
         roles: "PUBLIC",
         usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
         checkExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+      },
+      {
+        // SPEC-0005 chain chore 5 (0069) — the console's read of the acts on stopped jobs: a live platform seat,
+        // asked of the one predicate, `platform_seat_held()`. SELECT alone, to the app alone; it names no tenant.
+        tbl: "chain_job_acts",
+        polname: "chain_job_acts_platform_seat_read",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "( SELECT platform_seat_held() AS platform_seat_held)",
+        checkExpr: "",
+      },
+      {
+        // THE HOUSE'S TENANT POLICY (iron rule 2; the reading's F3) — FOR SELECT and TO the app, because SELECT is all
+        // the app holds here: the doors write, by definer. No WITH CHECK: there is no write for it to check.
+        tbl: "chain_job_acts",
+        polname: "chain_job_acts_tenant_isolation",
+        cmd: "r",
+        permissive: true,
+        roles: "fiamora_app",
+        usingExpr: "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)",
+        checkExpr: "",
       },
       {
         // SPEC-0005 R1a (0065) — the console's read: a live platform seat, asked of the one predicate,
@@ -2444,6 +2535,9 @@ describe("security substrate", () => {
       "chain_evidence_service_discovery",
       "chain_investor_accounts_platform_seat_read",
       "chain_issuer_accounts_platform_seat_read",
+      // SPEC-0005 chain chore 5 (0069). The acts on stopped jobs — the console reads a retired or retried job by its
+      // act — asking `platform_seat_held()`, 0066's shape. SELECT-only, re-derived below.
+      "chain_job_acts_platform_seat_read",
       "chain_jobs_platform_seat_read",
       "chain_jobs_service_drain",
       "chain_mediation_hands_platform_seat_read",
@@ -2901,6 +2995,12 @@ describe("security substrate", () => {
         // trusted to BE the settlement's, and the key is what makes that true.
         // Nullable, so MATCH SIMPLE leaves it unenforced until the runner writes
         // it — the same shape as the two nullable edges below.
+        // SPEC-0005 CHAIN CHORE 5 (0068, 0069) — an act names its job, and the job a retry made, of its own tenant,
+        // against `chain_jobs_tenant_id_key` (0068): the doors copy the tenant from the job they read, and the key is
+        // what makes a mismatch no row. `retried_as` is null on a retirement, so MATCH SIMPLE checks it exactly where a
+        // retry names one.
+        "chain_job_acts: FOREIGN KEY (tenant_id, job_id) REFERENCES chain_jobs(tenant_id, id)",
+        "chain_job_acts: FOREIGN KEY (tenant_id, retried_as) REFERENCES chain_jobs(tenant_id, id)",
         "chain_jobs: FOREIGN KEY (tenant_id, settlement_id) REFERENCES chain_settlements(tenant_id, id)",
         // SPEC-0005 chain chore 4 (0063) — a hand names its settlement and its
         // seat WITH ITS PERSON as a hold does, and a decision's verdict this
@@ -3470,6 +3570,15 @@ describe("security substrate", () => {
      * one is the whole of the interpreter's question: does a hand stand here?
      */
     const MEDIATION_HANDS = "chain_mediation_hands";
+    /**
+     * A PLATFORM SEAT'S ACT ON A STOPPED JOB — SPEC-0005 chain chore 5 (0069).
+     * The app READS it, by SELECT alone, and writes it never: the two SECURITY
+     * DEFINER doors, `platform_retry_job` and `platform_retire_job`, are the one
+     * way a row arrives. The chain role holds NOTHING — the gateway never reads
+     * an act (a retired job is the yield's shape, which it never claims) — so
+     * the absence of a `fiamora_chain` row is the assertion.
+     */
+    const JOB_ACTS = "chain_job_acts";
 
     it("holds exactly the ruled matrix on the chain tables, and the app holds SELECT alone", async () => {
       const { rows } = await owner.query<{
@@ -3491,7 +3600,7 @@ describe("security substrate", () => {
       );
 
       const expected = [
-        ...[...RECONCILIATION, ...APPEND_ONLY, SELF_REPORT, INTERPRETER_CURSOR, MEDIATION_HANDS]
+        ...[...RECONCILIATION, ...APPEND_ONLY, SELF_REPORT, INTERPRETER_CURSOR, MEDIATION_HANDS, JOB_ACTS]
           .slice()
           .sort()
           .map((t) => ({
@@ -3512,6 +3621,8 @@ describe("security substrate", () => {
         // NO `fiamora_app` ENTRY FOR `CHAIN_ONLY` — the absence is the assertion.
         // The query sweeps every `chain\_%` table for both roles, so a grant
         // appearing there shows up as an unexpected row rather than as silence.
+        // AND NO `fiamora_chain` ENTRY FOR `JOB_ACTS` (chain chore 5): the
+        // gateway never reads an act, and a grant there would be a row.
         ...[...RECONCILIATION, ...APPEND_ONLY, ...CHAIN_ONLY, SELF_REPORT, INTERPRETER_CURSOR, MEDIATION_HANDS]
           .slice()
           .sort()

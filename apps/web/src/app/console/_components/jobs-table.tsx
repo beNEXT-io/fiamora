@@ -1,22 +1,26 @@
 import type { ReactNode } from "react";
 import { Table, type TableColumn, stackedCell } from "@/app/o/_components/table";
 import { Toned, TonedRow } from "@/app/o/_components/toned";
-import type { ToneLine } from "@/app/o/_components/words";
+import type { LineTone } from "@/app/o/_components/words";
+import { Spans } from "./spans";
 import type { JobRowView, SubjectRowView } from "./views";
 import { JOBS_WORDS } from "./words";
 
 /** A line beneath a State: muted, amber or plain as its tone says — broken where it must, a code with no space in it included. */
-const beneathClass = (line: ToneLine): string =>
+const beneathClass = (line: { tone: LineTone }): string =>
   `[overflow-wrap:anywhere]${line.tone === "muted" ? " text-neutral-600" : line.tone === "amber" ? " text-amber-800" : ""}`;
 
-/** A STATE IN ONE WORD (addendum 3, C), and beneath it only what is there — the step's detail, the attempts, the gateway's error. */
+/**
+ * A STATE IN ONE WORD (addendum 3, C), and beneath it only what is there — the step's detail, the act's line, the
+ * attempts, the gateway's error; a line that carries its act drawn as spans, its links among them (chain chore 5, F9).
+ */
 function stateCell(row: JobRowView): ReactNode {
   return (
     <span key="state" className="flex flex-col">
       <Toned line={row.state} />
       {row.beneath.map((line, i) => (
         <span key={`beneath-${i}`} className={beneathClass(line)}>
-          {line.text}
+          {"spans" in line ? <Spans spans={line.spans} /> : line.text}
         </span>
       ))}
     </span>
@@ -87,8 +91,9 @@ export function JobsTable({ rows, withOperator }: { rows: readonly JobRowView[];
  * ONE SUBJECT'S JOBS, FIRST TO LAST (console chore 1, stop 2 (d); addendum 3,
  * C) — level three, four columns: the step in words; its State in one word —
  * the stopped or waiting step amber with its clock and what it means beneath,
- * the failing step its retry, the gateway's error beneath as written — its
- * creation and its last attempt, each a date over a time.
+ * the stopped step's *Retry · Retire* (chain chore 5), a retired or retried
+ * step its act, the failing step its retry, the gateway's error beneath as
+ * written — its creation and its last attempt, each a date over a time.
  */
 export function StepsTable({ rows }: { rows: readonly JobRowView[] }): ReactNode {
   return (

@@ -20,7 +20,7 @@ import type {
   PlatformSeatRow,
 } from "@/modules/platform";
 import { truncate } from "@/app/o/_components/shared";
-import { type HiddenField, type StackedCell, type ToneLine, clock, clockSeconds, count, day, daysAndHours, num } from "@/app/o/_components/words";
+import { type HiddenField, type LineTone, type StackedCell, type ToneLine, clock, clockSeconds, count, day, daysAndHours, num } from "@/app/o/_components/words";
 import { REGISTER_SIZES, type RegisterSize, pageNumberOf, pageOf, queryOf, queryValue as one, sizeOf } from "@/app/o/_components/register";
 import { CUSTODY_SHOWS, type CustodyRow, type CustodyState, custodyCounts, custodyHref, custodyListing, custodyRows } from "./custody";
 import {
@@ -47,9 +47,12 @@ import {
   consoleInvitationWithdrawPath,
   consoleOperatorPath,
   consoleSeatRevokePath,
+  actLine,
   createdBy,
   createdCell,
   type CardRow,
+  type ConsoleSpan,
+  stepActs,
   jobKindWords,
   jobsOnSettlements,
   jobsRows,
@@ -216,8 +219,11 @@ function pageCutOf(page: number, size: number, rows: number, total: number) {
 
 /* ─── THE JOBS PAGE (R1b, stop 6; addendum 1, G, N; console chore 1) ────────── */
 
-/** The standings the page filters by, as `?state=` carries them — `decided` has no filter, it reads under *every job*. */
-export const JOB_STATES = ["queued", "running", "failed", "stopped", "awaiting", "done"] as const;
+/**
+ * The standings the page filters by, as `?state=` carries them — `decided` has no filter, it reads under *every job*;
+ * the two acts' after *done* (chain chore 5, stop 3 (b)).
+ */
+export const JOB_STATES = ["queued", "running", "failed", "stopped", "awaiting", "done", "retired", "retried"] as const;
 export type JobStateFilter = (typeof JOB_STATES)[number];
 
 /** THE THREE VIEWS (console chore 1, stop 2 (b)), as `?view=` carries them — *needs attention* the default. */
@@ -322,18 +328,25 @@ function errorLine(job: ConsoleJob): ToneLine | null {
 }
 
 /**
- * WHAT LEVEL THREE KEEPS (addendum 3, C; addendum 4, A3, B) — the detail the
- * registers drop, each ending with what happens next and whose it is: the
- * stopped step's clock and *the gateway has given up on it; …*; the waiting
- * step's and *waiting for ⟨operator⟩'s mediator to decide the case on their
- * Desk*, both amber; the failing step's retry in the rows' clock — *the
- * gateway is retrying, the next at 14:03 UTC* — amber once it is overdue, by
- * the moving row's one predicate.
+ * A LINE BENEATH A STATE: a `ToneLine`, or — where it carries its act (chain chore 5; addendum 1, F9) — one tone over
+ * console spans, a link among them: level three's stopped step's *Retry · Retire*.
  */
-function stepDetail(job: ConsoleJob, operator: string | null, now: Date): ToneLine[] {
+export type BeneathLine = ToneLine | { tone: LineTone; spans: readonly ConsoleSpan[] };
+
+/**
+ * WHAT LEVEL THREE KEEPS (addendum 3, C; addendum 4, A3, B; chain chore 5,
+ * stop 4 (c)) — the detail the registers drop, each ending with what happens
+ * next and whose it is: the stopped step's clock, *the gateway has given up on
+ * it* and its two acts, *Retry · Retire*, links (C-1); the waiting step's and
+ * *waiting for ⟨operator⟩'s mediator to decide the case on their Desk*, both
+ * amber; the failing step's retry in the rows' clock — *the gateway is
+ * retrying, the next at 14:03 UTC* — amber once it is overdue, by the moving
+ * row's one predicate.
+ */
+function stepDetail(job: ConsoleJob, operator: string | null, now: Date): BeneathLine[] {
   switch (job.standing) {
     case "stopped":
-      return [{ text: `on ${clock(lastClockOf(job))} — ${JOBS_WORDS.givenUp}`, tone: "amber" }];
+      return [{ tone: "amber", spans: [{ text: `on ${clock(lastClockOf(job))} — ${JOBS_WORDS.givenUp} — ` }, ...stepActs(job.id)] }];
     case "awaiting":
       return [{ text: `${JOBS_WORDS.since} ${clock(lastClockOf(job))} — waiting ${mediatorClause(operator)}`, tone: "amber" }];
     case "failed":
@@ -358,10 +371,11 @@ export interface JobRowView {
   /** The State in one word (addendum 3, C). */
   state: ToneLine;
   /**
-   * BENEATH THE WORD, ONLY WHAT IS THERE: at level three the stopped, waiting or failing step's detail; *after ⟨N⟩
-   * attempts* where more than one; the gateway's error, as written, where there is one.
+   * BENEATH THE WORD, ONLY WHAT IS THERE: at level three the stopped, waiting or failing step's detail; a retired or
+   * retried job's act — who, when, why — in every view (chain chore 5); *after ⟨N⟩ attempts* where more than one; the
+   * gateway's error, as written, where there is one.
    */
-  beneath: ToneLine[];
+  beneath: BeneathLine[];
   /** A date over a time; *never attempted* where none is recorded (addendum 3, E). */
   lastAttempt: StackedCell | string;
   created: StackedCell;
@@ -378,6 +392,8 @@ export function jobRowView(job: ConsoleJob, operator: { name: string; slug: stri
     state: stateWord(job.standing),
     beneath: [
       ...(step === null ? [] : stepDetail(job, operator?.name ?? null, step.now)),
+      // THE ACT'S LINE (chain chore 5, stop 4 (c)): who retired or retried it, when and why — the address, from `users`.
+      ...(job.act === null ? [] : [{ text: actLine(job.act, job.actor?.email ?? "—", step !== null), tone: "muted" as const }]),
       ...(job.attempts > 1 ? [{ text: `${JOBS_WORDS.after} ${num(job.attempts)} ${JOBS_WORDS.attempts}`, tone: "muted" as const }] : []),
       ...(error === null ? [] : [error]),
     ],
@@ -483,8 +499,11 @@ export interface CountedLink {
 export interface JobsView {
   /** THE THREE ROWS (addendum 3, B) — the operator's whole queue, above the Show row; none at level three. */
   rows: CardRow[] | null;
-  /** Level three's first line, the subject's own sentence in the rows' words (stop 2 (d); addendum 3, C) — none elsewhere. */
-  sentence: ToneLine[] | null;
+  /**
+   * Level three's first line, the subject's own sentence in the rows' words (stop 2 (d); addendum 3, C) — none
+   * elsewhere. Spans (chain chore 5): a stopped step's *Retry it, or Retire it* are links in it.
+   */
+  sentence: ConsoleSpan[] | null;
   /** The *Show* row (stop 2 (b)), each view's count beside it — none at level three. */
   views: CountedLink[] | null;
   /** The standing links with their counts (stop 1 (d)) — the jobs view's; none at level three. */
@@ -533,6 +552,8 @@ export function jobsView(jobs: JobsRead, state: JobsState, now: Date): JobsView 
     stopped: filtered.stopped,
     awaiting: filtered.awaiting,
     done: filtered.done,
+    retired: filtered.retired,
+    retried: filtered.retried,
   };
   const states: CountedLink[] = [
     ...JOB_STATES.map((standing) => ({
@@ -565,7 +586,7 @@ export function jobsView(jobs: JobsRead, state: JobsState, now: Date): JobsView 
     listed > 0 ? null : headline.counts.jobs === 0 ? JOBS_WORDS.none : state.q !== "" ? noSubjectMatches(state.q) : state.view === "attention" ? JOBS_WORDS.nothingNeedsAttention : JOBS_WORDS.none;
   let table: JobsView["table"];
   let cut: CutView | null;
-  let sentence: ToneLine[] | null = null;
+  let sentence: ConsoleSpan[] | null = null;
   if (jobs.level === "subjects") {
     const subjects = jobs.read;
     const none = empty(subjects.rows.length);

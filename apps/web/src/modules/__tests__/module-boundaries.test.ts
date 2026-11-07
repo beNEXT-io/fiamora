@@ -164,6 +164,10 @@ const OWNED: Record<ModuleName, string[]> = {
     // desk's act's transaction — `platform` writes it through `chain`, never
     // directly, and the interpreter reads it.
     "chainMediationHands",
+    // SPEC-0005 chain chore 5 (0069; the reading's F4), claimed with the table: a platform seat's act on a stopped
+    // job — an act on `chain`'s outbox, read beside each job by the seam, written by the two definer doors the seam
+    // calls. `platform`'s console acts reach it through `chain`, never directly.
+    "chainJobActs",
   ],
 };
 

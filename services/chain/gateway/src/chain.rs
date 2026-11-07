@@ -1053,17 +1053,33 @@ pub async fn issuer_of_asset(
         Some(row) => row,
         None => {
             // THE HALT NAMES THE PRECONDITION IT CHECKED (rule 29): a failed
-            // job on record is not "never tokenized" — the requeue is the fix.
-            let failed: i64 = sqlx::query_scalar(
-                "select count(*) from chain_jobs
+            // job on record is not "never tokenized". AND ITS FIX BY ITS SHAPE
+            // (chain chore 5; addendum 1, D): one STOPPED — no retry scheduled,
+            // the cap's or a yield's shape — is never returned by `requeue-due`,
+            // so it is the console's; one failing with a retry due is the
+            // requeue's. THE GATEWAY READS NO ACT (`fiamora_chain` holds nothing
+            // on `chain_job_acts`), so a RETIRED job is the stopped shape to it:
+            // the words name both and send the person to the page that says which
+            // — a stopped one is retried there, a retired one is set aside for
+            // good (the review before the PR; rule 29).
+            let (stopped, retrying): (i64, i64) = sqlx::query_as(
+                "select count(*) filter (where next_attempt_at is null),
+                        count(*) filter (where next_attempt_at is not null)
+                   from chain_jobs
                   where kind = 'tokenize' and domain_ref = $1::text and state = 'failed'",
             )
             .bind(asset_id.to_string())
             .fetch_one(db.untenanted_pool())
             .await?;
             anyhow::ensure!(
-                failed == 0,
-                "{failed} tokenize job(s) for asset {asset_id} and every one failed — \
+                stopped == 0,
+                "{stopped} tokenize job(s) for asset {asset_id} stopped after its attempts, or \
+                 retired — the console's jobs page says which: a stopped one is retried there, a \
+                 retired one is set aside for good; nothing ran to the end"
+            );
+            anyhow::ensure!(
+                retrying == 0,
+                "{retrying} tokenize job(s) for asset {asset_id} and every one failed — \
                  `requeue-due`, then drain; nothing ran to the end"
             );
             anyhow::bail!("no tokenize job for asset {asset_id} — has it been tokenized?");

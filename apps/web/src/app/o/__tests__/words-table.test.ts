@@ -44,7 +44,7 @@ import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVe
 import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, AuditHolderParty, AuditRefusalRow, AuditView, ExceptionRow, ExceptionStatus } from "@/modules/platform";
 import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, tabsFor } from "@/modules/platform";
 // R1a: the console's one refusal and its form's refusals, by name.
-import { NO_PLATFORM_SEAT, OPERATOR_INVITATION_REFUSALS, OPERATOR_REDEEM_REFUSALS, OPERATOR_REFUSALS, PLATFORM_SEAT_REFUSALS } from "@/modules/platform";
+import { JOB_ACT_REFUSALS, NO_PLATFORM_SEAT, OPERATOR_INVITATION_REFUSALS, OPERATOR_REDEEM_REFUSALS, OPERATOR_REFUSALS, PLATFORM_SEAT_REFUSALS } from "@/modules/platform";
 import type { QueueAcross } from "@/modules/chain";
 import { CHAIN_JOB_KINDS } from "@/modules/chain";
 import type { ConsoleHome, OperatorRow } from "@/modules/platform";
@@ -54,6 +54,8 @@ import {
   CUSTODY_WORDS,
   INVITATIONS_WORDS,
   INVITE_OPERATOR_REFUSED,
+  JOB_ACT_REFUSED,
+  JOB_ACT_WORDS,
   NEW_OPERATOR_REFUSED,
   SEATS_WORDS,
   invitationMaskLine,
@@ -3091,6 +3093,11 @@ describe("R1a — the console's sentences, by name", () => {
       operator_invitation_reason_too_short: "A reason is required — at least ten characters; nothing was written.",
       operator_invitation_failed: "The invitation was not created — nothing was written; try again.",
       operator_invitation_created: "Invitation created — its link is below, shown once.",
+      // CHAIN CHORE 5 (stop 4 (b); addendum 1, C): a stopped job's two acts — the order's sentences, each a sentence.
+      job_act_not_stopped: "This job is not stopped, or was retried or retired since this page was drawn — nothing was changed.",
+      job_act_reason: "A reason is required — at least ten characters; nothing was changed.",
+      job_act_superseded: "A newer job for the same work already stands — nothing was changed; retire this one if it should not be retried.",
+      job_act_failed: "The act did not finish — the jobs page says what stands; if it is not your act, try again.",
     });
     // Every code createOperator and the seat acts refuse by has its sentence, and no sentence names a code nothing refuses by.
     expect(Object.keys(CONSOLE_MESSAGES).sort()).toEqual(
@@ -3102,6 +3109,8 @@ describe("R1a — the console's sentences, by name", () => {
         ...OPERATOR_INVITATION_REFUSALS.map((code) => `operator_invitation_${code}`),
         "operator_invitation_failed",
         "operator_invitation_created",
+        ...JOB_ACT_REFUSALS.map((code) => `job_act_${code}`),
+        "job_act_failed",
       ].sort(),
     );
     expect(messageHref("/console/seats", "platform_seat_not_live")).toBe("/console/seats?msg=platform_seat_not_live");
@@ -3251,6 +3260,10 @@ describe("R1a — the console's sentences, by name", () => {
     expect(refusedBy(NEW_OPERATOR_REFUSED, "operator_invitation_created")).toBe(false);
     expect(refusedBy(INVITE_OPERATOR_REFUSED, "platform_seat_failed")).toBe(false);
     expect(refusedBy(INVITE_OPERATOR_REFUSED, null)).toBe(false);
+    // CHAIN CHORE 5: the act pages' own — every JobActRefusal but `not_stopped`, which the jobs page says (a job not
+    // stopped has no act page to come back to), and the fault's; held to the module's live list (rule 15).
+    expect([...JOB_ACT_REFUSED].sort()).toEqual([...JOB_ACT_REFUSALS.filter((code) => code !== "not_stopped").map((code) => `job_act_${code}`), "job_act_failed"].sort());
+    expect(refusedBy(JOB_ACT_REFUSED, "job_act_not_stopped")).toBe(false);
     // THE CHOOSER'S ANSWER TO EVERY REDEEM REFUSAL, by name — seven since addendum 1, C.
     expect(OPERATOR_REDEEM_REFUSALS).toEqual(["unknown", "accepted", "withdrawn", "expired", "address", "slug_taken", "issuer_revoked"]);
     expect(Object.fromEntries(Object.entries(SEAT_WORDS).filter(([key]) => key.startsWith("operator_link_")))).toEqual({
@@ -3764,9 +3777,12 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
         failed: "failed, a retry scheduled",
         awaiting: "awaiting a mediator",
         done: "done",
+        retired: "retired",
+        retried: "retried",
       },
       stoppedLink: "stopped",
-      stateWords: { queued: "queued", running: "running", failed: "failing", stopped: "stopped", awaiting: "waiting", decided: "decided", done: "done" },
+      // CHAIN CHORE 5: a stopped job a platform seat retired, or retried as a new row — one word each, never amber.
+      stateWords: { queued: "queued", running: "running", failed: "failing", stopped: "stopped", awaiting: "waiting", decided: "decided", done: "done", retired: "retired", retried: "retried" },
       kinds: {
         tokenize: "tokenise",
         provision_investor_account: "investor account",
@@ -3790,7 +3806,8 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
       subjectKinds: { settlement: "settlement", asset: "asset", order: "order", participation: "participation" },
       rows: { person: "needs a person", moving: "moving", done: "done" },
       nothingWaiting: "nothing is waiting on anyone",
-      givenUp: "the gateway has given up on it; it stays as it is until a person retries or retires it at the gateway",
+      // CHAIN CHORE 5 (C-1): the act is the console's now, offered in the words — never *at the gateway*.
+      givenUp: "the gateway has given up on it",
       mediatorDecides: "mediator to decide the case on their Desk",
       itsOperator: "its operator",
       retrying: "the gateway is retrying, the next at",
@@ -3808,6 +3825,37 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
       nothingNeedsAttention: "Nothing needs attention.",
       earlier: "earlier",
       later: "later",
+    });
+  });
+
+  it("chain chore 5 (stop 4) — a stopped job's two acts: the words that offer them, the two act pages, a retired or retried step's line, the banners", () => {
+    expect(JOB_ACT_WORDS).toEqual({
+      retry: "Retry",
+      retire: "Retire",
+      eachOffers: "each offers Retry or Retire on its page",
+      retiredBy: "retired by",
+      retriedBy: "retried by",
+      newAttemptBelow: "the new attempt is below",
+      retryPage: {
+        title: "Retry",
+        lead: "The gateway runs the job again from the start, with a fresh count of attempts; the stopped one stays in the record as retried. Use Retire instead if the cause is not fixed.",
+        reasonHint: "at least ten characters — why the job runs again",
+        submit: "Retry",
+      },
+      retirePage: {
+        title: "Retire",
+        lead: "The job is set aside for good: the gateway never runs it, the job reads retired and counts among the done. Nothing on chain changes — a retired affirm is a signature that will never be given, and the settlement stays as the chain holds it. Use Retry instead if the cause is fixed.",
+        reasonHint: "at least ten characters — why the job is set aside for good",
+        submit: "Retire",
+      },
+      reason: "Reason",
+      cancel: "Cancel",
+      stoppedOn: "stopped on",
+      notStopped: "This job is not stopped.",
+      backToJobs: "← the jobs",
+      retriedBanner: "Job retried —",
+      newAttemptQueued: "the new attempt is queued.",
+      retiredBanner: "Job retired —",
     });
   });
 

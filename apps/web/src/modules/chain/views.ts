@@ -188,11 +188,26 @@ export interface QueueAcross {
 
 /**
  * A JOB'S STANDING, AS THE CONSOLE NAMES IT (R1b, stop 6; addendum 1, N;
- * console chore 1): its state, with the yield told apart — `failed` with a
- * retry scheduled is failing; with none, a `mediate` stepped aside for a
- * person, awaiting them or decided, and any other kind is stopped.
+ * console chore 1; chain chore 5): its act first — a stopped job a platform
+ * seat RETIRED, or RETRIED as a new row — then its state, with the yield told
+ * apart — `failed` with a retry scheduled is failing; with none, a `mediate`
+ * stepped aside for a person, awaiting them or decided, and any other kind is
+ * stopped.
  */
-export type JobStanding = "queued" | "running" | "failed" | "stopped" | "awaiting" | "decided" | "done";
+export type JobStanding = "queued" | "running" | "failed" | "stopped" | "awaiting" | "decided" | "done" | "retired" | "retried";
+
+/**
+ * A PLATFORM SEAT'S ACT ON A STOPPED JOB (chain chore 5; 0069): retry or retire, who (their user id — `platform`
+ * names them), when, why, and the job a retry made.
+ */
+export interface JobAct {
+  readonly act: "retry" | "retire";
+  readonly byUserId: string;
+  readonly at: Date;
+  readonly reason: string;
+  /** The job a retry made — null on a retirement. */
+  readonly retriedAs: string | null;
+}
 
 /** One job as the console's jobs page and an operator's page read it (R1b, stop 6). */
 export interface JobRead {
@@ -221,6 +236,8 @@ export interface JobRead {
   /** The gateway's own words, as written — on a queued row a wait's reason, on a failed row its failure. */
   readonly lastError: string | null;
   readonly createdAt: Date;
+  /** The platform seat's act on it, where one stands (chain chore 5). */
+  readonly act: JobAct | null;
 }
 
 /** What the jobs page asks for (R1b, stop 6; R1c): a standing (never `decided` — it has no filter), a kind, an operator, the 24 hours' failures, a subject. */
@@ -260,6 +277,10 @@ export interface JobCounts {
   readonly stopped: number;
   readonly awaiting: number;
   readonly done: number;
+  /** A platform seat retired them (chain chore 5) — with the done and the retried, the jobs that will not move again. */
+  readonly retired: number;
+  /** A platform seat retried them as a new row (chain chore 5). */
+  readonly retried: number;
   /** Queued, running or failing — the gateway's still to do; the Operators register's Jobs column's count. */
   readonly open: number;
   readonly failures24h: number;
@@ -271,7 +292,7 @@ export interface JobCounts {
   readonly stoppedSubjects: number;
   /** Those with a step stopped or awaiting — a person's to answer; counted once where a subject has both. */
   readonly personSubjects: number;
-  /** The subjects the done jobs stand on (the reading, F2): one predicate with the done count beside it. */
+  /** The subjects the done jobs stand on (the reading, F2) — and, since chain chore 5, the retired and the retried: the done row's. */
   readonly doneSubjects: number;
   /** The last clock among them — a job's last attempt, or its creation where none is recorded. */
   readonly lastAt: Date | null;
@@ -283,6 +304,8 @@ export interface JobCounts {
   readonly nextRetryAt: Date | null;
   /** The oldest job a person has to answer, by its last clock — its operator, its kind and its subject, unnamed. */
   readonly oldest: {
+    /** The job's own id (chain chore 5): where it stands stopped, its Retry and Retire pages are by it. */
+    id: string;
     tenantId: string;
     kind: string;
     settlementId: string | null;

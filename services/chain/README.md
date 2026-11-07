@@ -156,7 +156,41 @@ up as an extra row rather than as nothing at all.
 A job that fails is parked with a backoff (`next_attempt_at`), and only `serve`
 requeues it — which is OFF during a sitting. The founder wrote
 `update chain_jobs set state = 'queued' …` by hand twice in one drive; that is
-what `requeue-due` is for. The sequence:
+what `requeue-due` is for.
+
+**The cap (chain chore 5).** A job of any kind but `mediate` stops after
+`MAX_ATTEMPTS` — 24 — attempts (`jobs.rs`): `failed` with no retry scheduled
+and `last_error` `stopped after 24 attempts: …`, the shape `requeue-due` never
+returns. That is about three hours of failing at the eight-minute ceiling; a
+deferral gives its attempt back and never counts. A stopped job is a person's
+to look at — the console reads it as *stopped*. A `mediate` is spared: failed
+with no retry is how it yields to a person's hand (below), so it keeps its
+retry and reads *failing*.
+
+**Retry and Retire, from the console (chain chore 5).** A stopped job offers
+two acts on the console's jobs page, each a page of its own with a reason of at
+least ten characters, taken by a person who holds a live platform seat. Each
+goes through a definer door (`platform_retry_job`, `platform_retire_job`,
+migration 0069), which records the act in `chain_job_acts`: who, when, why.
+The app holds no UPDATE on `chain_jobs`, and nothing here rewrites the worker's
+row:
+
+- **Retry** inserts a NEW row of the same kind, reference, params and
+  settlement — `queued`, no attempts, no error. The idempotency index admits it
+  because the stopped row is `failed`, so `serve` claims it like any other.
+  The stopped row stays as it was, and reads *retried*. The door refuses a
+  retry where a live row of the same work already stands (`superseded`):
+  queued, running, done, or failing with a retry scheduled. That last one is
+  what `requeue-due` would bring back to `queued`, where a copy beside it would
+  meet the idempotency key.
+- **Retire** records the act alone. The row stays failed with no retry, the
+  shape the gateway never claims, and the console reads it *retired*, counted
+  among the done. Nothing on chain changes.
+
+Neither act takes a `mediate`'s yield: that is a person's decision on the
+Desk.
+
+The sequence, for a job failing with a retry scheduled:
 
 1. **Read the row**: `select state, attempts, deferrals, last_error,
    next_attempt_at from chain_jobs where id = '<job>'`. The `last_error` names

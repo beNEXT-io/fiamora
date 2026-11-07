@@ -339,6 +339,15 @@ if (R1C_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=r1c is the plain fixture's:
  */
 const CC1_RUN = process.env.SHOTS_SET === "console-chore-1";
 if (CC1_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=console-chore-1 is the plain fixture's: unset SHOTS_CHAIN — the console's pictures plant their own chain rows");
+/**
+ * CHAIN CHORE 5 — A SET OF ITS OWN (the order's stop 5 (b)): `SHOTS_SET=chain-chore-5` on the PLAIN fixture takes four, as
+ * Sam F. — the jobs page with a stopped job and its two links (cc5-01), its retire page (cc5-02), the jobs page after
+ * it is retired through that page, the banner and the row *retired* (cc5-03), and level three of a settlement whose
+ * second stopped job was retried through its own page (cc5-04). Its own plants on Halford Demo's B, taken back after
+ * the last picture, at the run's start and in its finally, into `docs/gates/chain-chore-5/`.
+ */
+const CC5_RUN = process.env.SHOTS_SET === "chain-chore-5";
+if (CC5_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=chain-chore-5 is the plain fixture's: unset SHOTS_CHAIN — the console's pictures plant their own chain rows");
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
   : path.resolve(
@@ -366,7 +375,9 @@ const OUT = process.env.SHOTS_OUT
                       ? ["r1c"]
                       : CC1_RUN
                         ? ["console-chore-1"]
-                        : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
+                        : CC5_RUN
+                          ? ["chain-chore-5"]
+                          : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
     );
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
@@ -4873,6 +4884,197 @@ const CC1_PEOPLE = [
   },
 ];
 
+/* ------------------------------------------------------------------ */
+
+/** CHAIN CHORE 5's plants take their ids from one group of the fixture's namespace, `00c5`, which nothing else uses (rule 27). */
+const cc5Id = (n) => `de5cf1a7-00c5-4000-8000-${n.padStart(12, "0")}`;
+/**
+ * THE CAP, READ FROM THE GATEWAY'S OWN SOURCE (rule 30): `MAX_ATTEMPTS` in `jobs.rs`, kept as its digits — the planted
+ * jobs' count and their line's, never retyped here.
+ */
+const CC5_CAP = (() => {
+  const jobs = readFileSync(path.resolve(import.meta.dirname, "..", "..", "..", "services", "chain", "gateway", "src", "jobs.rs"), "utf8");
+  const found = /^pub const MAX_ATTEMPTS: i32 = (\d+);$/m.exec(jobs);
+  assert(found, "jobs.rs declares no MAX_ATTEMPTS — the cap has moved, and these pictures' plants with it");
+  return found[1];
+})();
+/**
+ * THE SET'S WORLD ON HALFORD DEMO'S B (stop 5 (b)): B's chain row, unconfirmed, for a settlement to name; one pending
+ * settlement on it; its investor's affirm done; its issuer's affirm STOPPED BY THE CAP — failed, no retry, the cap's
+ * count, its line. cc5-04 plants the mediator's, stopped the same way, and retries it through its page.
+ */
+const CC5 = {
+  chainAsset: cc5Id("f1"),
+  code: "CC5SHOT",
+  settlement: cc5Id("a1"),
+  done: cc5Id("1"),
+  issuer: cc5Id("2"),
+  mediator: cc5Id("3"),
+  line: `stopped after ${CC5_CAP} attempts: NodeUnreachable`,
+  retireReason: "the settlement was abandoned; nobody will sign it",
+  retryReason: "the node is back and the data is right",
+};
+async function plantCc5() {
+  await withDatabase(async (client) => {
+    const assets = await r1cHalford(client, "assets", "name", [B]);
+    const tenant = assets[B].tenant_id;
+    const { rows: held } = await client.query(`select count(*)::int as n from chain_assets where asset_id = $1`, [assets[B].id]);
+    assert(held[0].n === 0, `${B} has a chain row here already — cc5-01 plants none beside a real one`);
+    await client.query(`insert into chain_assets (id, tenant_id, asset_id, code, supply) values ($1, $2, $3, $4, 1000)`, [CC5.chainAsset, tenant, assets[B].id, CC5.code]);
+    await client.query(`insert into chain_settlements (id, tenant_id, origin, chain_asset_id, domain_state) values ($1, $2, 'external', $3, 'pending')`, [
+      CC5.settlement, tenant, CC5.chainAsset,
+    ]);
+    await client.query(
+      `insert into chain_jobs (id, tenant_id, kind, domain_ref, params, state, attempts, last_attempt_at, next_attempt_at, last_error, settlement_id, created_at)
+       values ($1, $2, 'affirm', $3, '{}', 'done', 1, now() - interval '5 hours', null, null, $4, now() - interval '5 hours 2 minutes'),
+              ($5, $2, 'affirm', $6, '{}', 'failed', $7::int, now() - interval '1 hour', null, $8, $4, now() - interval '5 hours 1 minute')`,
+      [CC5.done, tenant, `${CC5.settlement}:investor`, CC5.settlement, CC5.issuer, `${CC5.settlement}:issuer`, CC5_CAP, CC5.line],
+    );
+  });
+  log(`planted cc5-01's world on halford-demo — a settlement on ${B}, its investor's affirm done, its issuer's stopped at the cap`);
+}
+/** cc5-04's SECOND STOPPED JOB: the mediator's affirm on the same settlement, stopped at the cap as the issuer's was. */
+async function plantCc5Mediator() {
+  await withDatabase(async (client) => {
+    const { rows } = await client.query(
+      `insert into chain_jobs (id, tenant_id, kind, domain_ref, params, state, attempts, last_attempt_at, next_attempt_at, last_error, settlement_id, created_at)
+       select $1, tenant_id, 'affirm', $2, '{}', 'failed', $3::int, now() - interval '40 minutes', null, $4, id, now() - interval '5 hours'
+         from chain_settlements where id = $5
+       returning id`,
+      [CC5.mediator, `${CC5.settlement}:mediator`, CC5_CAP, CC5.line, CC5.settlement],
+    );
+    assert(rows.length === 1, "cc5-04's mediator affirm was not planted — cc5-01's settlement is gone");
+  });
+}
+/** Every row the set made — the acts first (they name the jobs), then the jobs (the copy among them), the settlement, B's chain row. */
+async function removeCc5() {
+  return withDatabase(async (client) => {
+    let removed = 0;
+    for (const [sql, params] of [
+      [`delete from chain_job_acts where job_id in (select id from chain_jobs where settlement_id = $1) or retried_as in (select id from chain_jobs where settlement_id = $1)`, [CC5.settlement]],
+      [`delete from chain_jobs where settlement_id = $1 or id = any($2)`, [CC5.settlement, [CC5.done, CC5.issuer, CC5.mediator]]],
+      [`delete from chain_settlements where id = $1`, [CC5.settlement]],
+      [`delete from chain_assets where id = $1 or code = $2`, [CC5.chainAsset, CC5.code]],
+    ]) {
+      removed += (await client.query(sql, params)).rowCount ?? 0;
+    }
+    const { rows } = await client.query(
+      `select (select count(*) from chain_jobs where settlement_id = $1 or split_part(domain_ref, ':', 1) = $2)::int
+            + (select count(*) from chain_settlements where id = $1)::int
+            + (select count(*) from chain_assets where id = $3 or code = $4)::int as n`,
+      [CC5.settlement, CC5.settlement, CC5.chainAsset, CC5.code],
+    );
+    assert(rows[0].n === 0, `chain chore 5's world outlived its pictures: ${rows[0].n} row(s) by its settlement or its code`);
+    return removed;
+  });
+}
+/**
+ * A STOPPED JOB'S ACT, DRIVEN THROUGH ITS OWN PAGE (stop 4 (a), (b)) — in a page of its own of the person's context, as
+ * `withdrawMinted` drives its withdraw: the reason typed, the button pressed, the landing the action's own redirect.
+ */
+async function actOnStopped(context, act, jobId, reason, where) {
+  const own = await context.newPage();
+  try {
+    await own.goto(`${ORIGIN}/console/jobs/${jobId}/${act}`, { waitUntil: "networkidle" });
+    const landing = act === "retire" ? (url) => url.pathname === "/console/jobs" && url.searchParams.get("retired") === jobId : (url) => url.pathname === "/console/jobs" && /^[0-9a-f-]{36}$/.test(url.searchParams.get("retried") ?? "");
+    await submit(own, { fields: { reason }, button: act === "retire" ? "Retire" : "Retry", lands: landing }, where);
+    log(`✓ ${act === "retire" ? "retired" : "retried"} through its own page — landed on ${new URL(own.url()).pathname}${new URL(own.url()).search}`);
+  } finally {
+    await own.close();
+  }
+}
+
+const CC5_PEOPLE = [
+  {
+    who: "sam",
+    email: "sam@fiamora.demo",
+    landing: { path: "/console", never: [] },
+    shots: [
+      {
+        name: "cc5-01-sam-console-jobs-stopped",
+        before: plantCc5,
+        path: () => "/console/jobs?operator=halford-demo",
+        status: 200,
+        contains: [
+          "needs a person",
+          // C-1: the stopped job's act inside the words — the two words links to its pages.
+          `an affirm on a settlement of ${B} at Halford Demo Ltd, stopped on`,
+          "Retry it, or Retire it",
+          "stopped",
+        ],
+        anchorsInclude: [
+          [`/console/jobs/${CC5.issuer}/retry`, "Retry"],
+          [`/console/jobs/${CC5.issuer}/retire`, "Retire"],
+        ],
+        htmlIncludes: ['<span class="text-amber-800">stopped</span>'],
+        never: ['href="/o/', "at the gateway"],
+        inspect: fitsOneTable("the subjects table", { rows: true }),
+      },
+      {
+        name: "cc5-02-sam-console-retire",
+        path: () => `/console/jobs/${CC5.issuer}/retire`,
+        status: 200,
+        contains: [
+          "Retire",
+          `${B} at Halford Demo Ltd · affirm · stopped on`,
+          `after ${CC5_CAP} attempts — "${CC5.line}"`,
+          "The job is set aside for good: the gateway never runs it",
+          "Reason",
+          "at least ten characters — why the job is set aside for good",
+          "Cancel",
+        ],
+        htmlIncludes: [`name="jobId" value="${CC5.issuer}"`],
+        anchorsInclude: [["/console/jobs", "Cancel"]],
+        never: ['href="/o/'],
+      },
+      {
+        name: "cc5-03-sam-console-jobs-retired",
+        // RETIRED THROUGH THE PAGE ABOVE, its landing the action's own `?retired=`; the picture is every job on Halford
+        // Demo with that banner — so the row reads *retired* beneath the banner, where the attention view lists nothing.
+        before: (context) => actOnStopped(context, "retire", CC5.issuer, CC5.retireReason, "cc5-03's retire"),
+        path: () => `/console/jobs?operator=halford-demo&view=jobs&retired=${CC5.issuer}`,
+        status: 200,
+        contains: [
+          `Job retired — ${B} at Halford Demo Ltd.`,
+          "nothing is waiting on anyone",
+          "1 done, 1 retired; on 1 subject; the last on",
+          "retired by sam@fiamora.demo on",
+          CC5.retireReason,
+        ],
+        htmlIncludes: ['>retired</a> <span class="tabular-nums">1</span>'],
+        never: ['href="/o/', '<span class="text-amber-800">retired</span>'],
+        inspect: fitsOneTable("the jobs table", { rows: true }),
+      },
+      {
+        name: "cc5-04-sam-console-jobs-retried-subject",
+        before: async (context) => {
+          await plantCc5Mediator();
+          await actOnStopped(context, "retry", CC5.mediator, CC5.retryReason, "cc5-04's retry");
+        },
+        path: () => `/console/jobs?subject=${CC5.settlement}`,
+        status: 200,
+        contains: [
+          `Settlement ${CC5.settlement.slice(0, 8)}… of ${B} at Halford Demo Ltd — 4 jobs`,
+          "1 done, 1 retired, 1 retried",
+          "retired by sam@fiamora.demo on",
+          "retried by sam@fiamora.demo on",
+          "the new attempt is below",
+          "queued",
+          "never attempted",
+        ],
+        never: ['href="/o/', "Retry · Retire"],
+        inspect: fitsOneTable("the subject's steps"),
+        // The two acts, four jobs (the copy among them), the settlement and B's chain row.
+        after: async () => {
+          const removed = await removeCc5();
+          assert(removed === 8, `chain chore 5's world was not the eight rows removed after its last picture: ${removed}`);
+          log("✓ chain chore 5's world removed after its last picture");
+        },
+      },
+    ],
+  },
+];
+
 const log = (message) => console.log(`  ${message}`);
 
 let output = "";
@@ -5092,6 +5294,8 @@ try {
   if (R1C_RUN || CC1_RUN) {
     for (const [what, remove] of R1C_PLANTS) if ((await remove()) > 0) log(`removed ${what}, left by an interrupted run`);
   }
+  // CHAIN CHORE 5: the set's world on B, left by a run interrupted before its last picture's `after`: removed first.
+  if (CC5_RUN && (await removeCc5()) > 0) log("removed chain chore 5's world, left by an interrupted run");
   if (CHAIN_RUN) {
     // THE EXCEPTION ON B, left by a run interrupted before its picture's `after` (desk chore 7, dc7-07): put right first, and said.
     const put = await unplantException();
@@ -5127,7 +5331,7 @@ try {
   /** The pictures showing a record list at its default key column (desk chore 8a, A3). */
   let recorded = 0;
 
-  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : W4_RUN ? W4_PEOPLE : DC10_RUN ? DC10_PEOPLE : R1A_RUN ? R1A_PEOPLE : R1B_RUN ? R1B_PEOPLE : R1C_RUN ? R1C_PEOPLE : CC1_RUN ? CC1_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
+  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : W4_RUN ? W4_PEOPLE : DC10_RUN ? DC10_PEOPLE : R1A_RUN ? R1A_PEOPLE : R1B_RUN ? R1B_PEOPLE : R1C_RUN ? R1C_PEOPLE : CC1_RUN ? CC1_PEOPLE : CC5_RUN ? CC5_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
 
     // THE LANDING — checked, not photographed: C1b's pictures stand; this is
@@ -5256,6 +5460,10 @@ try {
     // CONSOLE CHORE 1's SET IS ITS OWN: seven pictures on the plain fixture, all Sam's — the jobs page at its levels, custody, the seats, the invitations.
     assert(taken === 7, `console chore 1's set took ${taken} pictures, expected seven`);
     console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — console chore 1's set; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`);
+  } else if (CC5_RUN) {
+    // CHAIN CHORE 5's SET IS ITS OWN: four pictures on the plain fixture, all Sam's — a stopped job offered, its retire page, retired, retried.
+    assert(taken === 4, `chain chore 5's set took ${taken} pictures, expected four`);
+    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — chain chore 5's set; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`);
   } else {
     // ONE REFUSAL. Every one taken above — ABC's asset under Halford's address,
     // an id that is nobody's, Halford's asset under ABC's address, an asset the
@@ -5387,6 +5595,20 @@ try {
           process.exitCode = 1;
         });
     }
+  }
+  // CHAIN CHORE 5: the set's world on B, whatever happened — removed, and said.
+  if (CC5_RUN) {
+    await removeCc5()
+      .then((left) => {
+        if (left > 0) {
+          console.error("✗ chain chore 5's world outlived its last picture — taken back by the run's finally");
+          process.exitCode = 1;
+        }
+      })
+      .catch((cause) => {
+        console.error(`✗ chain chore 5's world may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+        process.exitCode = 1;
+      });
   }
   if (CHAIN_RUN) {
     // THE GATEWAY'S ROW HELD FOR A PICTURE THAT FAILED BEFORE ITS `after` (chain chore 3): put back, whatever happened.

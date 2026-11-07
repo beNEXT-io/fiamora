@@ -371,3 +371,171 @@ async fn requeue_due_returns_an_elapsed_failed_job_and_names_the_count() {
     );
     sweep_tenant(&owner, TENANT_REQUEUE).await;
 }
+
+/// CHAIN CHORE 5 — THE CAP (the founder's ruling 5.1 (b); addendum 1, A).
+/// Three jobs as a claim leaves them, each failed through the one writer the
+/// dispatch calls, `jobs::failed`:
+///
+///   * a `provision_investor_account` at `MAX_ATTEMPTS − 1` — failing: its
+///     eight-minute retry scheduled, its error as written, and `requeue_due`
+///     returns it once that retry is due;
+///   * one at `MAX_ATTEMPTS` — STOPPED: no retry scheduled, the line in the
+///     cap's shape, and `requeue_due` leaves it where it is;
+///   * a `mediate` at `MAX_ATTEMPTS` — the pair that diverges (rule 20): the
+///     cap spares it, so it keeps its retry and `requeue_due` returns it.
+///
+/// The cap is read from the constant, never retyped.
+#[tokio::test]
+async fn a_job_stops_at_the_cap_and_requeue_due_leaves_it_but_a_mediate_is_spared() {
+    let Some((chain_url, owner_url)) = urls() else {
+        return;
+    };
+    let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner");
+    const TENANT_CAP: &str = "e5555555-5555-4555-8555-555555555555";
+    sweep_tenant(&owner, TENANT_CAP).await;
+    sqlx::query("insert into tenants (id, name, slug) values ($1::uuid,'Cap Co','cap-cc5')")
+        .bind(TENANT_CAP)
+        .execute(&owner)
+        .await
+        .expect("tenant");
+    let cap = fiamora_chain_gateway::jobs::MAX_ATTEMPTS;
+    let tenant = uuid::Uuid::parse_str(TENANT_CAP).expect("the tenant's id");
+    let db = ChainDb::connect(&chain_url).await.expect("chain");
+    // THE GLOBAL KEY (`(kind, domain_ref)`): each reference this test's own.
+    let mut ids = Vec::new();
+    for (kind, domain_ref, attempts) in [
+        (
+            "provision_investor_account",
+            "e5555555-5555-4555-8555-000000000001",
+            cap - 1,
+        ),
+        (
+            "provision_investor_account",
+            "e5555555-5555-4555-8555-000000000002",
+            cap,
+        ),
+        ("mediate", "e5555555-5555-4555-8555-000000000003:v", cap),
+    ] {
+        let id: uuid::Uuid = sqlx::query_scalar(
+            "insert into chain_jobs (tenant_id, kind, domain_ref, state, attempts, last_attempt_at)
+             values ($1::uuid, $2, $3, 'running', $4, now()) returning id",
+        )
+        .bind(TENANT_CAP)
+        .bind(kind)
+        .bind(domain_ref)
+        .bind(attempts)
+        .fetch_one(&owner)
+        .await
+        .expect("a running job");
+        let job = fiamora_chain_gateway::jobs::Job {
+            id,
+            tenant_id: tenant,
+            kind: kind.into(),
+            domain_ref: domain_ref.into(),
+            attempts,
+            deferrals: 0,
+            absent_reads: 0,
+            params: None,
+        };
+        fiamora_chain_gateway::jobs::failed(&db, &job, "NodeUnreachable")
+            .await
+            .expect("failed");
+        ids.push(id);
+    }
+
+    // (id, state, the retry's distance from now in seconds or none, the error)
+    let rows: Vec<(uuid::Uuid, String, Option<f64>, Option<String>)> = sqlx::query_as(
+        "select id, state, extract(epoch from (next_attempt_at - now()))::float8, last_error
+           from chain_jobs where tenant_id = $1::uuid order by domain_ref",
+    )
+    .bind(TENANT_CAP)
+    .fetch_all(&owner)
+    .await
+    .expect("the three");
+    let eight = |gap: Option<f64>| gap.is_some_and(|s| (470.0..=490.0).contains(&s));
+    assert_eq!(rows[0].0, ids[0]);
+    assert!(
+        rows[0].1 == "failed"
+            && eight(rows[0].2)
+            && rows[0].3.as_deref() == Some("NodeUnreachable"),
+        "one below the cap fails as today, its eight minutes scheduled: {:?}",
+        rows[0]
+    );
+    let stopped_line = format!("stopped after {cap} attempts: NodeUnreachable");
+    assert_eq!(
+        (
+            rows[1].0,
+            rows[1].1.as_str(),
+            rows[1].2,
+            rows[1].3.as_deref()
+        ),
+        (ids[1], "failed", None, Some(stopped_line.as_str())),
+        "at the cap the job stops: no retry scheduled, the cap's line"
+    );
+    assert!(
+        rows[2].0 == ids[2]
+            && rows[2].1 == "failed"
+            && eight(rows[2].2)
+            && rows[2].3.as_deref() == Some("NodeUnreachable"),
+        "a mediate at the cap is spared — its retry kept: {:?}",
+        rows[2]
+    );
+
+    // EVERY RETRY DUE NOW, and the requeue: the stopped job has none to make due.
+    sqlx::query(
+        "update chain_jobs set next_attempt_at = now() - interval '1 minute'
+          where tenant_id = $1::uuid and next_attempt_at is not null",
+    )
+    .bind(TENANT_CAP)
+    .execute(&owner)
+    .await
+    .expect("the retries made due");
+    fiamora_chain_gateway::jobs::requeue_due(&db)
+        .await
+        .expect("requeue");
+    let states: Vec<String> = sqlx::query_scalar(
+        "select state from chain_jobs where tenant_id = $1::uuid order by domain_ref",
+    )
+    .bind(TENANT_CAP)
+    .fetch_all(&owner)
+    .await
+    .expect("the three's states");
+    assert_eq!(
+        states,
+        vec!["queued", "failed", "queued"],
+        "requeue_due returns the failing two and leaves the stopped one"
+    );
+    sweep_tenant(&owner, TENANT_CAP).await;
+}
+
+/// The cap's predicate on its own: at and past `MAX_ATTEMPTS`, any kind but
+/// `mediate`; below it, nothing. Every kind the drain claims, read live from
+/// `drainable_kinds` — held to the database's own CHECK by the test above
+/// (rule 15) — never a list typed here.
+#[test]
+fn the_cap_stops_every_kind_but_mediate_at_max_attempts() {
+    let cap = fiamora_chain_gateway::jobs::MAX_ATTEMPTS;
+    let job = |kind: &str, attempts: i32| fiamora_chain_gateway::jobs::Job {
+        id: uuid::Uuid::nil(),
+        tenant_id: uuid::Uuid::nil(),
+        kind: kind.into(),
+        domain_ref: String::new(),
+        attempts,
+        deferrals: 0,
+        absent_reads: 0,
+        params: None,
+    };
+    let stops = fiamora_chain_gateway::jobs::stops_at_the_cap;
+    let kinds = fiamora_chain_gateway::chain::drainable_kinds();
+    assert!(
+        kinds.contains(&"mediate"),
+        "the drain claims mediate: {kinds:?}"
+    );
+    for kind in kinds.iter().copied().filter(|kind| *kind != "mediate") {
+        assert!(!stops(&job(kind, cap - 1)), "{kind} below the cap");
+        assert!(stops(&job(kind, cap)), "{kind} at the cap");
+        assert!(stops(&job(kind, cap + 1)), "{kind} past the cap");
+    }
+    assert!(!stops(&job("mediate", cap)), "the cap spares mediate");
+    assert!(!stops(&job("mediate", cap + 100)), "for ever");
+}

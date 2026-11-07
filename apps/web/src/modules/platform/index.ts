@@ -14,6 +14,8 @@ export {
   CONSOLE_PAGE_MAX,
   CONSOLE_PAGE_SIZE,
   ConsoleRefusal,
+  JOB_ACT_REFUSALS,
+  JobActRefusal,
   NO_PLATFORM_SEAT,
   OPERATOR_REFUSALS,
   OperatorRefusal,
@@ -29,9 +31,13 @@ export {
   readConsoleGateway,
   readConsoleHome,
   readCustody,
+  readJobActBanner,
+  readJobForAct,
   readOperator,
   readPlatformSeat,
   resolveConsole,
+  retireJob,
+  retryJob,
   revokePlatformSeat,
 } from "./console";
 export {
@@ -58,6 +64,8 @@ export type {
 } from "./operator-invitations";
 export { RESERVED_SLUGS, SLUG_PATTERN } from "./shared";
 export type {
+  JobActRefusalCode,
+  JobForAct,
   PlatformSeatRefusalCode,
   PlatformSeatRow,
   ConsoleCustody,

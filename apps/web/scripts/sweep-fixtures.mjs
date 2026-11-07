@@ -72,8 +72,10 @@ export const SWEPT_TABLES = [
   "chain_evidence", "chain_asset_seats", "chain_holdings_events",
   // JOBS BEFORE SETTLEMENTS — reversed by ruling 38's `chain_jobs.settlement_id`
   // FK. The old order deletes a settlement a job still names, and the sweep
-  // aborts exactly as it did on `chain_jobs_tenant_id_tenants_id_fk`.
-  "chain_settlement_legs", "chain_jobs", "chain_settlements",
+  // aborts exactly as it did on `chain_jobs_tenant_id_tenants_id_fk`. AN ACT
+  // BEFORE THE JOBS IT NAMES (chain chore 5, 0069): a platform seat's retry or
+  // retirement names its job and the job a retry made.
+  "chain_settlement_legs", "chain_job_acts", "chain_jobs", "chain_settlements",
   "chain_investor_accounts", "chain_issuer_accounts", "chain_account_states", "chain_assets",
   // A REFERRAL BEFORE ITS ORDER AND ITS OFFERING (W1).
   "ledger_entries", "ledger_accounts", "referrals", "orders",
