@@ -29,7 +29,7 @@ import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { withTenantMade, withUser } from "@/db";
 import { assets, legalEntities, marketplaces, memberships, operatorInvitations, platformSeats, seats, tenants, users } from "@/db/schema";
-import { ChainSeam } from "@/modules/chain";
+import { ChainSeam, JobActDoorRefusal } from "@/modules/chain";
 import type { ChainHalfRead, GatewayInstance, JobCounts, JobRead, JobsFilter, QueueAcross } from "@/modules/chain";
 import { type TenantCreation, recordEventIn, tenantCreations } from "@/modules/ledger";
 import { REASON_FLOOR, RESERVED_SLUGS, SLUG_PATTERN, isUniqueViolation } from "./shared";
@@ -147,8 +147,11 @@ export type JobSubject =
   | { kind: "order"; id: string }
   | { kind: "participation"; id: string };
 
-/** A job as the console's pages draw it: the seam's row, its subject named. */
-export type ConsoleJob = JobRead & { about: JobSubject };
+/**
+ * A job as the console's pages draw it: the seam's row, its subject named — and, where a platform seat retried or
+ * retired it (chain chore 5), the person who acted, named as the seats page names them.
+ */
+export type ConsoleJob = JobRead & { about: JobSubject; actor?: ConsolePerson | null };
 
 /** An operator's own page (R1b, stop 5): its row, its assets with their chain halves, marketplaces, people and jobs. */
 export interface OperatorPage {
@@ -454,6 +457,23 @@ function subjectOf(job: SubjectKey, assetNames: ReadonlyMap<string, string>): Jo
   }
 }
 
+/**
+ * EACH ACT'S PERSON, NAMED (chain chore 5): the seam carries who acted on a job by id; this reads `users`, `platform`'s
+ * own, under `withUser` — the address and the display name, as the seats page names a seat's people.
+ */
+async function withActors<J extends Pick<JobRead, "act">>(userId: string, jobs: readonly J[]): Promise<(J & { actor: ConsolePerson | null })[]> {
+  const ids = [...new Set(jobs.flatMap((job) => (job.act === null ? [] : [job.act.byUserId])))];
+  const people =
+    ids.length === 0
+      ? new Map<string, ConsolePerson>()
+      : new Map(
+          (await withUser(userId, (tx) => tx.select({ id: users.id, name: users.displayName, email: users.email }).from(users).where(inArray(users.id, ids)))).map(
+            (found) => [found.id, { name: found.name, email: found.email }] as const,
+          ),
+        );
+  return jobs.map((job) => ({ ...job, actor: job.act === null ? null : (people.get(job.act.byUserId) ?? { name: null, email: "—" }) }));
+}
+
 /** No jobs at all — the counts of an operator nobody holds, whose list is empty rather than every operator's. */
 const NO_JOBS: JobCounts = {
   jobs: 0,
@@ -462,6 +482,8 @@ const NO_JOBS: JobCounts = {
   failing: 0,
   stopped: 0,
   awaiting: 0,
+  retired: 0,
+  retried: 0,
   done: 0,
   open: 0,
   failures24h: 0,
@@ -576,7 +598,7 @@ export async function listJobs(viewerUserId: string, query: JobsQuery): Promise<
   const shown = scope.search === undefined ? headline.counts : await seam.jobCountsAcrossOperators(userId, { ...tenant, ...searched });
   const filtered = Object.keys(narrowed).length === 0 ? shown : await seam.jobCountsAcrossOperators(userId, { ...tenant, ...searched, ...narrowed });
   return {
-    rows: (await withSubjects(userId, jobs.rows)).map((job) => ({ ...job, operator: scope.named.get(job.tenantId) ?? null })),
+    rows: (await withActors(userId, await withSubjects(userId, jobs.rows))).map((job) => ({ ...job, operator: scope.named.get(job.tenantId) ?? null })),
     total: jobs.total,
     subjects: jobs.subjects,
     page,
@@ -697,6 +719,114 @@ export async function readCustody(viewerUserId: string): Promise<ConsoleCustody>
         })),
     })),
   };
+}
+
+/* ─── A STOPPED JOB'S TWO ACTS (SPEC-0005 chain chore 5; 0069) ───────────────── */
+
+/**
+ * Why a job act changed nothing — each a key the console's pages say a sentence for (`job_act_<code>`):
+ * `not_stopped` — the job is not stopped, or a person acted on it since its page was drawn (`acted` says which);
+ * `reason` — under the seats' floor; `superseded` — retry alone: a newer job for the same work already stands
+ * (addendum 1, C). A fault is the action's `job_act_failed`.
+ */
+export const JOB_ACT_REFUSALS = ["not_stopped", "reason", "superseded"] as const;
+export type JobActRefusalCode = (typeof JOB_ACT_REFUSALS)[number];
+
+/** A job act refused by name: nothing was changed. `acted`, on `not_stopped`, where an act already stands on the job. */
+export class JobActRefusal extends Error {
+  readonly name = "JobActRefusal";
+  readonly code: JobActRefusalCode;
+  readonly acted: boolean;
+  constructor(code: JobActRefusalCode, acted = false) {
+    super(`the job act changed nothing: ${code}`);
+    this.code = code;
+    this.acted = acted;
+  }
+}
+
+/** A job act's request, held: an id that is a uuid, else `not_stopped`; a reason past the floor, trimmed, else `reason`. */
+function jobActRequest(request: { jobId: string; reason: string }): { jobId: string; reason: string } {
+  const jobId = person.safeParse(request.jobId);
+  if (!jobId.success) throw new JobActRefusal("not_stopped");
+  const reason = String(request.reason ?? "").trim();
+  if (reason.length < REASON_FLOOR) throw new JobActRefusal("reason");
+  return { jobId: jobId.data, reason };
+}
+
+/**
+ * THE DOOR'S WORD AS THE MODULE'S REFUSAL: `already_acted` folded into `not_stopped` (addendum 1, F), the page saying
+ * which; `no_seat` and `no_actor` — a seat revoked between this request's check and the door — the console's one
+ * refusal. Anything else is a fault, rethrown as it came.
+ */
+function jobActRefusalOf(cause: unknown): unknown {
+  if (!(cause instanceof JobActDoorRefusal)) return cause;
+  switch (cause.word) {
+    case "not_stopped":
+      return new JobActRefusal("not_stopped");
+    case "already_acted":
+      return new JobActRefusal("not_stopped", true);
+    case "superseded":
+      return new JobActRefusal("superseded");
+    case "reason":
+      return new JobActRefusal("reason");
+    default:
+      return new ConsoleRefusal();
+  }
+}
+
+/**
+ * RETRY A STOPPED JOB (SPEC-0005 chain chore 5; the founder's ruling 5.2 (a)) — by a person who holds a live platform
+ * seat, with a reason at the floor: the gateway runs the job again as a NEW row of the same kind and reference, with
+ * a fresh count; the stopped one stays in the record as *retried*. The seam's door judges and writes (0069); this
+ * module holds the request and names the refusal. Answers the new job's id.
+ */
+export async function retryJob(viewerUserId: string, request: { jobId: string; reason: string }): Promise<{ retriedAs: string }> {
+  const { userId: actor } = await resolveConsole(viewerUserId);
+  const asked = jobActRequest(request);
+  try {
+    return await new ChainSeam().retryStoppedJob(actor, asked);
+  } catch (cause) {
+    throw jobActRefusalOf(cause);
+  }
+}
+
+/**
+ * RETIRE A STOPPED JOB (chain chore 5; the founder's ruling 5.3 (a)) — the job set aside for good: the gateway never
+ * runs it, it reads *retired*, never amber, and counts among the done. Nothing on chain changes.
+ */
+export async function retireJob(viewerUserId: string, request: { jobId: string; reason: string }): Promise<void> {
+  const { userId: actor } = await resolveConsole(viewerUserId);
+  const asked = jobActRequest(request);
+  try {
+    await new ChainSeam().retireStoppedJob(actor, asked);
+  } catch (cause) {
+    throw jobActRefusalOf(cause);
+  }
+}
+
+/**
+ * A STOPPED JOB AS ITS ACT'S PAGE DRAWS IT (chain chore 5): the job with its subject named as the jobs page names it,
+ * its operator, its act and the person who took it where one stands, and its subject's other steps first to last.
+ */
+export interface JobForAct {
+  job: ConsoleJobRow;
+  steps: ConsoleJob[];
+}
+
+/**
+ * ONE JOB FOR ITS ACT'S PAGE (chain chore 5) — or null where no job has the id, or the job is neither stopped nor
+ * acted on: such a job has no act to take. A job a person retried or retired since the page was drawn comes back with
+ * its act, so the page says which (addendum 1, F).
+ */
+export async function readJobForAct(viewerUserId: string, jobId: string): Promise<JobForAct | null> {
+  const { userId } = await resolveConsole(viewerUserId);
+  const read = await new ChainSeam().jobForAct(userId, jobId);
+  if (read === null || !["stopped", "retired", "retried"].includes(read.job.standing)) return null;
+  const [operator] = await withUser(userId, (tx) =>
+    tx.select({ name: tenants.name, slug: tenants.slug }).from(tenants).where(eq(tenants.id, read.job.tenantId)).limit(1),
+  );
+  const [job] = await withActors(userId, await withSubjects(userId, [read.job]));
+  return { job: { ...job!, operator: operator ?? null }, steps: await withActors(userId, await withSubjects(userId, read.steps)) };
 }
 
 /* ─── THE PLATFORM SEATS (SPEC-0005 R1c, stop 3; the brief's 2.1) ─────────────── */

@@ -29,6 +29,8 @@ const NONE: JobCounts = {
   stopped: 0,
   awaiting: 0,
   done: 0,
+  retired: 0,
+  retried: 0,
   open: 0,
   failures24h: 0,
   subjects: 0,
@@ -76,6 +78,7 @@ const step = (n: number, overrides: Partial<JobRead> = {}): JobRead => ({
   lastAttemptAt: at(`2026-11-02T11:2${n}:00.000Z`),
   nextAttemptAt: null,
   lastError: null,
+  act: null,
   createdAt: at(`2026-11-02T11:1${n}:00.000Z`),
   ...overrides,
 });

@@ -235,7 +235,7 @@ export const JOBS_WORDS = {
    * and every job's, amber for *stopped* and *waiting* alone; a `mediate` a person's decision answered, *decided*. One
    * line, after `standings` — the smoke reads the first four-space `awaiting:` in this file as the link's words.
    */
-  stateWords: { queued: "queued", running: "running", failed: "failing", stopped: "stopped", awaiting: "waiting", decided: "decided", done: "done" } satisfies Record<JobStanding, string>,
+  stateWords: { queued: "queued", running: "running", failed: "failing", stopped: "stopped", awaiting: "waiting", decided: "decided", done: "done", retired: "retired", retried: "retried" } satisfies Record<JobStanding, string>,
   /**
    * THE NINE KINDS IN WORDS (console chore 1, stop 3; ruling 3.3): every cell, option and chain step the console prints
    * a kind in — the select's values stay the enum. Keyed by the table's own enum; `words-table.test.ts` holds the keys

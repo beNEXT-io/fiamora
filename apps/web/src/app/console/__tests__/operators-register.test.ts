@@ -261,6 +261,8 @@ const NONE: JobCounts = {
   stopped: 0,
   awaiting: 0,
   done: 0,
+  retired: 0,
+  retried: 0,
   open: 0,
   failures24h: 0,
   subjects: 0,
@@ -290,6 +292,7 @@ const job = (n: number, overrides: Partial<ConsoleJob> = {}): ConsoleJob => ({
   lastAttemptAt: at("2026-11-03T20:00:00.000Z"),
   nextAttemptAt: null,
   lastError: null,
+  act: null,
   createdAt: at("2026-11-03T19:00:00.000Z"),
   ...overrides,
 });

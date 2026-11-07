@@ -3766,7 +3766,8 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
         done: "done",
       },
       stoppedLink: "stopped",
-      stateWords: { queued: "queued", running: "running", failed: "failing", stopped: "stopped", awaiting: "waiting", decided: "decided", done: "done" },
+      // CHAIN CHORE 5: a stopped job a platform seat retired, or retried as a new row — one word each, never amber.
+      stateWords: { queued: "queued", running: "running", failed: "failing", stopped: "stopped", awaiting: "waiting", decided: "decided", done: "done", retired: "retired", retried: "retried" },
       kinds: {
         tokenize: "tokenise",
         provision_investor_account: "investor account",

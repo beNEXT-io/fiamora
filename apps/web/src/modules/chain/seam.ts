@@ -8,6 +8,7 @@ import {
   chainIssuerAccounts,
   chainHoldingsEvents,
   chainInvestorAccounts,
+  chainJobActs,
   chainJobs,
   chainMediationHands,
   chainServiceStatus,
@@ -43,6 +44,7 @@ import type {
   HoldingsView,
   IngestedSettlementView,
   InterpreterCursor,
+  JobAct,
   JobCounts,
   JobRead,
   JobsFilter,
@@ -375,12 +377,38 @@ const DECIDED = sql`exists (select 1 from ${chainMediationHands} as ${sql.identi
 const AWAITING = sql`(${YIELDED} and ${chainJobs.kind} = 'mediate' and not ${DECIDED})`;
 
 /**
- * STOPPED (console chore 1, stop 1 (d)): failed, no retry scheduled, and not a
- * `mediate` — the gateway will not try it again and no mediator answers it, so
- * a person has to look. An attention standing of its own: *failed — no retry
- * scheduled* in words, never *awaiting a mediator*, never *failing*.
+ * A PLATFORM SEAT'S ACT ON THE JOB (chain chore 5; 0069): `retry` or `retire`,
+ * or null where none stands — `chain_job_acts` beside the job, by its key
+ * `(tenant_id, job_id)`, one act per job. Read under 0069's console policy (the
+ * seat) or its tenant policy. A uuid equality on the act's own key, so the read
+ * meets its unique index under row security.
  */
-const STOPPED = sql`(${YIELDED} and ${chainJobs.kind} <> 'mediate')`;
+const ACT = alias(chainJobActs, "act");
+const ACT_OF = sql`(select ${ACT.act} from ${chainJobActs} as ${sql.identifier("act")}
+  where ${ACT.tenantId} = ${chainJobs.tenantId} and ${ACT.jobId} = ${chainJobs.id})`;
+/** The act whole, as one JSON object — who, when, why, and the job a retry made — or null. */
+const ACT_ROW = sql`(select json_build_object('act', ${ACT.act}, 'byUserId', ${ACT.byUserId}, 'at', ${ACT.createdAt},
+    'reason', ${ACT.reason}, 'retriedAs', ${ACT.retriedAs})
+  from ${chainJobActs} as ${sql.identifier("act")} where ${ACT.tenantId} = ${chainJobs.tenantId} and ${ACT.jobId} = ${chainJobs.id})`;
+
+/**
+ * STOPPED (console chore 1, stop 1 (d); chain chore 5): failed, no retry
+ * scheduled, not a `mediate`, AND NO ACT ON IT — the gateway will not try it
+ * again, no mediator answers it, and no person has retried or retired it, so a
+ * person has to look. An attention standing of its own: never *awaiting a
+ * mediator*, never *failing*. A retired or retried job leaves it — the
+ * attention set, the home card's *stopped* — and reads by its act.
+ */
+const stoppedWith = (act: SQL) => sql`(${YIELDED} and ${chainJobs.kind} <> 'mediate' and ${act} is null)`;
+const STOPPED = stoppedWith(ACT_OF);
+/**
+ * THE ACT AS A JOINED COLUMN — for a read that asks many standings of every row (the counts): `chain_job_acts`
+ * left-joined once by its key (`ACT_JOIN`), its `act` read as a column, rather than the subquery asked again by each
+ * predicate. Measured at four thousand jobs: the counts' aggregate took 78.5 ms with the subquery asked seven times a
+ * row, and 10.3 ms with the act joined once (6.6 ms before chain chore 5); the subjects' pick 5.0 ms (3.9 before).
+ */
+const ACT_JOINED = sql`${ACT.act}`;
+const ACT_JOIN = and(eq(ACT.tenantId, chainJobs.tenantId), eq(ACT.jobId, chainJobs.id));
 
 /**
  * OPEN (R1a; console chore 1, stop 4): queued, running, or failing with a retry
@@ -390,27 +418,39 @@ const STOPPED = sql`(${YIELDED} and ${chainJobs.kind} <> 'mediate')`;
  */
 const OPEN = sql`(${chainJobs.state} in ('queued', 'running') or (${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null))`;
 
-/** A JOB'S STANDING (R1b, addendum 1, N; console chore 1): its state, the yield told apart — stopped, decided or awaiting. */
-const STANDING = sql<JobStanding>`case when ${STOPPED} then 'stopped' when ${YIELDED} then (case when ${DECIDED} then 'decided' else 'awaiting' end) else ${chainJobs.state} end`;
+/**
+ * A JOB'S STANDING (R1b, addendum 1, N; console chore 1; chain chore 5): its act first — *retired*, *retried* — then
+ * its state, the yield told apart: stopped, decided or awaiting. An act stands only on a stopped job (the doors'),
+ * so it is read before the shape it was taken on.
+ */
+const standingWith = (act: SQL) => sql<JobStanding>`case ${act} when 'retire' then 'retired' when 'retry' then 'retried'
+  else (case when ${YIELDED} and ${chainJobs.kind} <> 'mediate' then 'stopped' when ${YIELDED} then (case when ${DECIDED} then 'decided' else 'awaiting' end) else ${chainJobs.state} end) end`;
+const STANDING = standingWith(ACT_OF);
 
 /**
- * THE WORST FIRST (console chore 1, stop 1 (b); the reading, F4, F5): a
- * subject's state is the worst of its steps' standings in this order, and the
- * subjects read ranks by it — `decided` beside `done`, last: the gateway has
- * nothing more to do on either. ONE LIST: the SQL's rank below and the page's
- * State both read it.
+ * THE WORST FIRST (console chore 1, stop 1 (b); the reading, F4, F5; chain chore 5): a subject's state is the worst
+ * of its steps' standings in this order, and the subjects read ranks by it — `decided` beside `done`, and after
+ * `done` the two a person's act ended (chain chore 5), RANKED WITH `done`: the gateway has nothing more to do on any
+ * of them. A subject whose stopped step was retried reads by its new step; one whose step was retired reads *done*
+ * where everything else is, *retired* where nothing else is. ONE LIST: the SQL's rank below and the page's State
+ * both read it.
  */
-export const SUBJECT_STANDINGS = ["awaiting", "stopped", "failed", "running", "queued", "done"] as const;
+export const SUBJECT_STANDINGS = ["awaiting", "stopped", "failed", "running", "queued", "done", "retired", "retried"] as const;
 export type SubjectStanding = (typeof SUBJECT_STANDINGS)[number];
-/** The rank `done` and `decided` share — a subject ranked below it has a step the gateway or a person still owes. */
+/** The rank `done`, `decided`, `retired` and `retried` share — a subject ranked below it has a step the gateway or a person still owes. */
 const SETTLED_RANK = SUBJECT_STANDINGS.indexOf("done");
 /** The two ranks a person answers — ordered by the moment they stopped, oldest first (addendum 4, A2). */
 const AWAITING_RANK = SUBJECT_STANDINGS.indexOf("awaiting");
 const STOPPED_RANK = SUBJECT_STANDINGS.indexOf("stopped");
-// The words are this file's constant list, never input — written into the statement as literals so `min()` compares integers.
-const RANK = sql`(case ${STANDING} ${sql.raw(SUBJECT_STANDINGS.map((standing, rank) => `when '${standing}' then ${rank}`).join(" "))} else ${sql.raw(String(SETTLED_RANK))} end)`;
+// The words are this file's constant list, never input — written into the statement as literals so `min()` compares
+// integers. THROUGH `done` ALONE: `decided`, `retired` and `retried` take the `else`, ranked with it.
+const rankWith = (act: SQL) => sql`(case ${standingWith(act)} ${sql.raw(
+  SUBJECT_STANDINGS.slice(0, SETTLED_RANK + 1)
+    .map((standing, rank) => `when '${standing}' then ${rank}`)
+    .join(" "),
+)} else ${sql.raw(String(SETTLED_RANK))} end)`;
 /** NEEDS ATTENTION (console chore 1, stop 1 (b)): a step not settled — queued, running, failing, stopped or awaiting. */
-const ATTENTION = sql`(${RANK} < ${sql.raw(String(SETTLED_RANK))})`;
+const attentionWith = (act: SQL) => sql`(${rankWith(act)} < ${sql.raw(String(SETTLED_RANK))})`;
 
 /**
  * A JOB'S SUBJECT (SPEC-0005 R1c, stop 1 (a); the reading, F6): what the job
@@ -523,7 +563,39 @@ const JOB_COLUMNS = {
   nextAttemptAt: chainJobs.nextAttemptAt,
   lastError: chainJobs.lastError,
   createdAt: chainJobs.createdAt,
+  // A PLATFORM SEAT'S ACT ON IT (chain chore 5): who, when, why, and the job a retry made — one row, as JSON, mapped.
+  // NESTED, as `SUBJECT` is: drizzle strips a single-table select's own column references to bare names, and a bare
+  // `"id"` inside this subquery is the act's id, not the job's — it would match nothing.
+  act: sql<RawJobAct | null>`${ACT_ROW}`.mapWith((raw: RawJobAct | string | null) => jobActOf(raw)),
 };
+
+/** The act as Postgres's JSON gives it — the clock a string. */
+type RawJobAct = { act: "retry" | "retire"; byUserId: string; at: string; reason: string; retriedAs: string | null };
+
+/** The act as `JobRead` carries it, its clock a `Date` — or null where none stands. */
+function jobActOf(raw: RawJobAct | string | null): JobAct | null {
+  if (raw === null) return null;
+  const act: RawJobAct = typeof raw === "string" ? (JSON.parse(raw) as RawJobAct) : raw;
+  return { act: act.act, byUserId: act.byUserId, at: new Date(act.at), reason: act.reason, retriedAs: act.retriedAs };
+}
+
+/**
+ * THE DOORS' REFUSALS (chain chore 5; 0069): the one word each door raises, by name. Anything else a door throws is a
+ * fault, rethrown as it came.
+ */
+export const JOB_ACT_DOOR_WORDS = ["no_seat", "no_actor", "reason", "not_stopped", "already_acted", "superseded"] as const;
+export type JobActDoorWord = (typeof JOB_ACT_DOOR_WORDS)[number];
+export class JobActDoorRefusal extends Error {
+  constructor(readonly word: JobActDoorWord) {
+    super(`the door refused: ${word}`);
+    this.name = "JobActDoorRefusal";
+  }
+}
+/** A door's refusal as its word, or the error as it came. Postgres's message is the word itself (`RAISE EXCEPTION 'no_seat'`). */
+function doorRefusalOf(cause: unknown): unknown {
+  const message = (cause as { cause?: { message?: string }; message?: string })?.cause?.message ?? (cause as { message?: string })?.message;
+  return typeof message === "string" && (JOB_ACT_DOOR_WORDS as readonly string[]).includes(message) ? new JobActDoorRefusal(message as JobActDoorWord) : cause;
+}
 
 /**
  * THE JOBS PAGE'S FILTER AS CONDITIONS (R1b, stop 6; addendum 1, G; R1c;
@@ -561,6 +633,13 @@ function jobsWhere(filter: JobsFilter): SQL | undefined {
       break;
     case "stopped":
       conditions.push(STOPPED);
+      break;
+    // CHAIN CHORE 5: a job a platform seat retired, or retried as a new row — by its act.
+    case "retired":
+      conditions.push(sql`${ACT_OF} = 'retire'`);
+      break;
+    case "retried":
+      conditions.push(sql`${ACT_OF} = 'retry'`);
       break;
     default:
       break;
@@ -2006,6 +2085,53 @@ export class ChainSeam {
   }
 
   /**
+   * RETRY A STOPPED JOB (SPEC-0005 chain chore 5; 0069) — through `platform_retry_job`, the definer door, under the
+   * actor's own `app.user_id`: the door judges — the seat, the job stopped, no act on it, no live twin, the reason's
+   * floor — inserts the job again as a new row, records the act, and answers the new job's id. A refusal comes back as
+   * `JobActDoorRefusal` with the door's word; the app never writes `chain_jobs` or `chain_job_acts` itself.
+   */
+  async retryStoppedJob(actorUserId: string, request: { jobId: string; reason: string }): Promise<{ retriedAs: string }> {
+    try {
+      return await withUser(actorUserId, async (tx) => {
+        const { rows } = await tx.execute(sql`select platform_retry_job(${request.jobId}::uuid, ${request.reason}) as "retriedAs"`);
+        const retriedAs = (rows[0] as { retriedAs?: string } | undefined)?.retriedAs;
+        if (typeof retriedAs !== "string") throw new Error("the retry door answered no job");
+        return { retriedAs };
+      });
+    } catch (cause) {
+      throw doorRefusalOf(cause);
+    }
+  }
+
+  /** RETIRE A STOPPED JOB (chain chore 5; 0069) — through `platform_retire_job`: the act recorded, the job as the worker left it. */
+  async retireStoppedJob(actorUserId: string, request: { jobId: string; reason: string }): Promise<void> {
+    try {
+      await withUser(actorUserId, (tx) => tx.execute(sql`select platform_retire_job(${request.jobId}::uuid, ${request.reason})`));
+    } catch (cause) {
+      throw doorRefusalOf(cause);
+    }
+  }
+
+  /**
+   * ONE JOB AND ITS SUBJECT'S OTHER STEPS, FOR AN ACT'S PAGE (chain chore 5): the job by its id as the jobs read reads
+   * it — its act among its columns — and every step of its operator's subject, first to last; or null where no job
+   * has the id, or the reader may not see it. Under `withUser` alone, the console's read.
+   */
+  async jobForAct(viewerUserId: string, jobId: string): Promise<{ job: JobRead; steps: JobRead[] } | null> {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(jobId)) return null;
+    return withUser(viewerUserId, async (tx) => {
+      const [job] = await tx.select(JOB_COLUMNS).from(chainJobs).where(eq(chainJobs.id, jobId)).limit(1);
+      if (!job) return null;
+      const steps = await tx
+        .select(JOB_COLUMNS)
+        .from(chainJobs)
+        .where(and(eq(chainJobs.tenantId, job.tenantId), ON_SUBJECT(job.subject)))
+        .orderBy(...FIRST_TO_LAST);
+      return { job, steps };
+    });
+  }
+
+  /**
    * EVERY OPERATOR'S JOBS, NEWEST FIRST (SPEC-0005 R1b, stop 6; addendum 1, G,
    * N): a page of them, filtered by standing, kind, operator or the 24 hours'
    * failures, with how many the filter matched — under `withUser` alone,
@@ -2053,6 +2179,8 @@ export class ChainSeam {
       ...(filter.subject !== undefined ? { subject: filter.subject } : {}),
       ...(filter.search !== undefined ? { search: filter.search } : {}),
     });
+    // THE ACT JOINED ONCE (chain chore 5): every standing below reads it as a column, never as a subquery a row.
+    const stopped = stoppedWith(ACT_JOINED);
     return withUser(viewerUserId, async (tx) => {
       const [counted] = await tx
         .select({
@@ -2060,17 +2188,21 @@ export class ChainSeam {
           queued: sql<string>`count(*) filter (where ${chainJobs.state} = 'queued')`,
           running: sql<string>`count(*) filter (where ${chainJobs.state} = 'running')`,
           failing: sql<string>`count(*) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`,
-          stopped: sql<string>`count(*) filter (where ${STOPPED})`,
+          stopped: sql<string>`count(*) filter (where ${stopped})`,
           awaiting: sql<string>`count(*) filter (where ${AWAITING})`,
           done: sql<string>`count(*) filter (where ${chainJobs.state} = 'done')`,
+          // CHAIN CHORE 5: the jobs a platform seat retired, or retried as a new row — the done row's other parts.
+          retired: sql<string>`count(*) filter (where ${ACT_JOINED} = 'retire')`,
+          retried: sql<string>`count(*) filter (where ${ACT_JOINED} = 'retry')`,
           open: sql<string>`count(*) filter (where ${OPEN})`,
           failures24h: sql<string>`count(*) filter (where ${FAILURE_24H})`,
           subjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR})`,
-          attentionSubjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR}) filter (where ${ATTENTION})`,
+          attentionSubjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR}) filter (where ${attentionWith(ACT_JOINED)})`,
           awaitingSubjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR}) filter (where ${AWAITING})`,
-          stoppedSubjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR}) filter (where ${STOPPED})`,
-          personSubjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR}) filter (where ${AWAITING} or ${STOPPED})`,
-          doneSubjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR}) filter (where ${chainJobs.state} = 'done')`,
+          stoppedSubjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR}) filter (where ${stopped})`,
+          personSubjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR}) filter (where ${AWAITING} or ${stopped})`,
+          // THE SUBJECTS OF THE JOBS THAT WILL NOT MOVE AGAIN (chain chore 5): done, retired and retried — the done row's.
+          doneSubjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR}) filter (where ${chainJobs.state} = 'done' or ${ACT_JOINED} is not null)`,
           lastAt: sql<Date | null>`max(${LAST_CLOCK})`.mapWith(chainJobs.createdAt),
           lastDoneAt: sql<Date | null>`max(${LAST_CLOCK}) filter (where ${chainJobs.state} = 'done')`.mapWith(chainJobs.createdAt),
           // ADDENDUM 3, B: the soonest retry among the FAILING alone — the queue card's predicate, over this filter.
@@ -2079,6 +2211,8 @@ export class ChainSeam {
           ),
         })
         .from(chainJobs)
+        // ONE ACT PER JOB (`chain_job_acts_job_key`), so the join keeps one row a job and every count stands.
+        .leftJoin(ACT, ACT_JOIN)
         .where(where);
       // THE OLDEST A PERSON HAS TO ANSWER: the sentence's one subject, or *the oldest waiting since*.
       const [oldest] = await tx
@@ -2103,6 +2237,8 @@ export class ChainSeam {
         stopped: whole(counted?.stopped),
         awaiting: whole(counted?.awaiting),
         done: whole(counted?.done),
+        retired: whole(counted?.retired),
+        retried: whole(counted?.retried),
         open: whole(counted?.open),
         failures24h: whole(counted?.failures24h),
         subjects: whole(counted?.subjects),
@@ -2145,10 +2281,11 @@ export class ChainSeam {
       const picked = (
         await tx.execute(sql`
           select g.tenant_id as "tenantId", g.subject as "subject", count(*) over () as "total"
-            from (select ${chainJobs.tenantId} as tenant_id, ${SUBJECT} as subject, max(${LAST_CLOCK}) as last, min(${RANK}) as rank,
+            from (select ${chainJobs.tenantId} as tenant_id, ${SUBJECT} as subject, max(${LAST_CLOCK}) as last, min(${rankWith(ACT_JOINED)}) as rank,
                          min(${LAST_CLOCK}) filter (where ${AWAITING}) as awaiting_since,
-                         min(${LAST_CLOCK}) filter (where ${STOPPED}) as stopped_since
-                    from ${chainJobs}${where === undefined ? sql`` : sql` where ${where}`}
+                         min(${LAST_CLOCK}) filter (where ${stoppedWith(ACT_JOINED)}) as stopped_since
+                    -- THE ACT JOINED ONCE (chain chore 5), one row a job by its key: the rank and the stopped clock read it as a column.
+                    from ${chainJobs} left join ${chainJobActs} as ${sql.identifier("act")} on ${ACT_JOIN}${where === undefined ? sql`` : sql` where ${where}`}
                    group by 1, 2) g
            ${filter.attention ? sql`where g.rank < ${sql.raw(String(SETTLED_RANK))}` : sql``}
            order by g.rank,
