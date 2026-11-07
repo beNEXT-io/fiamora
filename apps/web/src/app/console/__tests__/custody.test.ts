@@ -67,12 +67,14 @@ describe("console chore 1, stop 5 — custody as one register", () => {
     expect(new Set(rows.filter((row) => row.kind === "seat").map((row) => row.label))).toEqual(new Set([CUSTODY_WORDS.tier0Label]));
   });
 
-  it("the sentence, counted from the rows: accounts, registered on chain, not registered amber; the seat's assets; the operators that hold anything of all", () => {
+  it("the sentence in plain English (addendum 4, C), counted from the rows: the keys to how many accounts, registered on the chain, not registered amber — its lead; the assets it sits on; the operators that hold anything on chain", () => {
     const view = custodyView(custody, DEFAULT);
-    expect(spoken(view.sentence)).toBe("5 accounts the platform holds keys for — 4 registered on chain, 1 not registered; the platform's seat on 3 assets. 2 of 3 operators hold anything.");
-    expect(view.sentence.find((span) => span.text === "1 not registered")?.tone).toBe("amber");
+    expect(spoken(view.sentence.lead)).toBe("The platform holds the keys to 5 accounts — 4 registered on the chain, 1 not registered.");
+    expect(view.sentence.rest).toBe("It also sits on 3 assets as their mediator and auditor. 2 of the 3 operators hold anything on chain.");
+    expect(view.sentence.lead.find((span) => span.text === "1 not registered")?.tone).toBe("amber");
     const none = custodyView({ operators: [{ ...custody.operators[2]! }] }, DEFAULT);
-    expect(spoken(none.sentence)).toBe("No account yet; the platform's seat on no assets. 0 of 1 operator hold anything.");
+    expect(spoken(none.sentence.lead)).toBe("The platform holds the keys to no account yet.");
+    expect(none.sentence.rest).toBe("It also sits on no assets as their mediator and auditor. 0 of the 1 operator hold anything on chain.");
     expect(none.table).toEqual({ empty: "Nothing held yet." });
     expect(custodyView({ operators: [] }, DEFAULT).table).toEqual({ empty: "No operators." });
   });
@@ -121,8 +123,8 @@ describe("console chore 1, stop 5 — custody as one register", () => {
     expect(rows[5]).toMatchObject({ kind: "the platform's seat", holder: { lines: ["Riverside Loan Notes · #41"], beneath: [] }, registered: { text: "mediator and auditor" } });
     expect(rows[5]?.account.label, "the Tier-0 label whole — only a long id is cut").toEqual({ text: CUSTODY_WORDS.tier0Label, title: CUSTODY_WORDS.tier0Label });
     // The key line: the label and the seat's own key beside it.
-    expect(view.tier0).toEqual({ line: "The platform's key:", label: CUSTODY_WORDS.tier0Label, key: { text: `0x${"14".repeat(4)}…${"14".repeat(3)}`, title: SEAT } });
-    expect(view.note).toBe(CUSTODY_WORDS.sentence);
+    expect(view.tier0).toEqual({ line: "The platform's own key:", label: CUSTODY_WORDS.tier0Label, key: { text: `0x${"14".repeat(4)}…${"14".repeat(3)}`, title: SEAT } });
+    expect(view.note).toEqual({ lead: CUSTODY_WORDS.seed, rest: CUSTODY_WORDS.keyOf });
   });
 
   it("twenty-five a page, the choice offered, the address keeping the search and the filter", () => {

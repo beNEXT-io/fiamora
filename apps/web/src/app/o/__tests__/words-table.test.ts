@@ -3136,8 +3136,9 @@ describe("R1a — the console's sentences, by name", () => {
     expect(CUSTODY_WORDS).toEqual({
       title: "Custody",
       tier0Label: "platform/tier0-mediator-auditor",
-      tier0: "The platform's key:",
-      sentence: "The keys are derived from one seed the gateway holds and the app never sees — key-of names a public key by label, from the host.",
+      tier0: "The platform's own key:",
+      seed: "All of these keys come from one seed that only the gateway holds — the web app never sees it and can sign nothing.",
+      keyOf: "The public key behind any label comes from the gateway's key-of command, run on the host.",
       columns: ["Operator", "Kind", "Holder", "Key", "Registered"],
       kinds: { issuer: "issuer account", investor: "investor account", seat: "the platform's seat" },
       filters: { all: "all", "not-registered": "not registered", issuers: "issuer accounts", investors: "investor accounts", seats: "the platform's seat" },
@@ -3146,19 +3147,21 @@ describe("R1a — the console's sentences, by name", () => {
       knownByKey: "known only by key",
       notRegistered: "not registered",
       roles: { both: "mediator and auditor", mediator: "mediator", auditor: "auditor" },
-      noAccount: "No account yet",
+      noAccount: "no account yet",
       nothingHeld: "Nothing held yet.",
       noOperators: "No operators.",
     });
   });
 
-  it("custody's sentence (console chore 1, stop 5): his database's, as the order quotes it — *not registered* amber where any is", () => {
+  it("custody's sentence in plain English (console chore 1, stop 5; addendum 4, C): his database's, as the addendum quotes it — the lead bold, *not registered* amber where any is; the forms for one", () => {
     const his = custodySentence({ registered: 7, notRegistered: 1, seats: 5, holding: 4, operators: 14 });
-    expect(his.map((span) => span.text).join("")).toBe(
-      "8 accounts the platform holds keys for — 7 registered on chain, 1 not registered; the platform's seat on 5 assets. 4 of 14 operators hold anything.",
-    );
-    expect(his.find((span) => span.text === "1 not registered")?.tone).toBe("amber");
-    expect(custodySentence({ registered: 2, notRegistered: 0, seats: 1, holding: 1, operators: 1 }).find((span) => span.text === "0 not registered")?.tone).toBe("plain");
+    expect(his.lead.map((span) => span.text).join("")).toBe("The platform holds the keys to 8 accounts — 7 registered on the chain, 1 not registered.");
+    expect(his.rest).toBe("It also sits on 5 assets as their mediator and auditor. 4 of the 14 operators hold anything on chain.");
+    expect(his.lead.find((span) => span.text === "1 not registered")?.tone).toBe("amber");
+    const one = custodySentence({ registered: 1, notRegistered: 0, seats: 1, holding: 1, operators: 14 });
+    expect(one.lead.map((span) => span.text).join("")).toBe("The platform holds the keys to 1 account — 1 registered on the chain, 0 not registered.");
+    expect(one.rest).toBe("It also sits on 1 asset as its mediator and auditor. 1 of the 14 operators hold anything on chain.");
+    expect(one.lead.find((span) => span.text === "0 not registered")?.tone).toBe("plain");
   });
 
   it("the platform seats' words (R1c, stop 3; console chore 1, stop 6): four columns, former seats, the count line's and the banners' words, the bootstrap, *your seat*, and the two forms", () => {
@@ -3216,6 +3219,7 @@ describe("R1a — the console's sentences, by name", () => {
       withdrawn: "withdrawn",
       expired: "expired",
       withdraw: "Withdraw",
+      noneUnder: { pending: "None pending.", accepted: "None accepted.", withdrawn: "None withdrawn.", expired: "None expired." },
       mask: "The link, for",
       maskTail: "— shown once:",
       showLink: "show the link",
@@ -3781,14 +3785,18 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
       after: "after",
       attempts: "attempts",
       neverAttempted: "never attempted",
-      retryAt: "retry at",
       since: "since",
       decidedMark: "— decided",
       subjectKinds: { settlement: "settlement", asset: "asset", order: "order", participation: "participation" },
       rows: { person: "needs a person", moving: "moving", done: "done" },
       nothingWaiting: "nothing is waiting on anyone",
-      willNotRetry: "the gateway will not retry it",
-      forAMediator: "for a mediator to decide the case",
+      givenUp: "the gateway has given up on it; it stays as it is until a person retries or retires it at the gateway",
+      mediatorDecides: "mediator to decide the case on their Desk",
+      itsOperator: "its operator",
+      retrying: "the gateway is retrying, the next at",
+      keepsFailing: "if it keeps failing, open the subject for its error",
+      retryWasDue: "a retry was due at",
+      notPickedUp: "and the gateway has not picked it up",
       waitingForAMediator: "waiting for a mediator",
       nothingMoving: "nothing queued, running or failing",
       noneDone: "no job is done yet",

@@ -148,6 +148,20 @@ describe("console chore 1, stop 7 — the operator invitations as one register",
     expect(view().cut).toMatchObject({ line: "invitations 1–5 of 5", sizes: [{ text: "25", href: null }, { text: "50", href: "/console/invitations?size=50" }, { text: "100", href: "/console/invitations?size=100" }] });
     expect(view(invitationsStateOf({}), []).table).toEqual({ empty: "No invitations." });
   });
+
+  it("ADDENDUM 4, D — a filter with nothing in it says its own word; *No invitations.* only where the platform has none at all", () => {
+    // HIS DATABASE'S CASE: one accepted, `?show=pending` — it read *No invitations.*.
+    const his = [ALL[1]!];
+    expect(view(invitationsStateOf({ show: "pending" }), his).table).toEqual({ empty: "None pending." });
+    const pendingOnly = [ALL[0]!];
+    expect(["accepted", "withdrawn", "expired"].map((show) => view(invitationsStateOf({ show }), pendingOnly).table)).toEqual([
+      { empty: "None accepted." },
+      { empty: "None withdrawn." },
+      { empty: "None expired." },
+    ]);
+    // None at all: the platform's own word, whatever the filter.
+    expect(view(invitationsStateOf({ show: "pending" }), []).table).toEqual({ empty: "No invitations." });
+  });
 });
 
 describe("console chore 1 — daysAndHours (addendum 1, B): whole days and hours, floored", () => {

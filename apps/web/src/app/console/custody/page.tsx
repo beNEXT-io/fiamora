@@ -14,12 +14,13 @@ import { CUSTODY_WORDS, REGISTER_WORDS } from "../_components/words";
 
 /**
  * CUSTODY IN THE CONSOLE (SPEC-0005 R1c, stop 2; console chore 1, stop 5;
- * ruling 3.4) — ONE REGISTER OF WHAT THE PLATFORM HOLDS, read-only: the
- * sentence first — how many accounts, how many registered on chain, the
- * platform's seat on how many assets, how many operators hold anything —
- * then the key line and the one sentence (the keys are derived from one seed
- * the gateway holds and the app never sees; `key-of` names a public key by
- * label, from the host), then one table: Operator · Kind · Holder · Key ·
+ * ruling 3.4; addendum 4, C) — ONE REGISTER OF WHAT THE PLATFORM HOLDS,
+ * read-only: the sentence first — how many accounts the platform holds the
+ * keys to, how many registered on the chain, how many assets it sits on as
+ * their mediator and auditor, how many operators hold anything on chain —
+ * then the platform's own key and the paragraph (one seed only the gateway
+ * holds; the public key behind a label from `key-of`, run on the host), each
+ * led in bold, then one table: Operator · Kind · Holder · Key ·
  * Registered, *not registered* first. A search, five filters with their
  * counts, twenty-five a page with 25 · 50 · 100. Public keys only, short with
  * the whole on hover — no leak. No CSV: the whole key is in no file here.
@@ -59,11 +60,15 @@ export default async function ConsoleCustodyPage({
   return (
     <main className="flex flex-col gap-4">
       <h1 className="text-2xl font-semibold tracking-tight">{CUSTODY_WORDS.title}</h1>
+      {/* THREE LINES IN PLAIN ENGLISH (addendum 4, C), each led in bold: the sentence, the key line, the paragraph. */}
       <p className="text-sm">
-        <TonedRow row={{ lines: [view.sentence] }} />
+        <strong>
+          <TonedRow row={{ lines: [view.sentence.lead] }} />
+        </strong>{" "}
+        {view.sentence.rest}
       </p>
       <p className="text-sm">
-        {view.tier0.line} <code>{view.tier0.label}</code>
+        <strong>{view.tier0.line}</strong> <code>{view.tier0.label}</code>
         {view.tier0.key ? (
           <>
             {" · "}
@@ -71,7 +76,9 @@ export default async function ConsoleCustodyPage({
           </>
         ) : null}
       </p>
-      <p className="text-sm text-neutral-600">{view.note}</p>
+      <p className="text-sm text-neutral-600">
+        <strong>{view.note.lead}</strong> {view.note.rest}
+      </p>
       <div className="flex flex-wrap items-center gap-4 text-sm">
         <form method="get" className="flex items-center gap-2">
           {view.search.hidden.map(([name, value]) => (

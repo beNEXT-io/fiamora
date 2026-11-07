@@ -4745,9 +4745,11 @@ const CC1_PEOPLE = [
           "needs a person",
           // ADDENDUM 3, D (0067): the held case named by the asset it names — B.
           `a mediate on a settlement of ${B} at Halford Demo Ltd, waiting since`,
-          "for a mediator to decide the case",
+          // ADDENDUM 4, B: whose act it is — the operator's mediator, on their Desk.
+          "for Halford Demo Ltd's mediator to decide the case on their Desk",
           "moving",
-          "1 queued, 0 running, 1 failing — the next retry at",
+          "1 queued, 0 running, 1 failing — the gateway is retrying, the next at",
+          "if it keeps failing, open the subject for its error",
           "on 1 subject; the last on",
           "needs attention",
           "every subject",
@@ -4767,7 +4769,7 @@ const CC1_PEOPLE = [
           '>awaiting a mediator</a> <span class="tabular-nums">1</span>',
           '<span class="text-amber-800">waiting</span>',
         ],
-        never: ['href="/o/', ">all</a>", "failing — retry at", "subject needs a person"],
+        never: ['href="/o/', ">all</a>", "failing — retry at", "subject needs a person", "days ago", "the next retry at"],
         inspect: fitsOneTable("the subjects table", { rows: true }),
       },
       {
@@ -4803,9 +4805,12 @@ const CC1_PEOPLE = [
         status: 200,
         contains: [
           "Custody",
-          "2 accounts the platform holds keys for — 1 registered on chain,",
+          // ADDENDUM 4, C: the three lines in plain English, each led in bold.
+          "The platform holds the keys to 2 accounts — 1 registered on the chain,",
           "1 not registered",
-          "the platform's seat on 1 asset.",
+          "It also sits on 1 asset as its mediator and auditor.",
+          "The platform's own key:",
+          "All of these keys come from one seed that only the gateway holds",
           "platform/tier0-mediator-auditor",
           "issuer account",
           "the platform's seat",
@@ -4815,8 +4820,13 @@ const CC1_PEOPLE = [
           "mediator and auditor",
           "rows 1–3 of 3",
         ],
-        htmlIncludes: [`title="0x${r1cKey(`${RIVERSIDE} account`).toString("hex")}"`, '<span class="text-amber-800">not registered</span>'],
-        never: ['href="/o/', "Issuer accounts", "No investor accounts."],
+        htmlIncludes: [
+          `title="0x${r1cKey(`${RIVERSIDE} account`).toString("hex")}"`,
+          '<span class="text-amber-800">not registered</span>',
+          "<strong>The platform holds the keys to 2 accounts",
+          "<strong>All of these keys come from one seed",
+        ],
+        never: ['href="/o/', "Issuer accounts", "No investor accounts.", "holds keys for"],
         inspect: fitsOneTable("the custody register"),
         after: r1cAfter("cc1-05's custody", removeR1cCustody, 4),
       },

@@ -404,6 +404,9 @@ export const SUBJECT_STANDINGS = ["awaiting", "stopped", "failed", "running", "q
 export type SubjectStanding = (typeof SUBJECT_STANDINGS)[number];
 /** The rank `done` and `decided` share — a subject ranked below it has a step the gateway or a person still owes. */
 const SETTLED_RANK = SUBJECT_STANDINGS.indexOf("done");
+/** The two ranks a person answers — ordered by the moment they stopped, oldest first (addendum 4, A2). */
+const AWAITING_RANK = SUBJECT_STANDINGS.indexOf("awaiting");
+const STOPPED_RANK = SUBJECT_STANDINGS.indexOf("stopped");
 // The words are this file's constant list, never input — written into the statement as literals so `min()` compares integers.
 const RANK = sql`(case ${STANDING} ${sql.raw(SUBJECT_STANDINGS.map((standing, rank) => `when '${standing}' then ${rank}`).join(" "))} else ${sql.raw(String(SETTLED_RANK))} end)`;
 /** NEEDS ATTENTION (console chore 1, stop 1 (b)): a step not settled — queued, running, failing, stopped or awaiting. */
@@ -447,6 +450,21 @@ const SUBJECT_OF_OPERATOR = sql`(${chainJobs.tenantId}, ${SUBJECT})`;
 
 /** A job's last clock (console chore 1, stop 1 (b)): its last attempt, or its creation where none is recorded. */
 const LAST_CLOCK = sql`coalesce(${chainJobs.lastAttemptAt}, ${chainJobs.createdAt})`;
+
+/**
+ * THE CHAIN'S OWN SEQUENCE (console chore 1, addendum 4, D) — the order a subject's steps happen in on the chain: an
+ * asset tokenised, an investor's account provisioned; a settlement made by `settle` (or an external one recorded by
+ * `ingest`), its legs affirmed, the mediator's `mediate`, the receiver's `claim`, the sender's `counter_update`, and a
+ * `revert` after a rejection. Where two steps share a created clock it orders them — `settle` before `affirm` — and
+ * the id only after. The table's enum lists the kinds in the order they were added, which is not this;
+ * `reads.test.ts` holds this list to the enum, every kind once (rule 15).
+ */
+export const CHAIN_SEQUENCE = ["tokenize", "provision_investor_account", "settle", "ingest", "affirm", "mediate", "claim", "counter_update", "revert"] as const;
+// The words are this file's constant list, never input — written as literals, as RANK is.
+const SEQUENCE = sql`(case ${chainJobs.kind} ${sql.raw(CHAIN_SEQUENCE.map((kind, at) => `when '${kind}' then ${at}`).join(" "))} end)`;
+/** A SUBJECT'S STEPS FIRST TO LAST — the created clock, the chain's sequence on a tie, then the id; newest first, the reverse. */
+const FIRST_TO_LAST = [asc(chainJobs.createdAt), asc(SEQUENCE), asc(chainJobs.id)];
+const NEWEST_FIRST = [desc(chainJobs.createdAt), desc(SEQUENCE), desc(chainJobs.id)];
 
 /**
  * THE SETTLEMENT A JOB SERVES, AS AN ID (console chore 1, addendum 3, D): its `settlement_id`, or — for a kind that
@@ -2001,8 +2019,9 @@ export class ChainSeam {
         .select(JOB_COLUMNS)
         .from(chainJobs)
         .where(where)
-        // ONE SUBJECT'S JOBS FIRST TO LAST (console chore 1, stop 2 (d)) — its story in the order it happened; else newest first.
-        .orderBy(...(page.oldestFirst ? [asc(chainJobs.createdAt), asc(chainJobs.id)] : [desc(chainJobs.createdAt), desc(chainJobs.id)]))
+        // ONE SUBJECT'S JOBS FIRST TO LAST (console chore 1, stop 2 (d)) — its story in the order it happened; else newest
+        // first. A tie on the clock falls to the chain's sequence before the id (addendum 4, D).
+        .orderBy(...(page.oldestFirst ? FIRST_TO_LAST : NEWEST_FIRST))
         .limit(page.limit)
         .offset(page.offset);
       // THE SUBJECTS AMONG THEM (R1c, stop 1 (d)): the card counts a case once however many of its jobs stepped
@@ -2104,8 +2123,11 @@ export class ChainSeam {
    * EVERY SUBJECT, ONE ROW EACH (console chore 1, stop 1 (b); the reading, P1):
    * a page of the subjects an operator's — or every operator's — jobs stand on,
    * by the worst standing among each one's steps (`SUBJECT_STANDINGS`' order),
-   * then its last clock, newest first; under `attention`, only those with a
-   * step not settled. THE CUT IS THE GROUPED QUERY'S, so a page costs the same
+   * then — for the subjects needing a person, waiting or stopped — THE MOMENT
+   * THEY STOPPED, oldest first: the earliest last clock among the steps
+   * standing so, the moment the page's Last column shows (addendum 4, A2); for
+   * every other rank its last clock, newest first; under `attention`, only
+   * those with a step not settled. THE CUT IS THE GROUPED QUERY'S, so a page costs the same
    * at four thousand jobs as at a hundred; the page's own steps are then read
    * typed, first to last, and grouped here. `total` is the subjects the filter
    * matched, said by the same grouping.
@@ -2123,11 +2145,15 @@ export class ChainSeam {
       const picked = (
         await tx.execute(sql`
           select g.tenant_id as "tenantId", g.subject as "subject", count(*) over () as "total"
-            from (select ${chainJobs.tenantId} as tenant_id, ${SUBJECT} as subject, max(${LAST_CLOCK}) as last, min(${RANK}) as rank
+            from (select ${chainJobs.tenantId} as tenant_id, ${SUBJECT} as subject, max(${LAST_CLOCK}) as last, min(${RANK}) as rank,
+                         min(${LAST_CLOCK}) filter (where ${AWAITING}) as awaiting_since,
+                         min(${LAST_CLOCK}) filter (where ${STOPPED}) as stopped_since
                     from ${chainJobs}${where === undefined ? sql`` : sql` where ${where}`}
                    group by 1, 2) g
            ${filter.attention ? sql`where g.rank < ${sql.raw(String(SETTLED_RANK))}` : sql``}
-           order by g.rank, g.last desc, g.subject
+           order by g.rank,
+                    (case g.rank when ${sql.raw(String(AWAITING_RANK))} then g.awaiting_since when ${sql.raw(String(STOPPED_RANK))} then g.stopped_since end),
+                    g.last desc, g.subject
            limit ${page.limit} offset ${page.offset}`)
       ).rows as { tenantId: string; subject: string; total: string }[];
       if (picked.length === 0) return { rows: [], total: 0 };
@@ -2135,7 +2161,7 @@ export class ChainSeam {
         .select(JOB_COLUMNS)
         .from(chainJobs)
         .where(and(where, inArray(SUBJECT, [...new Set(picked.map((row) => row.subject))])))
-        .orderBy(asc(chainJobs.createdAt), asc(chainJobs.id));
+        .orderBy(...FIRST_TO_LAST);
       const grouped = new Map<string, JobRead[]>();
       for (const step of steps) {
         const key = `${step.tenantId} ${step.subject}`;

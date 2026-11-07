@@ -1,7 +1,7 @@
 /**
  * CONSOLE CHORE 1 — THE JOBS PAGE IN THREE LEVELS, AS THE VIEWS MAKE IT (the
  * order's stops 1–3; the reading, F2, F4–F7, F10, F12; addendum 1, A, D;
- * addendum 3, B, C, E): the three rows in each of their forms, a subject's own
+ * addendum 3, B, C, E; addendum 4, A1, A3, A4, B): the three rows in each of their forms, a subject's own
  * sentence in their words, the chain on a line, a state in one word, the
  * stacked subject, the *Show* row and the standing links with their counts,
  * the empty page's three lines, the cut with the size choice, the level the
@@ -88,7 +88,8 @@ describe("addendum 3, B — the jobs page's three rows, in each of their forms",
         label: "needs a person",
         number: "1",
         amber: true,
-        says: "an affirm on a settlement of Recovery — asset 36, stopped on 26 Sep 2026, 41 days ago — the gateway will not retry it",
+        // ADDENDUM 4, A1, B: the day, no *41 days ago* — then what happens next, and whose it is.
+        says: "an affirm on a settlement of Recovery — asset 36, stopped on 26 Sep 2026 — the gateway has given up on it; it stays as it is until a person retries or retires it at the gateway",
         link: null,
       },
       { label: "moving", number: "0", amber: false, says: "nothing queued, running or failing", link: null },
@@ -99,7 +100,7 @@ describe("addendum 3, B — the jobs page's three rows, in each of their forms",
     expect(stopped + awaiting + (queued + running + failing) + done).toBe(jobs);
   });
 
-  it("one waiting for a mediator: the mediate said, its operator, how long, and what it waits for", () => {
+  it("one waiting for a mediator: the mediate said, its operator, since when, and whose mediator decides it — on their Desk (addendum 4, B)", () => {
     const waiting: JobsHeadline = {
       counts: counts({ ...HIS.counts, stopped: 0, awaiting: 1 }),
       oldest: { about: { kind: "settlement", id: SETTLEMENT, assetName: null }, operator: HALFORD, kind: "mediate", standing: "awaiting", since: SINCE },
@@ -107,25 +108,28 @@ describe("addendum 3, B — the jobs page's three rows, in each of their forms",
     expect(row(waiting, "needs a person")).toMatchObject({
       number: "1",
       amber: true,
-      says: "a mediate on a settlement of Halford Demo Ltd, waiting since 26 Sep 2026, 41 days, for a mediator to decide the case",
+      says: "a mediate on a settlement of Halford Demo Ltd, waiting since 26 Sep 2026 for Halford Demo Ltd's mediator to decide the case on their Desk",
     });
   });
 
   it("more than one: each standing counted, the oldest's day; moving with its next retry — the clock alone where it is today, the day with it where not", () => {
     const busy: JobsHeadline = { counts: counts({ ...HIS.counts, awaiting: 2, queued: 2, failing: 1, nextRetryAt: at("2026-11-06T21:05:00.000Z") }), oldest: HIS.oldest };
     expect(row(busy, "needs a person")).toMatchObject({ number: "3", amber: true, says: "2 waiting for a mediator, 1 stopped — the oldest since 26 Sep 2026 (41 days)" });
-    expect(row(busy, "moving")).toMatchObject({ number: "3", amber: false, says: "2 queued, 0 running, 1 failing — the next retry at 21:05 UTC" });
+    // ADDENDUM 4, B: the failing said with what the gateway does next, and what to do if it keeps on.
+    expect(row(busy, "moving")).toMatchObject({ number: "3", amber: false, says: "2 queued, 0 running, 1 failing — the gateway is retrying, the next at 21:05 UTC; if it keeps failing, open the subject for its error" });
     const tomorrow: JobsHeadline = { ...busy, counts: { ...busy.counts, nextRetryAt: at("2026-11-07T00:30:00.000Z") } };
-    expect(row(tomorrow, "moving")?.says).toBe("2 queued, 0 running, 1 failing — the next retry at 7 Nov 2026, 00:30 UTC");
+    expect(row(tomorrow, "moving")?.says).toBe("2 queued, 0 running, 1 failing — the gateway is retrying, the next at 7 Nov 2026, 00:30 UTC; if it keeps failing, open the subject for its error");
   });
 
-  it("a retry overdue — its clock passed, or less than a second away, and nobody has claimed it: said, and the row amber (the queue card's *next due now*)", () => {
+  it("a retry overdue THREE LAPS — due fifteen seconds and more, unclaimed: said, and the row amber; fourteen seconds is a healthy gateway still coming round (addendum 4, A4)", () => {
     const overdue: JobsHeadline = { counts: counts({ jobs: 1, failing: 1, nextRetryAt: at("2026-11-06T20:59:00.000Z") }), oldest: null };
     expect(row(overdue, "moving")).toMatchObject({ amber: true, says: "0 queued, 0 running, 1 failing — a retry was due at 20:59 UTC and the gateway has not picked it up" });
-    const almost: JobsHeadline = { ...overdue, counts: { ...overdue.counts, nextRetryAt: new Date(NOW.getTime() + 400) } };
-    expect(row(almost, "moving")?.amber).toBe(true);
-    const second: JobsHeadline = { ...overdue, counts: { ...overdue.counts, nextRetryAt: new Date(NOW.getTime() + 1_000) } };
-    expect(row(second, "moving")?.amber, "a whole second away is not due").toBe(false);
+    const due = (seconds: number): JobsHeadline => ({ ...overdue, counts: { ...overdue.counts, nextRetryAt: new Date(NOW.getTime() - seconds * 1_000) } });
+    // THE EDGE, PINNED AT FOURTEEN AND SIXTEEN: `serve` drains every five seconds, so three laps is fifteen.
+    expect(row(due(14), "moving")).toMatchObject({ amber: false, says: "0 queued, 0 running, 1 failing — the gateway is retrying, the next at 20:59 UTC; if it keeps failing, open the subject for its error" });
+    expect(row(due(16), "moving")).toMatchObject({ amber: true, says: "0 queued, 0 running, 1 failing — a retry was due at 20:59 UTC and the gateway has not picked it up" });
+    // The clock just reached is no longer amber — the queue card's *next due now* is its words, not this row's amber.
+    expect(row({ ...overdue, counts: { ...overdue.counts, nextRetryAt: new Date(NOW.getTime() + 400) } }, "moving")?.amber).toBe(false);
   });
 
   it("no job at all — the run's operator's, which the smoke reads under ?operator=: the three none-words, nothing amber", () => {
@@ -137,19 +141,20 @@ describe("addendum 3, B — the jobs page's three rows, in each of their forms",
     ]);
   });
 
-  it("stopped today: *less than a day ago*, never *0 days*; one done subject in the singular", () => {
+  it("stopped today: the day alone — no *ago* (addendum 4, A1); one done subject in the singular", () => {
     const today: JobsHeadline = { counts: counts({ jobs: 2, stopped: 1, done: 1, doneSubjects: 1, lastDoneAt: at("2026-11-06T20:00:00.000Z") }), oldest: { ...HIS.oldest!, since: at("2026-11-06T09:00:00.000Z") } };
-    expect(row(today, "needs a person")?.says).toContain("stopped on 6 Nov 2026, less than a day ago —");
+    expect(row(today, "needs a person")?.says).toContain("stopped on 6 Nov 2026 — the gateway has given up on it;");
+    expect(row(today, "needs a person")?.says).not.toContain(" ago");
     expect(row(today, "done")?.says).toBe("on 1 subject; the last on 6 Nov 2026 at 20:00 UTC");
   });
 
   it("addendum 3, D (0067): the subject in words names its asset where the console reads one — a settlement of ⟨asset⟩ at ⟨operator⟩; an asset by its name; unnamed, the addendum's words", () => {
     const named: JobsHeadline = { ...HIS, oldest: { ...HIS.oldest!, about: { kind: "settlement", id: SETTLEMENT, assetName: "Riverside Loan Notes" } } };
     expect(row(named, "needs a person")?.says).toBe(
-      "an affirm on a settlement of Riverside Loan Notes at Recovery — asset 36, stopped on 26 Sep 2026, 41 days ago — the gateway will not retry it",
+      "an affirm on a settlement of Riverside Loan Notes at Recovery — asset 36, stopped on 26 Sep 2026 — the gateway has given up on it; it stays as it is until a person retries or retires it at the gateway",
     );
     const asset: JobsHeadline = { ...HIS, oldest: { ...HIS.oldest!, kind: "tokenize", about: { kind: "asset", id: "a", name: "Walkthrough Ordinaries" }, operator: HALFORD } };
-    expect(row(asset, "needs a person")?.says).toBe("a tokenise on Walkthrough Ordinaries at Halford Demo Ltd, stopped on 26 Sep 2026, 41 days ago — the gateway will not retry it");
+    expect(row(asset, "needs a person")?.says).toBe("a tokenise on Walkthrough Ordinaries at Halford Demo Ltd, stopped on 26 Sep 2026 — the gateway has given up on it; it stays as it is until a person retries or retires it at the gateway");
     const order: JobsHeadline = { ...HIS, oldest: { ...HIS.oldest!, kind: "settle", about: { kind: "order", id: "o" } } };
     expect(row(order, "needs a person")?.says.startsWith("a settle on an order of Recovery — asset 36, stopped on ")).toBe(true);
   });
@@ -179,7 +184,7 @@ describe("addendum 3, C — one subject's sentence, in the rows' words (stop 2 (
       NOW,
     );
     expect(words(stopped)).toBe(
-      "Settlement 616752de… of Recovery — asset 36 — 2 jobs; 1 needs a person: an affirm, stopped on 26 Sep 2026, 41 days ago — the gateway will not retry it; 1 done, the last on 26 Sep 2026 at 13:00 UTC.",
+      "Settlement 616752de… of Recovery — asset 36 — 2 jobs; 1 needs a person: an affirm, stopped on 26 Sep 2026 — the gateway has given up on it; it stays as it is until a person retries or retires it at the gateway; 1 done, the last on 26 Sep 2026 at 13:00 UTC.",
     );
     expect(stopped.find((span) => span.text.startsWith("1 needs a person"))?.tone).toBe("amber");
   });
@@ -189,6 +194,21 @@ describe("addendum 3, C — one subject's sentence, in the rows' words (stop 2 (
     expect(words(two)).toBe("Settlement 87f8e8de… of Halford Demo Ltd — 2 jobs; 2 need a person: 1 waiting for a mediator, 1 stopped — the oldest since 26 Sep 2026 (41 days).");
     const asset = subjectSentence({ kind: "asset", id: "a", name: "Riverside Loan Notes" }, HALFORD, counts({ jobs: 1, failing: 1 }), NOW);
     expect(words(asset)).toBe("Asset Riverside Loan Notes of Halford Demo Ltd — 1 job; 0 queued, 0 running, 1 failing.");
+  });
+
+  it("addendum 4, B — level three says whose each one is: the waiting case its operator's mediator's, on their Desk; the failing step the gateway's, its retry in the rows' clock — and no *open the subject*: the subject is open", () => {
+    const waiting = subjectSentence(
+      settlement,
+      HALFORD,
+      counts({ jobs: 1, awaiting: 1, oldest: { tenantId: "t", kind: "mediate", settlementId: null, subject: SETTLEMENT, settlementAssetId: null, standing: "awaiting", since: SINCE } }),
+      NOW,
+    );
+    expect(words(waiting)).toBe("Settlement 87f8e8de… of Halford Demo Ltd — 1 job; 1 needs a person: a mediate, waiting since 26 Sep 2026 for Halford Demo Ltd's mediator to decide the case on their Desk.");
+    const failing = subjectSentence({ kind: "asset", id: "a", name: "Riverside Loan Notes" }, HALFORD, counts({ jobs: 1, failing: 1, nextRetryAt: at("2026-11-06T21:05:00.000Z") }), NOW);
+    expect(words(failing)).toBe("Asset Riverside Loan Notes of Halford Demo Ltd — 1 job; 0 queued, 0 running, 1 failing — the gateway is retrying, the next at 21:05 UTC.");
+    // Overdue at level three: said so and amber, as the moving row — one predicate.
+    const late = subjectSentence({ kind: "asset", id: "a", name: "Riverside Loan Notes" }, HALFORD, counts({ jobs: 1, failing: 1, nextRetryAt: new Date(NOW.getTime() - 16_000) }), NOW);
+    expect(late.find((span) => span.text.includes("a retry was due at 20:59 UTC and the gateway has not picked it up"))?.tone).toBe("amber");
   });
 });
 
@@ -358,17 +378,17 @@ describe("console chore 1 — the page's controls and its table, by level (stops
     });
   });
 
-  it("level three: the subject's own sentence and no rows; its steps one word each, the stopped step's clock and *the gateway will not retry it* beneath, amber; no Show row and no standing links", () => {
+  it("level three: the subject's own sentence and no rows; its steps one word each, the stopped step's clock and *the gateway has given up on it; …* beneath, amber; no Show row and no standing links", () => {
     const rows = [step(1), step(2, { kind: "affirm", standing: "stopped" })].map((job) => ({ ...job, about: { kind: "settlement" as const, id: SETTLEMENT, assetName: null }, operator: RECOVERY }));
     const filtered = counts({ jobs: 2, done: 1, stopped: 1, lastDoneAt: at("2026-11-02T11:21:00.000Z"), oldest: { tenantId: "t", kind: "affirm", settlementId: null, subject: SETTLEMENT, settlementAssetId: null, standing: "stopped", since: at("2026-11-02T11:22:00.000Z") } });
     const view = jobsView({ level: "jobs", read: { rows, total: 2, subjects: 1, page: 1, pageSize: 25, operators: [], headline: HIS, shown: HIS.counts, filtered } }, jobsStateOf({ subject: SETTLEMENT }), NOW);
     expect(view.rows).toBeNull();
     expect(words(view.sentence)).toBe(
-      "Settlement 616752de… of Recovery — asset 36 — 2 jobs; 1 needs a person: an affirm, stopped on 2 Nov 2026, 4 days ago — the gateway will not retry it; 1 done, the last on 2 Nov 2026 at 11:21 UTC.",
+      "Settlement 616752de… of Recovery — asset 36 — 2 jobs; 1 needs a person: an affirm, stopped on 2 Nov 2026 — the gateway has given up on it; it stays as it is until a person retries or retires it at the gateway; 1 done, the last on 2 Nov 2026 at 11:21 UTC.",
     );
     expect("steps" in view.table && view.table.steps.map((candidate) => [candidate.kind, candidate.state, candidate.beneath])).toEqual([
       ["settle", { text: "done", tone: "plain" }, []],
-      ["affirm", { text: "stopped", tone: "amber" }, [{ text: "on 2 Nov 2026, 11:22 UTC — the gateway will not retry it", tone: "amber" }]],
+      ["affirm", { text: "stopped", tone: "amber" }, [{ text: "on 2 Nov 2026, 11:22 UTC — the gateway has given up on it; it stays as it is until a person retries or retires it at the gateway", tone: "amber" }]],
     ]);
     expect([view.views, view.states, view.kinds]).toEqual([null, null, null]);
   });
@@ -392,26 +412,34 @@ describe("console chore 1 — the page's controls and its table, by level (stops
     // EVERY JOB DROPS LEVEL THREE'S DETAIL: a stopped job is *stopped*, amber, and its error — the clock and its meaning are the step's.
     const stopped = { ...step(3, { kind: "affirm", standing: "stopped", lastError: "Inner(InvalidTransaction)" }), about: { kind: "settlement" as const, id: SETTLEMENT, assetName: null } };
     expect(jobRowView(stopped, null).beneath).toEqual([{ text: "Inner(InvalidTransaction)", tone: "plain" }]);
-    expect(jobRowView(stopped, null, true).beneath).toEqual([
-      { text: "on 2 Nov 2026, 11:23 UTC — the gateway will not retry it", tone: "amber" },
+    expect(jobRowView(stopped, null, { now: NOW }).beneath).toEqual([
+      { text: "on 2 Nov 2026, 11:23 UTC — the gateway has given up on it; it stays as it is until a person retries or retires it at the gateway", tone: "amber" },
       { text: "Inner(InvalidTransaction)", tone: "plain" },
     ]);
   });
 
-  it("level three's other steps: the waiting one since its clock and what it waits for; the failing one its retry to the second; *decided* one word", () => {
+  it("level three's other steps: the waiting one since its clock and whose mediator decides it; the failing one its retry in the rows' clock, amber once three laps overdue (addendum 4, A3, A4, B); *decided* one word", () => {
     const about = { kind: "settlement" as const, id: SETTLEMENT, assetName: null };
-    expect(jobRowView({ ...step(4, { kind: "mediate", standing: "awaiting" }), about }, null, true).beneath).toEqual([
-      { text: "since 2 Nov 2026, 11:24 UTC — waiting for a mediator to decide the case", tone: "amber" },
+    const waiting = { ...step(4, { kind: "mediate", standing: "awaiting" as const }), about };
+    expect(jobRowView(waiting, HALFORD, { now: NOW }).beneath).toEqual([
+      { text: "since 2 Nov 2026, 11:24 UTC — waiting for Halford Demo Ltd's mediator to decide the case on their Desk", tone: "amber" },
     ]);
-    const failing = jobRowView({ ...step(5, { standing: "failed", attempts: 3, nextAttemptAt: at("2026-11-06T14:03:20.000Z"), lastError: "NodeUnreachable" }), about }, null, true);
+    expect(jobRowView(waiting, null, { now: NOW }).beneath[0]?.text, "an operator nobody holds").toBe("since 2 Nov 2026, 11:24 UTC — waiting for its operator's mediator to decide the case on their Desk");
+    const failingAt = (next: Date) => jobRowView({ ...step(5, { standing: "failed", attempts: 3, nextAttemptAt: next, lastError: "NodeUnreachable" }), about }, null, { now: NOW });
+    const failing = failingAt(at("2026-11-06T21:03:20.000Z"));
     expect([failing.state, failing.beneath]).toEqual([
       { text: "failing", tone: "plain" },
       [
-        { text: "retry at 14:03:20 UTC", tone: "plain" },
+        { text: "the gateway is retrying, the next at 21:03 UTC", tone: "plain" },
         { text: "after 3 attempts", tone: "muted" },
         { text: "NodeUnreachable", tone: "plain" },
       ],
     ]);
+    // THE ROWS' CLOCK (A3): the day with it where the retry is not today.
+    expect(failingAt(at("2026-11-07T00:30:00.000Z")).beneath[0]).toEqual({ text: "the gateway is retrying, the next at 7 Nov 2026, 00:30 UTC", tone: "plain" });
+    // THE MOVING ROW'S ONE PREDICATE (A3, A4): fourteen seconds overdue plain; sixteen amber, and said so.
+    expect(failingAt(new Date(NOW.getTime() - 14_000)).beneath[0]).toEqual({ text: "the gateway is retrying, the next at 20:59 UTC", tone: "plain" });
+    expect(failingAt(new Date(NOW.getTime() - 16_000)).beneath[0]).toEqual({ text: "a retry was due at 20:59 UTC and the gateway has not picked it up", tone: "amber" });
     expect(jobRowView({ ...step(6, { kind: "mediate", standing: "decided" }), about }, null).state).toEqual({ text: "decided", tone: "plain" });
   });
 });

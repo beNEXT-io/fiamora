@@ -53,12 +53,14 @@ import {
   jobKindWords,
   jobsOnSettlements,
   jobsRows,
+  mediatorClause,
   operatorCreatedBanner,
   custodySentence,
   invitationWithdrawnBanner,
   invitationsCountLine,
   operatorJobsLine,
   personWords,
+  retryClause,
   seatGrantedBanner,
   seatRevokedBanner,
   seatsCountLine,
@@ -320,19 +322,22 @@ function errorLine(job: ConsoleJob): ToneLine | null {
 }
 
 /**
- * WHAT LEVEL THREE KEEPS (addendum 3, C) — the detail the registers drop: the
- * stopped step's clock and *the gateway will not retry it*; the waiting step's
- * and *waiting for a mediator to decide the case*, both amber; the failing
- * step's retry, to the second.
+ * WHAT LEVEL THREE KEEPS (addendum 3, C; addendum 4, A3, B) — the detail the
+ * registers drop, each ending with what happens next and whose it is: the
+ * stopped step's clock and *the gateway has given up on it; …*; the waiting
+ * step's and *waiting for ⟨operator⟩'s mediator to decide the case on their
+ * Desk*, both amber; the failing step's retry in the rows' clock — *the
+ * gateway is retrying, the next at 14:03 UTC* — amber once it is overdue, by
+ * the moving row's one predicate.
  */
-function stepDetail(job: ConsoleJob): ToneLine[] {
+function stepDetail(job: ConsoleJob, operator: string | null, now: Date): ToneLine[] {
   switch (job.standing) {
     case "stopped":
-      return [{ text: `on ${clock(lastClockOf(job))} — ${JOBS_WORDS.willNotRetry}`, tone: "amber" }];
+      return [{ text: `on ${clock(lastClockOf(job))} — ${JOBS_WORDS.givenUp}`, tone: "amber" }];
     case "awaiting":
-      return [{ text: `${JOBS_WORDS.since} ${clock(lastClockOf(job))} — waiting ${JOBS_WORDS.forAMediator}`, tone: "amber" }];
+      return [{ text: `${JOBS_WORDS.since} ${clock(lastClockOf(job))} — waiting ${mediatorClause(operator)}`, tone: "amber" }];
     case "failed":
-      return job.nextAttemptAt === null ? [] : [{ text: `${JOBS_WORDS.retryAt} ${timeOf(job.nextAttemptAt)}`, tone: "plain" }];
+      return job.nextAttemptAt === null ? [] : [retryClause(job.nextAttemptAt, now)];
     default:
       return [];
   }
@@ -362,8 +367,8 @@ export interface JobRowView {
   created: StackedCell;
 }
 
-/** A job's row — `step` for level three's, which keeps its detail (addendum 3, C). */
-export function jobRowView(job: ConsoleJob, operator: { name: string; slug: string } | null, step = false): JobRowView {
+/** A job's row — `step`, with the request's clock, for level three's, which keeps its detail (addendum 3, C). */
+export function jobRowView(job: ConsoleJob, operator: { name: string; slug: string } | null, step: { now: Date } | null = null): JobRowView {
   const error = errorLine(job);
   return {
     key: job.id,
@@ -372,7 +377,7 @@ export function jobRowView(job: ConsoleJob, operator: { name: string; slug: stri
     subject: { ...subjectCell(job.about), title: job.domainRef, href: jobsHref({ subject: job.about.id }) },
     state: stateWord(job.standing),
     beneath: [
-      ...(step ? stepDetail(job) : []),
+      ...(step === null ? [] : stepDetail(job, operator?.name ?? null, step.now)),
       ...(job.attempts > 1 ? [{ text: `${JOBS_WORDS.after} ${num(job.attempts)} ${JOBS_WORDS.attempts}`, tone: "muted" as const }] : []),
       ...(error === null ? [] : [error]),
     ],
@@ -568,7 +573,7 @@ export function jobsView(jobs: JobsRead, state: JobsState, now: Date): JobsView 
     cut = cutView("subjects", pageCutOf(subjects.page, subjects.pageSize, subjects.rows.length, subjects.total), state.size, page);
   } else {
     const listed = jobs.read;
-    const rows = listed.rows.map((job) => jobRowView(job, job.operator, level3));
+    const rows = listed.rows.map((job) => jobRowView(job, job.operator, level3 ? { now } : null));
     const none = empty(rows.length);
     table = none !== null ? { empty: none } : level3 ? { steps: rows } : { jobs: rows };
     cut = cutView("jobs", pageCutOf(listed.page, listed.pageSize, listed.rows.length, listed.total), state.size, page);
@@ -703,11 +708,14 @@ export interface CustodyRowView {
   registered: RegisteredCell;
 }
 
-/** CUSTODY, FINISHED (console chore 1, stop 5): the sentence; the key line and the one sentence; the search, the filters, the table and the cut. */
+/**
+ * CUSTODY, FINISHED (console chore 1, stop 5; addendum 4, C): the sentence, its first sentence bold; the key line, its
+ * words bold; the paragraph, its first sentence bold; the search, the filters, the table and the cut.
+ */
 export interface CustodyView {
-  sentence: ToneLine[];
+  sentence: { lead: ToneLine[]; rest: string };
   tier0: { line: string; label: string; key: KeyCell | null };
-  note: string;
+  note: { lead: string; rest: string };
   search: { q: string; hidden: readonly HiddenField[] };
   filters: CountedLink[];
   table: { rows: CustodyRowView[] } | { empty: string };
@@ -761,7 +769,7 @@ export function custodyView(custody: ConsoleCustody, state: CustodyState): Custo
       operators: custody.operators.length,
     }),
     tier0: { line: CUSTODY_WORDS.tier0, label: CUSTODY_WORDS.tier0Label, key: seatKey === null ? null : keyCell(seatKey) },
-    note: CUSTODY_WORDS.sentence,
+    note: { lead: CUSTODY_WORDS.seed, rest: CUSTODY_WORDS.keyOf },
     search: { q: state.q, hidden: [...(state.show === "all" ? [] : [["show", state.show] as const]), ...(state.size === REGISTER_SIZES[0] ? [] : [["size", String(state.size)] as const])] },
     filters: CUSTODY_SHOWS.map((show) => ({
       text: CUSTODY_WORDS.filters[show],
@@ -966,7 +974,8 @@ export function invitationsView(
     })),
     table:
       cut.total === 0
-        ? { empty: INVITATIONS_WORDS.none }
+        ? // THE FILTER'S OWN WORD (addendum 4, D): *None pending.* under a filter that holds none; *No invitations.* only where the platform has none.
+          { empty: rows.length === 0 || state.show === "all" ? INVITATIONS_WORDS.none : INVITATIONS_WORDS.noneUnder[state.show] }
         : {
             rows: cut.rows.map((row) => ({
               key: row.id,

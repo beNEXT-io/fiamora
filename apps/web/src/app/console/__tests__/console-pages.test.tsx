@@ -278,17 +278,19 @@ describe("R1a — the console's pages, for a person who holds a live platform se
     expect(block).toContain('action="/api/auth/sign-out"');
   });
 
-  it("custody as one register (console chore 1, stop 5): the sentence first, the key line and the one sentence, the search, the five filters with their counts — an operator that holds nothing no row (R1c, stop 2; ruling 3.4)", async () => {
+  it("custody as one register (console chore 1, stop 5; addendum 4, C): the sentence first, the key line and the paragraph — each led in bold — the search, the five filters with their counts; an operator that holds nothing no row (R1c, stop 2; ruling 3.4)", async () => {
     as("sam", "/console/custody");
     const html = await custody();
     const seen = words(html);
     expect(html).toMatch(new RegExp(`<h1[^>]*>${CUSTODY_WORDS.title}</h1>`));
-    // THE SENTENCE FIRST — counted over every operator in the database the suite shares, so read by its shape.
+    // THE SENTENCE FIRST — counted over every operator in the database the suite shares, so read by its shape; its first
+    // sentence bold (addendum 4, C).
     const first = seen[seen.indexOf(CUSTODY_WORDS.title) + 1] ?? "";
-    expect(first.startsWith(`${CUSTODY_WORDS.noAccount};`) || / accounts? the platform holds keys for — \d+ registered on chain, $/.test(first), first).toBe(true);
-    expect(seen.join(" ")).toMatch(/the platform's seat on (no|\d+) assets?\. \d+ of \d+ operators? hold anything\./);
-    expect(html).toContain(`<code>${CUSTODY_WORDS.tier0Label}</code>`);
-    expect(seen).toContain(CUSTODY_WORDS.sentence);
+    expect(first === `The platform holds the keys to ${CUSTODY_WORDS.noAccount}.` || /^The platform holds the keys to \d+ accounts? — \d+ registered on the chain, $/.test(first), first).toBe(true);
+    expect(html).toMatch(/<p class="text-sm"><strong>The platform holds the keys to /);
+    expect(seen.join(" ")).toMatch(/It also sits on (no|\d+) assets? as (its|their) mediator and auditor\. \d+ of the (no|\d+) operators? hold anything on chain\./);
+    expect(html).toContain(`<strong>${CUSTODY_WORDS.tier0.replace("'", "&#x27;")}</strong> <code>${CUSTODY_WORDS.tier0Label}</code>`);
+    expect(html).toContain(`<strong>${CUSTODY_WORDS.seed}</strong> ${CUSTODY_WORDS.keyOf.replace("'", "&#x27;")}`);
     expect(html).toContain(`placeholder="${CUSTODY_WORDS.searchPlaceholder}"`);
     for (const filter of Object.values(CUSTODY_WORDS.filters)) expect(seen, filter).toContain(filter);
     // This file's operators hold no account and no seat: none of them is a row.
@@ -698,12 +700,12 @@ describe("R1b — the console's pages in the founder's words and registers", () 
       expect.stringMatching(
         // ADDENDUM 3, D (0067): under the gate the held case is a real settlement on R1b Pages Ordinaries — named by it.
         UNDER_GATE
-          ? new RegExp(`^a mediate on a settlement of R1b Pages Ordinaries at R1b Pages Owned Ltd, waiting since ${day}, less than a day, for a mediator to decide the case$`)
+          ? new RegExp(`^a mediate on a settlement of R1b Pages Ordinaries at R1b Pages Owned Ltd, waiting since ${day} for R1b Pages Owned Ltd's mediator to decide the case on their Desk$`)
           : new RegExp(`^2 waiting for a mediator, 0 stopped — the oldest since ${day} \\(less than a day\\)$`),
       ),
       JOBS_WORDS.rows.moving,
       "2",
-      expect.stringMatching(new RegExp(`^1 queued, 0 running, 1 failing — the next retry at (${day}, )?\\d{2}:\\d{2} UTC$`)),
+      expect.stringMatching(new RegExp(`^1 queued, 0 running, 1 failing — the gateway is retrying, the next at (${day}, )?\\d{2}:\\d{2} UTC; if it keeps failing, open the subject for its error$`)),
       JOBS_WORDS.rows.done,
       "1",
       expect.stringMatching(new RegExp(`^on 1 subject; the last on ${day} at \\d{2}:\\d{2} UTC$`)),
@@ -836,8 +838,8 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     );
     if (!UNDER_GATE) {
       // Off the gate the engine's yield waits: *1 needs a person*, said as the rows say it, amber — and its step beneath, amber.
-      expect(page).toMatch(/<span class="text-amber-800">1 needs a person: a mediate, waiting since \d+ [A-Z][a-z]{2} \d{4}, less than a day, for a mediator to decide the case<\/span>/);
-      expect(page).toMatch(/<span class="\[overflow-wrap:anywhere\] text-amber-800">since \d+ [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC — waiting for a mediator to decide the case<\/span>/);
+      expect(page).toMatch(/<span class="text-amber-800">1 needs a person: a mediate, waiting since \d+ [A-Z][a-z]{2} \d{4} for R1b Pages Owned Ltd&#x27;s mediator to decide the case on their Desk<\/span>/);
+      expect(page).toMatch(/<span class="\[overflow-wrap:anywhere\] text-amber-800">since \d+ [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC — waiting for R1b Pages Owned Ltd&#x27;s mediator to decide the case on their Desk<\/span>/);
     }
     expect(seen, "level three draws no rows").not.toContain(JOBS_WORDS.rows.moving);
     for (const column of JOBS_WORDS.stepColumns) expect(seen, column).toContain(column);

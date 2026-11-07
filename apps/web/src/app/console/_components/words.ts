@@ -267,8 +267,6 @@ export const JOBS_WORDS = {
   attempts: "attempts",
   /** A job's Last attempt where none is recorded (addendum 3, E) — never `—`. */
   neverAttempted: "never attempted",
-  /** Level three's failing step, beneath its word: *retry at 14:03:20 UTC* — the detail the register drops (addendum 3, C). */
-  retryAt: "retry at",
   since: "since",
   /** A `mediate` that stepped aside for a person's decision, as its step reads in a chain (the reading, F4). */
   decidedMark: "— decided",
@@ -281,10 +279,25 @@ export const JOBS_WORDS = {
   rows: { person: NEEDS_A_PERSON, moving: "moving", done: "done" },
   /** The first row where nothing is stopped and no case waits — the smoke's line for the run's operator. */
   nothingWaiting: "nothing is waiting on anyone",
-  /** A stopped job, said (addendum 3, E). */
-  willNotRetry: "the gateway will not retry it",
-  /** A `mediate` waiting on a person, said (addendum 3, E): *waiting … for a mediator to decide the case*. */
-  forAMediator: "for a mediator to decide the case",
+  /**
+   * WHAT HAPPENS NEXT, AND WHOSE IT IS (addendum 4, B: the founder at the stopped row — *"what should this be telling
+   * the operator to do?"*) — each attention state's clause, in the first row, level three's sentence and its step's
+   * line. A STOPPED job: the gateway's given up, and a person's act at the gateway is what moves it.
+   */
+  givenUp: "the gateway has given up on it; it stays as it is until a person retries or retires it at the gateway",
+  /**
+   * A `mediate` WAITING: whose act it is — *for ⟨operator⟩'s mediator to decide the case on their Desk* — and none
+   * offered: the console acts inside no operator (P-4).
+   */
+  mediatorDecides: "mediator to decide the case on their Desk",
+  /** Where the operator is one nobody holds: *for its operator's mediator …*. */
+  itsOperator: "its operator",
+  /** A FAILING job: *the gateway is retrying, the next at ⟨clock⟩* — and on the jobs page, what to do if it keeps on. */
+  retrying: "the gateway is retrying, the next at",
+  keepsFailing: "if it keeps failing, open the subject for its error",
+  /** Once the retry has been due three laps, unclaimed (addendum 4, A4): the gateway's to pick up, said so, amber. */
+  retryWasDue: "a retry was due at",
+  notPickedUp: "and the gateway has not picked it up",
   /** More than one: *2 waiting for a mediator, 1 stopped*. */
   waitingForAMediator: "waiting for a mediator",
   nothingMoving: "nothing queued, running or failing",
@@ -313,8 +326,14 @@ export const CUSTODY_WORDS = {
   title: "Custody",
   /** The platform's Tier-0 label, as `key-of` takes it — `keys.rs`'s own text, held equal to it by a test (rule 15). */
   tier0Label: "platform/tier0-mediator-auditor",
-  tier0: "The platform's key:",
-  sentence: "The keys are derived from one seed the gateway holds and the app never sees — key-of names a public key by label, from the host.",
+  /** THE KEY LINE (addendum 4, C): its words bold, then the label and the key. */
+  tier0: "The platform's own key:",
+  /**
+   * THE PARAGRAPH, IN PLAIN ENGLISH (addendum 4, C: the founder at the custody page) — its first sentence bold. Key
+   * management itself is a development shape, to be redesigned before production (his note, in the PR's Open).
+   */
+  seed: "All of these keys come from one seed that only the gateway holds — the web app never sees it and can sign nothing.",
+  keyOf: "The public key behind any label comes from the gateway's key-of command, run on the host.",
   columns: ["Operator", "Kind", "Holder", "Key", "Registered"],
   kinds: { issuer: "issuer account", investor: "investor account", seat: "the platform's seat" },
   /** The filters, with their counts over the whole register. */
@@ -325,29 +344,40 @@ export const CUSTODY_WORDS = {
   knownByKey: "known only by key",
   notRegistered: "not registered",
   roles: { both: "mediator and auditor", mediator: "mediator", auditor: "auditor" },
-  noAccount: "No account yet",
+  /** The sentence's form for none: *The platform holds the keys to no account yet.* */
+  noAccount: "no account yet",
   nothingHeld: "Nothing held yet.",
   noOperators: "No operators.",
 } as const;
 
 /**
- * CUSTODY'S SENTENCE (console chore 1, stop 5), counted from the register's
- * rows in the request: *8 accounts the platform holds keys for — 7 registered
- * on chain, 1 not registered; the platform's seat on 5 assets. 4 of 14
- * operators hold anything.* — *not registered* amber where any is; *No
- * account yet* where none is.
+ * CUSTODY'S SENTENCE, IN PLAIN ENGLISH (console chore 1, stop 5; addendum 4,
+ * C), counted from the register's rows in the request — its first sentence
+ * bold: ***The platform holds the keys to 8 accounts — 7 registered on the
+ * chain, 1 not registered.*** *It also sits on 5 assets as their mediator and
+ * auditor. 4 of the 14 operators hold anything on chain.* — *not registered*
+ * amber where any is; *no account yet* where none is; *1 account*, *1 asset*
+ * (*its* mediator and auditor), *1 of the 14 operators*.
  */
-export function custodySentence(stats: { registered: number; notRegistered: number; seats: number; holding: number; operators: number }): ToneLine[] {
+export function custodySentence(stats: { registered: number; notRegistered: number; seats: number; holding: number; operators: number }): {
+  lead: ToneLine[];
+  rest: string;
+} {
   const accounts = stats.registered + stats.notRegistered;
-  const spans: ToneLine[] =
+  const holds = "The platform holds the keys to";
+  const lead: ToneLine[] =
     accounts === 0
-      ? [{ text: CUSTODY_WORDS.noAccount, tone: "plain" }]
+      ? [{ text: `${holds} ${CUSTODY_WORDS.noAccount}.`, tone: "plain" }]
       : [
-          { text: `${count(accounts, "account")} the platform holds keys for — ${num(stats.registered)} registered on chain, `, tone: "plain" },
+          { text: `${holds} ${count(accounts, "account")} — ${num(stats.registered)} registered on the chain, `, tone: "plain" },
           { text: `${num(stats.notRegistered)} ${CUSTODY_WORDS.notRegistered}`, tone: stats.notRegistered > 0 ? "amber" : "plain" },
+          { text: ".", tone: "plain" },
         ];
-  spans.push({ text: `; the platform's seat on ${count(stats.seats, "asset")}. ${num(stats.holding)} of ${count(stats.operators, "operator")} hold anything.`, tone: "plain" });
-  return spans;
+  const theirs = stats.seats === 1 ? "its" : "their";
+  return {
+    lead,
+    rest: `It also sits on ${count(stats.seats, "asset")} as ${theirs} mediator and auditor. ${num(stats.holding)} of the ${count(stats.operators, "operator")} hold anything on chain.`,
+  };
 }
 
 /**
@@ -423,6 +453,11 @@ export const INVITATIONS_WORDS = {
   withdrawn: "withdrawn",
   expired: "expired",
   withdraw: "Withdraw",
+  /**
+   * A FILTER WITH NOTHING IN IT SAYS ITS OWN WORD (addendum 4, D: `?show=pending` read *No invitations.* with one
+   * accepted) — *No invitations.* only where the platform has none at all.
+   */
+  noneUnder: { pending: "None pending.", accepted: "None accepted.", withdrawn: "None withdrawn.", expired: "None expired." },
   /** THE MASK — the link is the route's to show, once; the page never holds the token (rule 19). */
   mask: "The link, for",
   maskTail: "— shown once:",
@@ -709,56 +744,88 @@ const withArticle = (words: string): string => `${/^[aeiou]/i.test(words) ? "an"
 const rowClock = (d: Date, now: Date): string => (day(d) === day(now) ? `${hhmm(d)} UTC` : clock(d));
 
 /**
- * WHETHER A RETRY IS DUE (R1b, addendum 1, H; addendum 3, B) — its clock passed, or less than a second away, which a
- * duration in whole seconds would say as `next in 0 s`: the queue card's *next due now* and the jobs page's *moving*
- * row's amber, one predicate.
+ * THREE LAPS (addendum 4, A4): `serve`'s loop sleeps five seconds between passes (`chain.rs`), so a retry due less than
+ * fifteen seconds ago is one a healthy gateway has not yet come round to — never amber.
  */
-const retryDue = (next: Date, now: Date): boolean => secondsSince(now, next) === 0;
+const RETRY_GRACE_SECONDS = 15;
 
-/** One job a person answers, said (addendum 3, B, E): what it is, on what where the row names it, and since when. */
+/**
+ * WHETHER A RETRY IS OVERDUE (addendum 3, B; addendum 4, A3, A4) — due for fifteen seconds and more: the jobs page's
+ * *moving* row's amber and level three's failing step's, one predicate. The queue card's *next due now* is its words',
+ * not its amber's: its clock reached (`retryReached`).
+ */
+const retryDue = (next: Date, now: Date): boolean => secondsSince(next, now) >= RETRY_GRACE_SECONDS;
+
+/** Whether a retry's clock has been reached — or is less than a second away, which whole seconds would say as `next in 0 s` (R1b, addendum 1, H). */
+const retryReached = (next: Date, now: Date): boolean => secondsSince(now, next) === 0;
+
+/**
+ * A FAILING JOB'S CLAUSE (addendum 4, A3, B) — *the gateway is retrying, the next at ⟨clock⟩* in the rows' clock;
+ * once overdue, *a retry was due at ⟨clock⟩ and the gateway has not picked it up*, amber. The moving row, level three's
+ * sentence and its failing step say this one clause.
+ */
+export function retryClause(next: Date, now: Date): ToneLine {
+  return retryDue(next, now)
+    ? { text: `${JOBS_WORDS.retryWasDue} ${rowClock(next, now)} ${JOBS_WORDS.notPickedUp}`, tone: "amber" }
+    : { text: `${JOBS_WORDS.retrying} ${rowClock(next, now)}`, tone: "plain" };
+}
+
+/** A WAITING `mediate`'S CLAUSE (addendum 4, B): *for Halford Demo Ltd's mediator to decide the case on their Desk*. */
+export const mediatorClause = (operator: string | null): string => `for ${operator ?? JOBS_WORDS.itsOperator}'s ${JOBS_WORDS.mediatorDecides}`;
+
+/** One job a person answers, said (addendum 3, B, E): what it is, on what where the row names it, its operator, and since when. */
 interface OnePerson {
   kind: string;
   standing: "awaiting" | "stopped";
   since: Date;
   /** *a settlement of Recovery — asset 36* on the page's rows; nothing at level three, whose head names the subject. */
   on: string | null;
+  /** Whose mediator decides a waiting case — null for an operator nobody holds. */
+  operator: string | null;
 }
 
 /**
- * THE FIRST ROW'S WORDS (addendum 3, B) — the jobs stopped or waiting for a
- * mediator: *nothing is waiting on anyone*; one stopped, *an affirm on a
- * settlement of Recovery — asset 36, stopped on 26 Sep 2026, 41 days ago — the
- * gateway will not retry it*; one waiting, *a mediate on a settlement of
- * ⟨operator⟩, waiting since ⟨day⟩, ⟨N⟩ days, for a mediator to decide the
- * case*; more, *⟨N⟩ waiting for a mediator, ⟨M⟩ stopped — the oldest since
- * ⟨day⟩ (⟨N⟩ days)*.
+ * THE FIRST ROW'S WORDS (addendum 3, B; addendum 4, A1, B) — the jobs stopped
+ * or waiting for a mediator: *nothing is waiting on anyone*; one stopped, *an
+ * affirm on a settlement of Recovery — asset 36, stopped on 26 Sep 2026 — the
+ * gateway has given up on it; it stays as it is until a person retries or
+ * retires it at the gateway*; one waiting, *a mediate on a settlement of
+ * Riverside Loan Notes at Halford Demo Ltd, waiting since ⟨day⟩ for Halford
+ * Demo Ltd's mediator to decide the case on their Desk* — no *⟨N⟩ days ago*:
+ * the date is there and the Last column carries the moment (A1); more, *⟨N⟩
+ * waiting for a mediator, ⟨M⟩ stopped — the oldest since ⟨day⟩ (⟨N⟩ days)*.
  */
 function needsPersonSays(counts: Pick<JobCounts, "awaiting" | "stopped">, one: OnePerson | null, now: Date): string {
   const n = counts.awaiting + counts.stopped;
   if (n === 0) return JOBS_WORDS.nothingWaiting;
   const many = `${num(counts.awaiting)} ${JOBS_WORDS.waitingForAMediator}, ${num(counts.stopped)} ${JOBS_WORDS.stoppedLink}`;
   if (one === null) return many;
-  const ago = daysSince(one.since, now);
-  if (n > 1) return `${many} — the oldest ${JOBS_WORDS.since} ${day(one.since)} (${ago})`;
+  if (n > 1) return `${many} — the oldest ${JOBS_WORDS.since} ${day(one.since)} (${daysSince(one.since, now)})`;
   const what = `${withArticle(jobKindWords(one.kind))}${one.on === null ? "" : ` on ${one.on}`}`;
   return one.standing === "stopped"
-    ? `${what}, stopped on ${day(one.since)}, ${ago} ago — ${JOBS_WORDS.willNotRetry}`
-    : `${what}, waiting ${JOBS_WORDS.since} ${day(one.since)}, ${ago}, ${JOBS_WORDS.forAMediator}`;
+    ? `${what}, stopped on ${day(one.since)} — ${JOBS_WORDS.givenUp}`
+    : `${what}, waiting ${JOBS_WORDS.since} ${day(one.since)} ${mediatorClause(one.operator)}`;
 }
 
 /**
- * THE SECOND ROW'S WORDS (addendum 3, B): *nothing queued, running or failing*; *⟨Q⟩ queued, ⟨R⟩ running, ⟨F⟩
- * failing — the next retry at ⟨clock⟩*; once that clock has passed unclaimed, *a retry was due at ⟨clock⟩ and the
- * gateway has not picked it up* — and the row amber.
+ * THE SECOND ROW'S WORDS (addendum 3, B; addendum 4, A4, B): *nothing queued, running or failing*; *⟨Q⟩ queued, ⟨R⟩
+ * running, ⟨F⟩ failing — the gateway is retrying, the next at ⟨clock⟩; if it keeps failing, open the subject for its
+ * error*; once the retry is fifteen seconds overdue, *… — a retry was due at ⟨clock⟩ and the gateway has not picked it
+ * up*, the row amber. AT LEVEL THREE (`atSubject`) the subject is open and its error printed beneath the failing step,
+ * so the clause stops at the retry.
  */
-function movingSays(counts: Pick<JobCounts, "queued" | "running" | "failing" | "nextRetryAt">, now: Date): { says: string; overdue: boolean } {
+function movingSays(
+  counts: Pick<JobCounts, "queued" | "running" | "failing" | "nextRetryAt">,
+  now: Date,
+  atSubject = false,
+): { says: string; overdue: boolean } {
   if (counts.queued + counts.running + counts.failing === 0) return { says: JOBS_WORDS.nothingMoving, overdue: false };
   const said = `${num(counts.queued)} queued, ${num(counts.running)} running, ${num(counts.failing)} failing`;
   const next = counts.failing > 0 ? counts.nextRetryAt : null;
   if (next === null) return { says: said, overdue: false };
-  return retryDue(next, now)
-    ? { says: `${said} — a retry was due at ${rowClock(next, now)} and the gateway has not picked it up`, overdue: true }
-    : { says: `${said} — the next retry at ${rowClock(next, now)}`, overdue: false };
+  const clause = retryClause(next, now);
+  const overdue = clause.tone === "amber";
+  return { says: `${said} — ${clause.text}${overdue || atSubject ? "" : `; ${JOBS_WORDS.keepsFailing}`}`, overdue };
 }
 
 /** The third row's words, and level three's last clock (addendum 3, B): *on 29 subjects; the last on 2 Nov 2026 at 15:33 UTC*. */
@@ -782,7 +849,13 @@ export function jobsRows(headline: JobsHeadline, now: Date): CardRow[] {
   const one =
     oldest === null
       ? null
-      : { kind: oldest.kind, standing: oldest.standing, since: oldest.since, on: subjectOn(oldest.about, oldest.operator?.name ?? NOBODY) };
+      : {
+          kind: oldest.kind,
+          standing: oldest.standing,
+          since: oldest.since,
+          on: subjectOn(oldest.about, oldest.operator?.name ?? NOBODY),
+          operator: oldest.operator?.name ?? null,
+        };
   return [
     { label: JOBS_WORDS.rows.person, number: num(person), amber: person > 0, says: needsPersonSays(counts, one, now), link: null },
     { label: JOBS_WORDS.rows.moving, number: num(counts.queued + counts.running + counts.failing), amber: moving.overdue, says: moving.says, link: null },
@@ -797,13 +870,13 @@ export function jobsRows(headline: JobsHeadline, now: Date): CardRow[] {
 }
 
 /**
- * ONE SUBJECT'S SENTENCE (console chore 1, stop 2 (d); addendum 3, C, E) —
- * level three's first line, over the subject's own jobs, in the three rows'
- * words: *Settlement 87f8e8de… of Halford Demo Ltd — 6 jobs, all done; the
- * last on 2 Nov 2026 at 11:28 UTC.* — or, where any is not, what is not:
- * *… — 2 jobs; 1 needs a person: an affirm, stopped on 26 Sep 2026, 41 days
- * ago — the gateway will not retry it; 1 done, the last on …*, the person's
- * clause amber.
+ * ONE SUBJECT'S SENTENCE (console chore 1, stop 2 (d); addendum 3, C, E;
+ * addendum 4, B) — level three's first line, over the subject's own jobs, in
+ * the three rows' words: *Settlement 87f8e8de… of Halford Demo Ltd — 6 jobs,
+ * all done; the last on 2 Nov 2026 at 11:28 UTC.* — or, where any is not, what
+ * is not: *… — 2 jobs; 1 needs a person: an affirm, stopped on 26 Sep 2026 —
+ * the gateway has given up on it; it stays as it is until a person retries or
+ * retires it at the gateway; 1 done, the last on …*, the person's clause amber.
  */
 export function subjectSentence(about: JobSubject, operator: { name: string } | null, counts: JobCounts, now: Date): ToneLine[] {
   const head = `${subjectHeading(about, operator?.name ?? NOBODY)} — ${count(counts.jobs, "job")}`;
@@ -815,11 +888,14 @@ export function subjectSentence(about: JobSubject, operator: { name: string } | 
   const part = (text: string, tone: ToneLine["tone"]) => spans.push({ text: "; ", tone: "plain" }, { text, tone });
   const person = counts.stopped + counts.awaiting;
   if (person > 0) {
-    const one = counts.oldest === null ? null : { kind: counts.oldest.kind, standing: counts.oldest.standing, since: counts.oldest.since, on: null };
+    const one =
+      counts.oldest === null
+        ? null
+        : { kind: counts.oldest.kind, standing: counts.oldest.standing, since: counts.oldest.since, on: null, operator: operator?.name ?? null };
     part(`${num(person)} ${person === 1 ? NEEDS_A_PERSON : NEEDS_A_PERSON.replace(/^needs/, "need")}: ${needsPersonSays(counts, one, now)}`, "amber");
   }
   if (counts.queued + counts.running + counts.failing > 0) {
-    const moving = movingSays(counts, now);
+    const moving = movingSays(counts, now, true);
     part(moving.says, moving.overdue ? "amber" : "plain");
   }
   if (counts.done > 0 && counts.lastDoneAt !== null) part(`${num(counts.done)} done, ${lastOn(counts.lastDoneAt)}`, "plain");
@@ -909,7 +985,7 @@ const row = (label: string, number: string, says: string): CardRow => ({ label, 
  * or is less than a second away, which a duration in whole seconds would say as `next in 0 s` (the review).
  */
 function nextRetryWords(next: Date, now: Date): string {
-  return retryDue(next, now) ? "next due now" : `next in ${exactDuration(secondsSince(now, next))}`;
+  return retryReached(next, now) ? "next due now" : `next in ${exactDuration(secondsSince(now, next))}`;
 }
 
 /**
