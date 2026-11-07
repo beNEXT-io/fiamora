@@ -92,28 +92,44 @@ GRANT SELECT ON chain_job_acts TO fiamora_app;--> statement-breakpoint
 --   `already_acted` no act stands on it;
 --   `superseded`    (retry alone; addendum 1, C) no live row of the same
 --                   `(kind, domain_ref)` stands — its producer raised the work
---                   again after the stop. Retire stays open on such a row.
+--                   again after the stop. LIVE is any row but a stopped one:
+--                   queued, running, done, or failing WITH a retry scheduled,
+--                   which `requeue-due` brings back to `queued` — where a copy
+--                   queued beside it would meet the idempotency key and abort
+--                   the requeue's pass (the review before the PR). Retire stays
+--                   open on such a row.
 --
--- The job is read `FOR UPDATE`, so two acts on one job meet in order and the
--- second meets the first's row. RETRY inserts the new job — the columns a
+-- EVERY NAME QUALIFIED, the types too: `pg_catalog.uuid`, for 0065's reason —
+-- an empty path still searches the session's `pg_temp` first for a type's
+-- name, so a bare `uuid` would meet a `pg_temp.uuid` a session made (the
+-- review before the PR). The job is read `FOR UPDATE`, so two acts on one job
+-- meet in order and the second meets the first's row. RETRY inserts the new job — the columns a
 -- raise sets, `tenant_id`, `kind`, `domain_ref`, `params`, `settlement_id`
 -- (`ChainSeam.enqueue`; `interpret.rs`' two inserts), `queued`, every count
 -- at its default — then the act naming it, and returns its id. RETIRE writes
 -- the act alone; the job stays as the worker left it.
 -- ================================================================
+DO $$
+BEGIN
+  IF NOT (SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user) THEN
+    RAISE EXCEPTION
+      'chain chore 5 (0069): the migrator % is bound by row security, so the two doors — which read chain_jobs and '
+      'write chain_job_acts as their owner — would see no row; migrate as a role that bypasses row security (0064''s rule)', current_user;
+  END IF;
+END $$;--> statement-breakpoint
 CREATE FUNCTION platform_retry_job(p_job uuid, p_reason text) RETURNS uuid
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER
   SET search_path = ''
 AS $$
 DECLARE
-  v_actor uuid;
+  v_actor pg_catalog.uuid;
   v_job public.chain_jobs%ROWTYPE;
-  v_new uuid;
+  v_new pg_catalog.uuid;
 BEGIN
   IF NOT public.platform_seat_held() THEN
     RAISE EXCEPTION 'no_seat';
   END IF;
-  v_actor := nullif(pg_catalog.current_setting('app.user_id', true), '')::uuid;
+  v_actor := nullif(pg_catalog.current_setting('app.user_id', true), '')::pg_catalog.uuid;
   IF v_actor IS NULL THEN
     RAISE EXCEPTION 'no_actor';
   END IF;
@@ -127,7 +143,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.chain_job_acts a WHERE a.tenant_id = v_job.tenant_id AND a.job_id = v_job.id) THEN
     RAISE EXCEPTION 'already_acted';
   END IF;
-  IF EXISTS (SELECT 1 FROM public.chain_jobs j WHERE j.kind = v_job.kind AND j.domain_ref = v_job.domain_ref AND j.state <> 'failed') THEN
+  IF EXISTS (SELECT 1 FROM public.chain_jobs j WHERE j.kind = v_job.kind AND j.domain_ref = v_job.domain_ref AND (j.state <> 'failed' OR j.next_attempt_at IS NOT NULL)) THEN
     RAISE EXCEPTION 'superseded';
   END IF;
   INSERT INTO public.chain_jobs (tenant_id, kind, domain_ref, params, settlement_id, state)
@@ -145,13 +161,13 @@ CREATE FUNCTION platform_retire_job(p_job uuid, p_reason text) RETURNS void
   SET search_path = ''
 AS $$
 DECLARE
-  v_actor uuid;
+  v_actor pg_catalog.uuid;
   v_job public.chain_jobs%ROWTYPE;
 BEGIN
   IF NOT public.platform_seat_held() THEN
     RAISE EXCEPTION 'no_seat';
   END IF;
-  v_actor := nullif(pg_catalog.current_setting('app.user_id', true), '')::uuid;
+  v_actor := nullif(pg_catalog.current_setting('app.user_id', true), '')::pg_catalog.uuid;
   IF v_actor IS NULL THEN
     RAISE EXCEPTION 'no_actor';
   END IF;

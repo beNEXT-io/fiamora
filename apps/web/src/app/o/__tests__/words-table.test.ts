@@ -3844,7 +3844,7 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
       },
       retirePage: {
         title: "Retire",
-        lead: "The job is set aside for good: the gateway never runs it, the subject reads retired and counts among the done. Nothing on chain changes — a retired affirm is a signature that will never be given, and the settlement stays as the chain holds it. Use Retry instead if the cause is fixed.",
+        lead: "The job is set aside for good: the gateway never runs it, the job reads retired and counts among the done. Nothing on chain changes — a retired affirm is a signature that will never be given, and the settlement stays as the chain holds it. Use Retry instead if the cause is fixed.",
         reasonHint: "at least ten characters — why the job is set aside for good",
         submit: "Retire",
       },

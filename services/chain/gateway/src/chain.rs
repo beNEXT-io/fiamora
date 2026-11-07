@@ -1056,8 +1056,12 @@ pub async fn issuer_of_asset(
             // job on record is not "never tokenized". AND ITS FIX BY ITS SHAPE
             // (chain chore 5; addendum 1, D): one STOPPED — no retry scheduled,
             // the cap's or a yield's shape — is never returned by `requeue-due`,
-            // so a person retries it from the console; one failing with a retry
-            // due is the requeue's.
+            // so it is the console's; one failing with a retry due is the
+            // requeue's. THE GATEWAY READS NO ACT (`fiamora_chain` holds nothing
+            // on `chain_job_acts`), so a RETIRED job is the stopped shape to it:
+            // the words name both and send the person to the page that says which
+            // — a stopped one is retried there, a retired one is set aside for
+            // good (the review before the PR; rule 29).
             let (stopped, retrying): (i64, i64) = sqlx::query_as(
                 "select count(*) filter (where next_attempt_at is null),
                         count(*) filter (where next_attempt_at is not null)
@@ -1069,8 +1073,9 @@ pub async fn issuer_of_asset(
             .await?;
             anyhow::ensure!(
                 stopped == 0,
-                "{stopped} tokenize job(s) for asset {asset_id} stopped after its attempts — \
-                 retry it from the console's jobs page; nothing ran to the end"
+                "{stopped} tokenize job(s) for asset {asset_id} stopped after its attempts, or \
+                 retired — the console's jobs page says which: a stopped one is retried there, a \
+                 retired one is set aside for good; nothing ran to the end"
             );
             anyhow::ensure!(
                 retrying == 0,

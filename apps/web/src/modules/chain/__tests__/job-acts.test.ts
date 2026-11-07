@@ -24,6 +24,12 @@
  *   - a reason of nine characters — `reason`;
  *   - a stopped `settle` beside a DONE twin of the same reference — retry
  *     refused `superseded`, retire admitted (addendum 1, C);
+ *   - a stopped `claim` beside a twin FAILING WITH A RETRY SCHEDULED — live,
+ *     since `requeue-due` brings it back to queued, where a copy beside it
+ *     would meet the idempotency key and abort the requeue's pass: retry
+ *     refused `superseded`, retire admitted (the review before the PR); and
+ *     its pair, a stopped `revert` beside a STOPPED twin — nothing live, retry
+ *     admitted;
  *   - a stopped `affirm` RETRIED: the copy its source's kind, reference and
  *     params, queued, zero attempts; the act naming the actor, the copy and
  *     the reason; the source untouched;
@@ -52,6 +58,10 @@ const JOB = {
   mediate: nid("0003", "06"),
   settle: nid("0003", "07"),
   settleTwin: nid("0003", "08"),
+  claim: nid("0003", "09"),
+  claimFailing: nid("0003", "0a"),
+  revert: nid("0003", "0b"),
+  revertStopped: nid("0003", "0c"),
   nobody: nid("0003", "ff"),
 };
 const REASON = "the node is back; run it again";
@@ -131,17 +141,23 @@ beforeAll(async () => {
   // the stop — the partial index admits it because the first is failed.
   await plant(JOB.settle, "settle", "c5ac0100-0000-4000-8000-000000000001", "failed", null, STOPPED);
   await plant(JOB.settleTwin, "settle", "c5ac0100-0000-4000-8000-000000000001", "done", null, null);
+  // THE FAILING TWIN (the review before the PR): failed WITH a retry scheduled is live — `requeue-due` brings it back.
+  // And its pair, a STOPPED twin: two stopped rows of one reference, nothing live beside either.
+  await plant(JOB.claim, "claim", "c5ac0110-0000-4000-8000-000000000001", "failed", null, STOPPED);
+  await plant(JOB.claimFailing, "claim", "c5ac0110-0000-4000-8000-000000000001", "failed", "8 minutes", "NodeUnreachable");
+  await plant(JOB.revert, "revert", "c5ac0120-0000-4000-8000-000000000001", "failed", null, STOPPED);
+  await plant(JOB.revertStopped, "revert", "c5ac0120-0000-4000-8000-000000000001", "failed", null, STOPPED);
 });
 
 afterAll(async () => {
   try {
-    // ZERO ROWS OF ITS OWN (rule 10): every door call rolled back, so the jobs are the nine planted and no act stands.
+    // ZERO ROWS OF ITS OWN (rule 10): every door call rolled back, so the jobs are the twelve planted and no act stands.
     const { rows } = await owner.query(
       `select (select count(*) from chain_jobs where tenant_id = $1)::int as jobs,
               (select count(*) from chain_job_acts where tenant_id = $1)::int as acts`,
       [T],
     );
-    expect(rows, "every door call rolled back: the planted jobs and no act").toEqual([{ jobs: 8, acts: 0 }]);
+    expect(rows, "every door call rolled back: the planted jobs and no act").toEqual([{ jobs: 12, acts: 0 }]);
     await sweep();
     const left = await owner.query(
       `select (select count(*) from tenants where id::text like 'c5ac0000-%')::int as tenants,
@@ -186,6 +202,12 @@ describe("chain chore 5 — the doors: a platform seat retries or retires a STOP
   it("a stopped settle beside a done twin of its reference — retry refused, superseded; retire admitted (addendum 1, C)", async () => {
     expect(await answer(PERSON.seated, "platform_retry_job", JOB.settle)).toBe("superseded");
     expect(await answer(PERSON.seated, "platform_retire_job", JOB.settle)).toBe("admitted");
+  });
+
+  it("a stopped claim beside a twin FAILING WITH A RETRY — live, since requeue-due brings it back: retry refused, superseded; retire admitted. Beside a STOPPED twin, nothing is live: retry admitted", async () => {
+    expect(await answer(PERSON.seated, "platform_retry_job", JOB.claim)).toBe("superseded");
+    expect(await answer(PERSON.seated, "platform_retire_job", JOB.claim)).toBe("admitted");
+    expect(await answer(PERSON.seated, "platform_retry_job", JOB.revert)).toBe("admitted");
   });
 
   it("a stopped affirm RETRIED: a new row, its source's kind, reference and params, queued with nothing counted; the act names the actor, the copy and the reason; the source untouched", async () => {

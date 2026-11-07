@@ -179,7 +179,10 @@ row:
   settlement — `queued`, no attempts, no error. The idempotency index admits it
   because the stopped row is `failed`, so `serve` claims it like any other.
   The stopped row stays as it was, and reads *retried*. The door refuses a
-  retry where a live row of the same work already stands (`superseded`).
+  retry where a live row of the same work already stands (`superseded`):
+  queued, running, done, or failing with a retry scheduled. That last one is
+  what `requeue-due` would bring back to `queued`, where a copy beside it would
+  meet the idempotency key.
 - **Retire** records the act alone. The row stays failed with no retry, the
   shape the gateway never claims, and the console reads it *retired*, counted
   among the done. Nothing on chain changes.

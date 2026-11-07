@@ -157,6 +157,19 @@ describe("chain chore 5 — a stopped job reads by its act: retired, retried, or
     expect(counts.stopped + counts.awaiting + counts.queued + counts.running + counts.failing + counts.done + counts.retired + counts.retried).toBe(counts.jobs);
   });
 
+  it("THE HOME CARD'S *stopped* (`queueAcrossOperators`): of this tenant's four stopped jobs, the decoy alone — the three a seat acted on leave it, as the walk reads *stopped · 0* after a retirement", async () => {
+    // The card reads every operator, so the others' stopped jobs are counted apart and taken off — this tenant's share
+    // is the assertion, and three acted jobs counted would make it four.
+    const { rows } = await owner.query(
+      `select count(*)::int as n from chain_jobs j
+        where j.tenant_id <> $1 and j.state = 'failed' and j.next_attempt_at is null and j.kind <> 'mediate'
+          and not exists (select 1 from chain_job_acts a where a.tenant_id = j.tenant_id and a.job_id = j.id)`,
+      [T],
+    );
+    const queue = await seam.queueAcrossOperators(VIEWER.seated);
+    expect(queue.stopped - (rows[0] as { n: number }).n, "this tenant's stopped on the home card").toBe(1);
+  });
+
   it("the standing links' filters: retired, retried and stopped list their own", async () => {
     const ids = async (standing: "retired" | "retried" | "stopped") =>
       (await seam.jobsAcrossOperators(VIEWER.seated, { ...P, standing }, page)).rows.map((row) => row.id).sort();

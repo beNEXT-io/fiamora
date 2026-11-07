@@ -237,9 +237,12 @@ async fn an_asset_whose_only_tokenize_job_failed_is_refused_naming_the_failure()
             stopped.expect_err("a stopped job is not a resolution")
         );
         assert!(text.contains("1 tokenize job(s) for asset"), "{text}");
-        assert!(text.contains("stopped after its attempts"), "{text}");
         assert!(
-            text.contains("retry it from the console's jobs page"),
+            text.contains("stopped after its attempts, or retired"),
+            "{text}"
+        );
+        assert!(
+            text.contains("the console's jobs page says which"),
             "{text}"
         );
         assert!(

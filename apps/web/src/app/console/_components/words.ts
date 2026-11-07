@@ -361,7 +361,9 @@ export const JOB_ACT_WORDS = {
   },
   retirePage: {
     title: "Retire",
-    lead: "The job is set aside for good: the gateway never runs it, the subject reads retired and counts among the done. Nothing on chain changes — a retired affirm is a signature that will never be given, and the settlement stays as the chain holds it. Use Retry instead if the cause is fixed.",
+    // THE JOB, NOT THE SUBJECT (the review before the PR): a subject reads by the worst of its steps, retired ranked
+    // with done — so a retired affirm beside its done settle reads *done*, and only the job always reads *retired*.
+    lead: "The job is set aside for good: the gateway never runs it, the job reads retired and counts among the done. Nothing on chain changes — a retired affirm is a signature that will never be given, and the settlement stays as the chain holds it. Use Retry instead if the cause is fixed.",
     reasonHint: "at least ten characters — why the job is set aside for good",
     submit: "Retire",
   },

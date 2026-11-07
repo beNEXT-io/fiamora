@@ -1468,7 +1468,7 @@ describe("security substrate", () => {
       ).rows;
     /** The checks both doors make, in their order — the seat, the actor, the floor, STOPPED, no act — as one text. */
     const GATES =
-      "IF NOT public.platform_seat_held() THEN RAISE EXCEPTION 'no_seat'; END IF; v_actor := nullif(pg_catalog.current_setting('app.user_id', true), '')::uuid; IF v_actor IS NULL THEN RAISE EXCEPTION 'no_actor'; END IF; IF pg_catalog.length(pg_catalog.btrim(coalesce(p_reason, ''))) < 10 THEN RAISE EXCEPTION 'reason'; END IF; SELECT * INTO v_job FROM public.chain_jobs j WHERE j.id = p_job FOR UPDATE; IF NOT FOUND OR v_job.state <> 'failed' OR v_job.next_attempt_at IS NOT NULL OR v_job.kind = 'mediate' THEN RAISE EXCEPTION 'not_stopped'; END IF; IF EXISTS (SELECT 1 FROM public.chain_job_acts a WHERE a.tenant_id = v_job.tenant_id AND a.job_id = v_job.id) THEN RAISE EXCEPTION 'already_acted'; END IF;";
+      "IF NOT public.platform_seat_held() THEN RAISE EXCEPTION 'no_seat'; END IF; v_actor := nullif(pg_catalog.current_setting('app.user_id', true), '')::pg_catalog.uuid; IF v_actor IS NULL THEN RAISE EXCEPTION 'no_actor'; END IF; IF pg_catalog.length(pg_catalog.btrim(coalesce(p_reason, ''))) < 10 THEN RAISE EXCEPTION 'reason'; END IF; SELECT * INTO v_job FROM public.chain_jobs j WHERE j.id = p_job FOR UPDATE; IF NOT FOUND OR v_job.state <> 'failed' OR v_job.next_attempt_at IS NOT NULL OR v_job.kind = 'mediate' THEN RAISE EXCEPTION 'not_stopped'; END IF; IF EXISTS (SELECT 1 FROM public.chain_job_acts a WHERE a.tenant_id = v_job.tenant_id AND a.job_id = v_job.id) THEN RAISE EXCEPTION 'already_acted'; END IF;";
     const SHAPE = { definer: true, volatility: "v", config: ['search_path=""'], args: "p_job uuid, p_reason text", owner_bypasses_rls: true, app: true, chain: false, public: false };
 
     it("pins the retry door — SECURITY DEFINER, VOLATILE, an empty search_path, its body whole, its owner past row security, EXECUTE to the app alone", async () => {
@@ -1478,8 +1478,10 @@ describe("security substrate", () => {
           result: "uuid",
           body:
             // THE COPY IS A NEW ROW (the order's stop 2): the columns a raise sets, queued, every count at its default —
-            // and only where no live row of the same work stands (addendum 1, C: `superseded`).
-            ` DECLARE v_actor uuid; v_job public.chain_jobs%ROWTYPE; v_new uuid; BEGIN ${GATES} IF EXISTS (SELECT 1 FROM public.chain_jobs j WHERE j.kind = v_job.kind AND j.domain_ref = v_job.domain_ref AND j.state <> 'failed') THEN RAISE EXCEPTION 'superseded'; END IF; INSERT INTO public.chain_jobs (tenant_id, kind, domain_ref, params, settlement_id, state) VALUES (v_job.tenant_id, v_job.kind, v_job.domain_ref, v_job.params, v_job.settlement_id, 'queued') RETURNING id INTO v_new; INSERT INTO public.chain_job_acts (tenant_id, job_id, act, retried_as, by_user_id, reason) VALUES (v_job.tenant_id, v_job.id, 'retry', v_new, v_actor, pg_catalog.btrim(p_reason)); RETURN v_new; END; `,
+            // and only where no live row of the same work stands (addendum 1, C: `superseded`) — a row failing WITH a
+            // retry scheduled among the live, since `requeue-due` brings it back (the review before the PR). Every type
+            // qualified, `pg_catalog.uuid`, for 0065's reason: a bare name meets the session's `pg_temp` first.
+            ` DECLARE v_actor pg_catalog.uuid; v_job public.chain_jobs%ROWTYPE; v_new pg_catalog.uuid; BEGIN ${GATES} IF EXISTS (SELECT 1 FROM public.chain_jobs j WHERE j.kind = v_job.kind AND j.domain_ref = v_job.domain_ref AND (j.state <> 'failed' OR j.next_attempt_at IS NOT NULL)) THEN RAISE EXCEPTION 'superseded'; END IF; INSERT INTO public.chain_jobs (tenant_id, kind, domain_ref, params, settlement_id, state) VALUES (v_job.tenant_id, v_job.kind, v_job.domain_ref, v_job.params, v_job.settlement_id, 'queued') RETURNING id INTO v_new; INSERT INTO public.chain_job_acts (tenant_id, job_id, act, retried_as, by_user_id, reason) VALUES (v_job.tenant_id, v_job.id, 'retry', v_new, v_actor, pg_catalog.btrim(p_reason)); RETURN v_new; END; `,
         },
       ]);
     });
@@ -1489,7 +1491,7 @@ describe("security substrate", () => {
         {
           ...SHAPE,
           result: "void",
-          body: ` DECLARE v_actor uuid; v_job public.chain_jobs%ROWTYPE; BEGIN ${GATES} INSERT INTO public.chain_job_acts (tenant_id, job_id, act, retried_as, by_user_id, reason) VALUES (v_job.tenant_id, v_job.id, 'retire', NULL, v_actor, pg_catalog.btrim(p_reason)); END; `,
+          body: ` DECLARE v_actor pg_catalog.uuid; v_job public.chain_jobs%ROWTYPE; BEGIN ${GATES} INSERT INTO public.chain_job_acts (tenant_id, job_id, act, retried_as, by_user_id, reason) VALUES (v_job.tenant_id, v_job.id, 'retire', NULL, v_actor, pg_catalog.btrim(p_reason)); END; `,
         },
       ]);
     });
