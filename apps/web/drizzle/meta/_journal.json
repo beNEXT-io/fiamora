@@ -477,6 +477,20 @@
       "when": 1794013034543,
       "tag": "0067_the_seat_reads_the_settlements",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1794074154295,
+      "tag": "0068_the_jobs_tenant_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1794074165149,
+      "tag": "0069_the_retry_and_retire_acts",
+      "breakpoints": true
     }
   ]
 }

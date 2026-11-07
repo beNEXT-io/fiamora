@@ -1,14 +1,14 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0067 (68 files), branch run/console-chore-1 at commit 9 (SPEC-0005 console chore 1, addendum 3, D — migration 0067, the seat reads the settlements), snapshot 0067_snapshot.json sha256 c27524ca895366cf60d5e7f1744fe857ff134e0d315d214c4c34eafd1d892a84
-// Snapshot id e08fca7f-b22b-4106-8551-433650c6c6c5 (prev a2a247fd-54d6-466a-ae2e-9784445d2bf6); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0069 (70 files), run/chain-chore-5 commit 1, snapshot 0069_snapshot.json sha256 b5e84039ca89bc924e82e3e1a0e4981cbc1926e92e64d875aa651ae3e7adffbd
+// Snapshot id 039e1d3f-699b-447e-829a-03d75ce81ad0 (prev 4479c271-1953-4382-8119-233416a0e409); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0067 (68 files), branch run/console-chore-1 at commit 9 (SPEC-0005 console chore 1, addendum 3, D — migration 0067, the seat reads the settlements), snapshot 0067_snapshot.json sha256 c27524ca895366cf60d5e7f1744fe857ff134e0d315d214c4c34eafd1d892a84.
-  40 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
+  Fiamora schema as built — migrations 0000–0069 (70 files), run/chain-chore-5 commit 1, snapshot 0069_snapshot.json sha256 b5e84039ca89bc924e82e3e1a0e4981cbc1926e92e64d875aa651ae3e7adffbd.
+  41 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
   Append-only by grant (SELECT, INSERT only): events, verdicts, ledger_entries, chain_evidence, chain_holdings_events, chain_events.
@@ -964,6 +964,33 @@ Table chain_issuer_accounts {
   '''
 }
 
+Table chain_job_acts {
+  id uuid [pk, default: `gen_random_uuid()`]
+  tenant_id uuid [not null]
+  job_id uuid [not null]
+  act text [not null]
+  retried_as uuid [unique]
+  by_user_id uuid [not null]
+  reason text [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  Indexes {
+    (tenant_id, job_id) [unique, name: 'chain_job_acts_job_key']
+    tenant_id [name: 'chain_job_acts_tenant_idx']
+  }
+
+  Note: '''
+  Created: migration 0069 (key on chain_jobs: 0068).
+  CHECK constraints:
+    - chain_job_acts_act_check: "chain_job_acts"."act" in ('retry', 'retire')
+    - chain_job_acts_retried_as_matches_act: ("chain_job_acts"."act" = 'retry') = ("chain_job_acts"."retried_as" is not null)
+    - chain_job_acts_reason_floor: length(btrim("chain_job_acts"."reason")) >= 10
+  RLS: E+F (0069).
+  Policies: chain_job_acts_tenant_isolation: FOR SELECT TO fiamora_app — the house's tenant policy, SELECT because SELECT is all the app holds; chain_job_acts_platform_seat_read (0069): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat — a retired or retried job reads by its act.
+  Grants — fiamora_app: S (0069) — written by the two definer doors alone, platform_retry_job and platform_retire_job; never by grant; fiamora_chain: NOTHING (0069) — the gateway never reads an act.
+  '''
+}
+
 Table chain_jobs {
   id uuid [pk, default: `gen_random_uuid()`]
   tenant_id uuid [not null]
@@ -981,6 +1008,7 @@ Table chain_jobs {
   created_at "timestamp with time zone" [not null, default: `now()`]
 
   Indexes {
+    (tenant_id, id) [unique, name: 'chain_jobs_tenant_id_key']
     tenant_id [name: 'chain_jobs_tenant_idx']
     settlement_id [name: 'chain_jobs_settlement_idx']
     (state, next_attempt_at) [name: 'chain_jobs_state_idx']
@@ -1242,6 +1270,10 @@ Ref chain_investor_accounts_tenant_id_tenants_id_fk: chain_investor_accounts.ten
 Ref chain_investor_accounts_tenant_participation_fk: chain_investor_accounts.(tenant_id, participation_id) > participations.(tenant_id, id)
 Ref chain_issuer_accounts_tenant_id_tenants_id_fk: chain_issuer_accounts.tenant_id > tenants.id
 Ref chain_issuer_accounts_tenant_entity_fk: chain_issuer_accounts.(tenant_id, legal_entity_id) > legal_entities.(tenant_id, id)
+Ref chain_job_acts_tenant_id_tenants_id_fk: chain_job_acts.tenant_id > tenants.id
+Ref chain_job_acts_by_user_id_users_id_fk: chain_job_acts.by_user_id > users.id
+Ref chain_job_acts_tenant_job_fk: chain_job_acts.(tenant_id, job_id) > chain_jobs.(tenant_id, id)
+Ref chain_job_acts_tenant_retried_as_fk: chain_job_acts.(tenant_id, retried_as) > chain_jobs.(tenant_id, id)
 Ref chain_jobs_tenant_id_tenants_id_fk: chain_jobs.tenant_id > tenants.id
 Ref chain_jobs_tenant_settlement_fk: chain_jobs.(tenant_id, settlement_id) > chain_settlements.(tenant_id, id)
 Ref chain_mediation_hands_tenant_id_tenants_id_fk: chain_mediation_hands.tenant_id > tenants.id

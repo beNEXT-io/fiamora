@@ -2383,6 +2383,14 @@ export const chainJobs = pgTable(
   },
   (t) => [
     index("chain_jobs_tenant_idx").on(t.tenantId),
+    /**
+     * SAME-TENANT BY KEY FOR WHAT POINTS HERE (ADR-0015; chain chore 5, the
+     * reading's F2). Logically redundant beside the primary key; it exists so
+     * `chain_job_acts` can name a job — and the job a retry made — by
+     * `(tenant_id, id)`, and so never another tenant's. A constraint, not a
+     * column or a grant: the worker's table is otherwise as it was.
+     */
+    unique("chain_jobs_tenant_id_key").on(t.tenantId, t.id),
     /** The lookup ruling 38 adds: settlement id → the tenant that holds it. */
     index("chain_jobs_settlement_idx").on(t.settlementId),
     /**
@@ -2515,6 +2523,73 @@ export const chainMediationHands = pgTable(
       "chain_mediation_hands_datum_matches_kind",
       sql`(${t.kind} = 'hold' and ${t.until} is not null and ${t.verdictId} is null) or (${t.kind} = 'decision' and ${t.verdictId} is not null and ${t.until} is null)`,
     ),
+  ],
+);
+
+/**
+ * A PLATFORM SEAT'S ACT ON A STOPPED JOB — SPEC-0005 chain chore 5, the
+ * founder's rulings 5.2 (a) and 5.3 (a), migration 0068.
+ *
+ * One row per act: *retry* — the gateway runs the job again as a NEW row of the
+ * same kind and reference, `retried_as` naming it — or *retire* — the job set
+ * aside for good. Who acted (a person holding a live platform seat), when, and
+ * why, at the seats' floor.
+ *
+ * WHY A RECORD BESIDE THE JOB AND NOT A NEW STATE. `chain_jobs` is the worker's
+ * table: the app holds SELECT and INSERT on it and no UPDATE, and the
+ * idempotency key's docblock says why — *UPDATE … hands the producer the power
+ * to rewrite the worker's own state.* So nothing here touches a job's row: a
+ * retired job stays `failed` with no retry, which the worker never claims, and
+ * reads *retired* wherever a person looks because this row stands beside it; a
+ * retried job is a fresh row the idempotency index admits exactly because the
+ * stopped one is `failed`.
+ *
+ * WRITTEN BY TWO DOORS ALONE — `platform_retry_job` and `platform_retire_job`,
+ * SECURITY DEFINER in `platform_seat_held()`'s shape. The app holds SELECT and
+ * nothing else; the chain role holds nothing. ONE ACT PER JOB (`…_job_key`): a
+ * retired job is final, and a retried one is retried once — its new row is a
+ * job of its own, with its own fate.
+ *
+ * `chain`'s table (the reading's F4): an act on `chain`'s outbox, read beside
+ * each job by the seam.
+ */
+export const chainJobActs = pgTable(
+  "chain_job_acts",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    jobId: uuid("job_id").notNull(),
+    act: text("act", { enum: ["retry", "retire"] }).notNull(),
+    /** The job a retry made — present exactly on a retry. */
+    retriedAs: uuid("retried_as"),
+    /** The person who acted: a live platform seat's holder, `app.user_id` at the door. */
+    byUserId: uuid("by_user_id")
+      .notNull()
+      .references(() => users.id),
+    reason: text("reason").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("chain_job_acts_tenant_idx").on(t.tenantId),
+    /** ONE ACT PER JOB — and the seam's read beside each job, by its key. */
+    unique("chain_job_acts_job_key").on(t.tenantId, t.jobId),
+    /** One copy is one act's. */
+    unique("chain_job_acts_retried_as_key").on(t.retriedAs),
+    foreignKey({
+      columns: [t.tenantId, t.jobId],
+      foreignColumns: [chainJobs.tenantId, chainJobs.id],
+      name: "chain_job_acts_tenant_job_fk",
+    }),
+    foreignKey({
+      columns: [t.tenantId, t.retriedAs],
+      foreignColumns: [chainJobs.tenantId, chainJobs.id],
+      name: "chain_job_acts_tenant_retried_as_fk",
+    }),
+    check("chain_job_acts_act_check", sql`${t.act} in ('retry', 'retire')`),
+    /** A retry names its new job; a retirement names none. */
+    check("chain_job_acts_retried_as_matches_act", sql`(${t.act} = 'retry') = (${t.retriedAs} is not null)`),
+    /** The seats' floor (`REASON_FLOOR`, ten characters), held by the table as well as the doors. */
+    check("chain_job_acts_reason_floor", sql`length(btrim(${t.reason})) >= 10`),
   ],
 );
 

@@ -8,7 +8,7 @@ boundaries are enforced now so extraction later is mechanical.
 | `platform/`   | Platform App (TS)         | tenants, users, memberships, marketplaces, legal_entities, assets, offerings, invitations, participations, orders, seats, referrals, decisions, holds, exceptions, attestations, seat_invitations, asset_policies, platform_seats, operator_invitations |
 | `ledger/`     | Financial Core (Rust)     | events, ledger_accounts, ledger_entries        |
 | `compliance/` | Compliance Engine (Rust)  | rulesets, verdicts, kyc_cases                  |
-| `chain/`      | Custody & Chain Gateway   | chain_assets, chain_issuer_accounts, chain_investor_accounts, chain_settlements, chain_settlement_legs, chain_holdings_events, chain_jobs, chain_evidence, chain_asset_seats, chain_service_status, chain_watcher_cursor, chain_mediation_hands |
+| `chain/`      | Custody & Chain Gateway   | chain_assets, chain_issuer_accounts, chain_investor_accounts, chain_settlements, chain_settlement_legs, chain_holdings_events, chain_jobs, chain_evidence, chain_asset_seats, chain_service_status, chain_watcher_cursor, chain_mediation_hands, chain_job_acts |
 
 The table lists what EXISTS, not what is planned. ADR-0014 dropped the seven
 tables nothing wrote to — `orders`, `verdicts`, `kyc_cases`,
@@ -38,6 +38,12 @@ the outbox and the app holds INSERT on it (SPEC-0004 C21 as amended by PR 2) —
 intent is the app's to record. Everything chain-derived is written by the
 watcher alone (C23), and the grant matrix is what enforces that rather than
 this paragraph.
+
+**`chain_job_acts` is `chain`'s, and the app never writes it** (SPEC-0005 chain
+chore 5, 0069). It records a platform seat's act on a stopped job — *retry* or
+*retire* — beside the job, because the app holds no UPDATE on the worker's
+table and must not. Two SECURITY DEFINER doors write it; the seam calls them,
+and `platform`'s console acts call the seam.
 
 **`seats` is `platform`'s; `chain_asset_seats` is `chain`'s, and they are
 different things.** A seat is a person's power on one asset — issuer, mediator
