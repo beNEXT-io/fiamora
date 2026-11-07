@@ -932,6 +932,13 @@ describe("console chore 1 — listJobs' size and counts, listJobSubjects, the se
  * alone, the column left empty — both roads the seam takes. Harbour's affirm
  * failed with no retry: the stopped job the first row names. Under the gate
  * alone, where a chain half can be planted.
+ *
+ * THE REVIEW OF ADDENDUM 3 (rules 15, 16): Six also holds a `mediate` whose
+ * reference is no uuid, its settlement column empty — the case the seam's uuid
+ * guard exists for, which went unwatched until here (M49 stayed green). And
+ * Seven, another operator, holds a job whose `domain_ref` names Six's Harbour
+ * settlement — no key stops it — the decoy for both operator pins: the name
+ * and the search are the job's own operator's settlement, or nothing.
  */
 describe.runIf(UNDER_GATE)("console chore 1, addendum 3, D (0067) — each settlement named by its own asset; the search by an asset's name finds its settlements", () => {
   const SIX = id("0001", "06");
@@ -940,9 +947,18 @@ describe.runIf(UNDER_GATE)("console chore 1, addendum 3, D (0067) — each settl
   const OAK = { asset: id("0004", "06"), settlement: id("0006", "06"), name: "R1a Console Six Oak Notes" };
   const HARBOUR = { asset: id("0004", "07"), settlement: id("0006", "07"), name: "R1a Console Six Harbour Bonds" };
   const VERDICT = id("0007", "06");
+  const SEVEN = id("0001", "07");
+  const SLUG_SEVEN = "r1a-console-cc1-seven";
+  /** A reference that is no uuid, on a kind that keys on its settlement — the uuid guard's case. */
+  const NOT_A_UUID = "r1a-console-six";
 
   beforeAll(async () => {
-    await owner.query(`insert into tenants (id, name, slug) values ($1, 'R1a Console Six Ltd', $2)`, [SIX, SLUG_SIX]);
+    await owner.query(`insert into tenants (id, name, slug) values ($1, 'R1a Console Six Ltd', $2), ($3, 'R1a Console Seven Ltd', $4)`, [
+      SIX,
+      SLUG_SIX,
+      SEVEN,
+      SLUG_SEVEN,
+    ]);
     await owner.query(
       `insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref) values ($1, $2, 'R1a Console Six Issuer Ltd', 'company', 'GB', 'C0A501E6')`,
       [SIX_ENTITY, SIX],
@@ -969,8 +985,10 @@ describe.runIf(UNDER_GATE)("console chore 1, addendum 3, D (0067) — each settl
       `insert into chain_jobs (tenant_id, kind, domain_ref, state, next_attempt_at, settlement_id, created_at) values
          ($1, 'tokenize', $2, 'done', null, null, now() - interval '3 hours'),
          ($1, 'mediate', $3, 'done', null, $4, now() - interval '2 hours'),
-         ($1, 'affirm', $5, 'failed', null, null, now() - interval '1 hour')`,
-      [SIX, OAK.asset, `${OAK.settlement}:${VERDICT}`, OAK.settlement, `${HARBOUR.settlement}:issuer`],
+         ($1, 'affirm', $5, 'failed', null, null, now() - interval '1 hour'),
+         ($1, 'mediate', $6, 'done', null, null, now() - interval '4 hours'),
+         ($7, 'affirm', $8, 'done', null, null, now() - interval '5 hours')`,
+      [SIX, OAK.asset, `${OAK.settlement}:${VERDICT}`, OAK.settlement, `${HARBOUR.settlement}:issuer`, `${NOT_A_UUID}:verdict`, SEVEN, `${HARBOUR.settlement}:investor`],
     );
   });
 
@@ -988,6 +1006,8 @@ describe.runIf(UNDER_GATE)("console chore 1, addendum 3, D (0067) — each settl
       ["affirm", HARBOUR.name],
       ["mediate", OAK.name],
       ["tokenize", null],
+      // The reference that is no uuid: a settlement the seam cannot key, so nothing named — and no cast raised.
+      ["mediate", null],
     ]);
     expect(jobs.headline.oldest).toMatchObject({ kind: "affirm", standing: "stopped", about: { kind: "settlement", id: HARBOUR.settlement, assetName: HARBOUR.name } });
   });
@@ -998,5 +1018,16 @@ describe.runIf(UNDER_GATE)("console chore 1, addendum 3, D (0067) — each settl
     expect(await subjects("six oak")).toEqual([OAK.asset, OAK.settlement].sort());
     const jobs = await listJobs(PERSON.sam, { operatorSlug: SLUG_SIX, q: "harbour", page: 1 });
     expect(jobs.rows.map((job) => job.domainRef)).toEqual([`${HARBOUR.settlement}:issuer`]);
+  });
+
+  it("THE REVIEW (rules 15, 16): a reference that is no uuid reads as an unnamed settlement, never a raised cast; another operator's job naming Six's settlement is named nothing and found by no search of Six's asset", async () => {
+    const six = await listJobSubjects(PERSON.sam, { operatorSlug: SLUG_SIX, attention: false, page: 1 });
+    expect(six.rows.find((row) => row.subject === NOT_A_UUID)?.about).toEqual({ kind: "settlement", id: NOT_A_UUID, assetName: null });
+    // SEVEN'S DECOY: its reference names Harbour's settlement, which is Six's — so it names nothing here.
+    const seven = await listJobs(PERSON.sam, { operatorSlug: SLUG_SEVEN, page: 1 });
+    expect(seven.rows.map((job) => job.about)).toEqual([{ kind: "settlement", id: HARBOUR.settlement, assetName: null }]);
+    // EVERY OPERATOR SEARCHED BY HARBOUR'S NAME: Six's settlement alone — never Seven's subject of the same text.
+    const searched = await listJobSubjects(PERSON.sam, { q: "six harbour", attention: false, page: 1 });
+    expect(searched.rows.map((row) => [row.tenantId, row.subject])).toEqual([[SIX, HARBOUR.settlement]]);
   });
 });

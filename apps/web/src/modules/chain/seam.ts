@@ -479,9 +479,12 @@ const SETTLEMENT_ASSET = sql`(select ca.asset_id
 /**
  * THE SETTLEMENTS ON THE ASSETS A NAME MATCHED (addendum 3, D): asked ONCE for the whole read — an uncorrelated list
  * the planner hashes — never a settlement's asset per job. The ids are `assets.id`s `platform` read, so the cast holds.
+ * KEYED BY OPERATOR AND ID, as `SETTLEMENT_ASSET` pins its read (the review of addendum 3): `settlement_id` carries a
+ * same-tenant key, but a `domain_ref` carries none, so a job whose reference names another operator's settlement
+ * matches nothing — the search and the name say the same of it.
  */
 const ON_SETTLEMENTS_OF = (assetIds: readonly string[]) =>
-  sql`${SETTLEMENT_OF_JOB} in (select s.id from chain_settlements s
+  sql`(${chainJobs.tenantId}, ${SETTLEMENT_OF_JOB}) in (select s.tenant_id, s.id from chain_settlements s
     join chain_assets ca on ca.tenant_id = s.tenant_id and ca.id = s.chain_asset_id
     where ca.asset_id = any(${sql.param([...assetIds])}::uuid[]))`;
 
