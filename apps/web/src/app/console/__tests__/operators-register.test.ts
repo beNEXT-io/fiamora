@@ -271,6 +271,7 @@ const NONE: JobCounts = {
   doneSubjects: 0,
   lastAt: null,
   lastDoneAt: null,
+  nextRetryAt: null,
   oldest: null,
 };
 const withCounts = (read: Omit<ConsoleJobs, "headline" | "shown" | "filtered">): ConsoleJobs => ({ ...read, headline: { counts: NONE, oldest: null }, shown: NONE, filtered: NONE });
@@ -313,7 +314,7 @@ describe("R1b — the review's two cuts and one filter, said where they are made
     const since = at("2026-09-26T13:02:47.000Z");
     const recovery = {
       counts: { ...NONE, jobs: 3, done: 2, stopped: 1, subjects: 2, stoppedSubjects: 1, personSubjects: 1, lastAt: at("2026-09-26T13:05:00.000Z") },
-      oldest: { about: { kind: "settlement" as const, id: "616752de-0000-4000-8000-000000000001" }, operator: null, standing: "stopped" as const, since },
+      oldest: { about: { kind: "settlement" as const, id: "616752de-0000-4000-8000-000000000001" }, operator: null, kind: "affirm", standing: "stopped" as const, since },
     };
     const view = operatorPageView(page(recovery));
     const line = "line" in view.jobs ? view.jobs.line : [];
@@ -367,31 +368,35 @@ describe("R1c, stop 1 — Subject, State, the heading's two numbers, the fifth f
     expect([...JOBS_WORDS.columns]).toEqual(["Operator", "Kind", "Subject", "State", "Last attempt", "Created"]);
   });
 
-  it("the Subject — an asset by its name, a settlement by its first eight, an order and a participation by their word; the whole reference on hover; a link to the jobs about it, never into the operator", () => {
+  it("the Subject, stacked (addendum 3, C) — an asset's name over *asset*; a settlement, an order, a participation — and an asset the console could not name — by its word and first eight over its word; the whole reference on hover; a link to the jobs about it, never into the operator", () => {
     const mediate = jobRowView(
       job(1, { kind: "mediate", domainRef: `${SETTLEMENT}:${VERDICT}`, settlementId: SETTLEMENT, subject: SETTLEMENT, about: { kind: "settlement", id: SETTLEMENT } }),
       null,
     );
-    expect(mediate.subject).toEqual({ text: "4835d184…", title: `${SETTLEMENT}:${VERDICT}`, href: `/console/jobs?subject=${SETTLEMENT}` });
+    expect(mediate.subject).toEqual({ text: "settlement 4835d184…", beneath: "settlement", title: `${SETTLEMENT}:${VERDICT}`, href: `/console/jobs?subject=${SETTLEMENT}` });
     const tokenize = jobRowView(job(2, { kind: "tokenize", domainRef: ASSET, subject: ASSET, about: { kind: "asset", id: ASSET, name: "Riverside Loan Notes" } }), null);
-    expect(tokenize.subject).toEqual({ text: "Riverside Loan Notes", title: ASSET, href: `/console/jobs?subject=${ASSET}` });
-    // An asset the console could not name: its first eight, never a blank cell.
-    expect(jobRowView(job(3, { kind: "tokenize", domainRef: ASSET, subject: ASSET, about: { kind: "asset", id: ASSET, name: null } }), null).subject.text).toBe("a55e7000…");
-    expect(jobRowView(job(4), null).subject.text).toBe("order c0b105e0…");
+    expect(tokenize.subject).toEqual({ text: "Riverside Loan Notes", beneath: "asset", title: ASSET, href: `/console/jobs?subject=${ASSET}` });
+    // An asset the console could not name: its word and first eight, never a blank cell.
+    expect(jobRowView(job(3, { kind: "tokenize", domainRef: ASSET, subject: ASSET, about: { kind: "asset", id: ASSET, name: null } }), null).subject.text).toBe("asset a55e7000…");
+    expect(jobRowView(job(4), null).subject).toMatchObject({ text: "order c0b105e0…", beneath: "order" });
     const provision = job(5, { kind: "provision_investor_account", about: { kind: "participation", id: "9a271c10-0000-4000-8000-000000000001" } });
-    expect(jobRowView(provision, null).subject.text).toBe("participation 9a271c10…");
+    expect(jobRowView(provision, null).subject).toMatchObject({ text: "participation 9a271c10…", beneath: "participation" });
     expect(mediate.subject.href.startsWith("/o/")).toBe(false);
   });
 
-  it("the State — a failing job's retry clock folded in, to the second, amber; the attempts said only where more than one; every other standing its own words", () => {
+  it("the State in ONE WORD (addendum 3, C) — amber for stopped and waiting alone; *after ⟨N⟩ attempts* beneath only where more than one; the retry's clock not in every job's row", () => {
     const failing = job(6, { standing: "failed", nextAttemptAt: at("2026-11-06T14:03:20.000Z"), lastError: "NodeUnreachable" });
-    expect(jobRowView(failing, null).state).toEqual({ text: "failed — retry at 14:03:20 UTC", tone: "amber" });
-    expect(jobRowView({ ...failing, attempts: 3 }, null).state.text).toBe("failed — retry at 14:03:20 UTC, 3 attempts");
-    expect(jobRowView(job(7, { standing: "awaiting" }), null).state).toEqual({ text: "awaiting a mediator", tone: "amber" });
-    expect(jobRowView(job(8, { standing: "decided" }), null).state).toEqual({ text: "stepped aside — decided", tone: "plain" });
+    expect(jobRowView(failing, null).state).toEqual({ text: "failing", tone: "plain" });
+    expect(jobRowView({ ...failing, attempts: 3 }, null).beneath).toEqual([
+      { text: "after 3 attempts", tone: "muted" },
+      { text: "NodeUnreachable", tone: "plain" },
+    ]);
+    expect(jobRowView(job(7, { standing: "awaiting" }), null).state).toEqual({ text: "waiting", tone: "amber" });
+    expect(jobRowView(job(8, { standing: "decided" }), null).state).toEqual({ text: "decided", tone: "plain" });
     expect(jobRowView(job(9, { standing: "queued" }), null).state.text).toBe("queued");
-    expect(jobRowView(job(10, { standing: "stopped" }), null).state).toEqual({ text: "failed — no retry scheduled", tone: "amber" });
-    expect(jobRowView(job(11, { attempts: 12 }), null).state).toEqual({ text: "done after 12 attempts", tone: "plain" });
+    expect(jobRowView(job(10, { standing: "stopped" }), null).state).toEqual({ text: "stopped", tone: "amber" });
+    expect(jobRowView(job(11, { attempts: 12 }), null)).toMatchObject({ state: { text: "done", tone: "plain" }, beneath: [{ text: "after 12 attempts", tone: "muted" }] });
+    expect(jobRowView(job(12), null).beneath, "once: nothing beneath").toEqual([]);
     expect(Object.keys(jobRowView(failing, null))).not.toContain("nextAttempt");
   });
 

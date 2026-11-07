@@ -78,7 +78,7 @@ import {
   platformCard,
   queueCard,
   shortReference,
-  subjectText,
+  subjectCell,
   jobKindWords,
   jobsOnSettlements,
   tokenisationWords,
@@ -3422,7 +3422,7 @@ describe("R1b — the gateway card in the founder's sentences, each form he drew
   });
 });
 
-describe("R1b — the queue card's six rows, as the founder drew them (stop 2; ruling 3; addendum 1, F, G, H)", () => {
+describe("R1b — the queue card's seven rows, as the founder drew them (stop 2; ruling 3; addendum 1, F, G, H; console chore 1, addendum 3, A)", () => {
   const NOW = new Date("2026-11-03T14:44:20.000Z");
   const queue = (overrides: Partial<QueueAcross> = {}): QueueAcross => ({
     queued: 0,
@@ -3436,11 +3436,12 @@ describe("R1b — the queue card's six rows, as the founder drew them (stop 2; r
     ...overrides,
   });
 
-  it("a quiet platform — his first drawing, word for word", () => {
+  it("a quiet platform — his first drawing, word for word, and the stopped row at zero: *nothing stopped*, no link", () => {
     expect(queueCard(queue(), NOW)).toEqual([
       { label: "queued", number: "0", amber: false, says: "waiting for the gateway", link: null },
       { label: "running", number: "0", amber: false, says: "being processed now", link: null },
       { label: "failed", number: "0", amber: false, says: "will be retried automatically", link: null },
+      { label: "stopped", number: "0", amber: false, says: "nothing stopped", link: null },
       { label: "awaiting a mediator", number: "0", amber: false, says: "the gateway is waiting for a person's decision", link: null },
       { label: "oldest queued", number: "—", amber: false, says: "nothing queued", link: null },
       { label: "failures, last 24 h", number: "0", amber: false, says: "jobs that failed at least once, retried or not", link: null },
@@ -3464,6 +3465,7 @@ describe("R1b — the queue card's six rows, as the founder drew them (stop 2; r
       { label: "queued", number: "7", amber: false, says: "waiting for the gateway", link: null },
       { label: "running", number: "1", amber: false, says: "being processed now", link: null },
       { label: "failed", number: "2", amber: true, says: "will be retried automatically — next in 4 min 50 s", link: null },
+      { label: "stopped", number: "0", amber: false, says: "nothing stopped", link: null },
       { label: "awaiting a mediator", number: "1", amber: false, says: "the gateway is waiting for a person's decision", link: null },
       { label: "oldest queued", number: "—", amber: false, says: "3 min 12 s ago, at 3 Nov 2026, 14:41:08 UTC", link: null },
       {
@@ -3490,22 +3492,25 @@ describe("R1b — the queue card's six rows, as the founder drew them (stop 2; r
     );
   });
 
-  it("console chore 1 (P2; addendum 1, G): a job stopped — *· 1 stopped* amber beside the failing count, the clause, the row amber, the way to exactly their list; his database's row; with a retry failing too, both said", () => {
-    expect(queueCard(queue({ stopped: 1 }), NOW).find((row) => row.label === "failed")).toEqual({
-      label: "failed",
-      number: "0",
-      amber: true,
-      aside: "· 1 stopped",
-      says: "will be retried automatically · 1 failed with no retry scheduled — a person's to look at",
-      link: { text: "see the jobs", href: "/console/jobs?view=jobs&state=stopped" },
-    });
-    expect(queueCard(queue({ stopped: 2, failed: 1, nextRetryAt: new Date(NOW.getTime() + 290_000) }), NOW).find((row) => row.label === "failed")).toMatchObject({
-      number: "1",
-      aside: "· 2 stopped",
-      says: "will be retried automatically — next in 4 min 50 s · 2 failed with no retry scheduled — a person's to look at",
-    });
-    // None stopped: R1b's row, word for word — no aside at all.
-    expect(Object.keys(queueCard(queue({ failed: 1 }), NOW).find((row) => row.label === "failed") ?? {})).not.toContain("aside");
+  it("addendum 3, A: his database — the failed row R1b's, word for word, never a stopped job's; STOPPED a row of its own beneath it, amber, the way to exactly their list; with a retry failing too, each said in its own row", () => {
+    const his = queueCard(queue({ stopped: 1 }), NOW);
+    expect(his.slice(2, 4)).toEqual([
+      { label: "failed", number: "0", amber: false, says: "will be retried automatically", link: null },
+      {
+        label: "stopped",
+        number: "1",
+        amber: true,
+        says: "failed and will not be retried — needs a person",
+        link: { text: "see the jobs", href: "/console/jobs?view=jobs&state=stopped" },
+      },
+    ]);
+    const both = queueCard(queue({ stopped: 2, failed: 1, nextRetryAt: new Date(NOW.getTime() + 290_000) }), NOW);
+    expect(both.slice(2, 4).map((row) => [row.label, row.number, row.amber, row.says])).toEqual([
+      ["failed", "1", true, "will be retried automatically — next in 4 min 50 s"],
+      ["stopped", "2", true, "failed and will not be retried — needs a person"],
+    ]);
+    // A FAILED ROW KNOWS NOTHING OF THE STOPPED: no aside, no clause, no link — the card row has no such field.
+    expect(Object.keys(both[2] ?? {}).sort()).toEqual(["amber", "label", "link", "number", "says"]);
   });
 
   it("its words, by name", () => {
@@ -3516,7 +3521,9 @@ describe("R1b — the queue card's six rows, as the founder drew them (stop 2; r
       runningSays: "being processed now",
       failed: "failed",
       failedSays: "will be retried automatically",
-      stoppedSays: "failed with no retry scheduled — a person's to look at",
+      stopped: "stopped",
+      stoppedSays: "failed and will not be retried — needs a person",
+      nothingStopped: "nothing stopped",
       awaiting: "awaiting a mediator",
       awaitingSays: "the gateway is waiting for a person's decision",
       oldest: "oldest queued",
@@ -3587,13 +3594,13 @@ describe("R1b — who created an operator, four ways, by the event's payload (st
     expect(createdCell(operatorRow({ created: { kind: "none" } }))).toEqual({ lines: [], beneath: ["before the console"] });
   });
 
-  it("subjectText — an asset by its name, else its first eight; a settlement by its first eight; an order and a participation by their word (R1c, stop 1 (a))", () => {
+  it("subjectCell — the name a person knows over what it is (R1c, stop 1 (a); console chore 1, addendum 3, C): an asset's name over *asset*; else the word and first eight over the word", () => {
     const id = "4835d184-0000-4000-8000-000000000001";
-    expect(subjectText({ kind: "asset", id, name: "Riverside Loan Notes" })).toBe("Riverside Loan Notes");
-    expect(subjectText({ kind: "asset", id, name: null })).toBe("4835d184…");
-    expect(subjectText({ kind: "settlement", id })).toBe("4835d184…");
-    expect(subjectText({ kind: "order", id })).toBe("order 4835d184…");
-    expect(subjectText({ kind: "participation", id })).toBe("participation 4835d184…");
+    expect(subjectCell({ kind: "asset", id, name: "Riverside Loan Notes" })).toEqual({ text: "Riverside Loan Notes", beneath: "asset" });
+    expect(subjectCell({ kind: "asset", id, name: null })).toEqual({ text: "asset 4835d184…", beneath: "asset" });
+    expect(subjectCell({ kind: "settlement", id })).toEqual({ text: "settlement 4835d184…", beneath: "settlement" });
+    expect(subjectCell({ kind: "order", id })).toEqual({ text: "order 4835d184…", beneath: "order" });
+    expect(subjectCell({ kind: "participation", id })).toEqual({ text: "participation 4835d184…", beneath: "participation" });
   });
 
   it("jobsOnSettlements — the awaiting heading's two numbers (R1c, stop 1 (d))", () => {
@@ -3734,7 +3741,7 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
     });
   });
 
-  it("the jobs page (console chore 1) — its three views, its standings with stopped told apart, its three tables' columns, the words of its sentence and its empty page", () => {
+  it("the jobs page (console chore 1; addendum 3) — its three views, its standing links' longer words, a state in one word, its three tables' columns, its three rows' words and its empty page", () => {
     expect(JOBS_WORDS).toEqual({
       title: "Jobs",
       state: "State:",
@@ -3751,10 +3758,9 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
         failed: "failed, a retry scheduled",
         awaiting: "awaiting a mediator",
         done: "done",
-        decided: "stepped aside — decided",
-        stopped: "failed — no retry scheduled",
       },
       stoppedLink: "stopped",
+      stateWords: { queued: "queued", running: "running", failed: "failing", stopped: "stopped", awaiting: "waiting", decided: "decided", done: "done" },
       kinds: {
         tokenize: "tokenise",
         provision_investor_account: "investor account",
@@ -3770,13 +3776,20 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
       columns: ["Operator", "Kind", "Subject", "State", "Last attempt", "Created"],
       subjectColumns: ["Subject", "Operator", "Chain", "State", "Last"],
       stepColumns: ["Step", "State", "Created", "Last attempt"],
-      retryAt: "failed — retry at",
-      failingRetryAt: "failing — retry at",
-      doneAfter: "done after",
+      after: "after",
       attempts: "attempts",
+      neverAttempted: "never attempted",
+      retryAt: "retry at",
       since: "since",
       decidedMark: "— decided",
       subjectKinds: { settlement: "settlement", asset: "asset", order: "order", participation: "participation" },
+      rows: { person: "needs a person", moving: "moving", done: "done" },
+      nothingWaiting: "nothing is waiting on anyone",
+      willNotRetry: "the gateway will not retry it",
+      forAMediator: "for a mediator to decide the case",
+      waitingForAMediator: "waiting for a mediator",
+      nothingMoving: "nothing queued, running or failing",
+      noneDone: "no job is done yet",
       everySubject: "← every subject",
       subject: "Subject:",
       search: "Search",

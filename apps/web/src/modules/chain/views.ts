@@ -271,6 +271,11 @@ export interface JobCounts {
   /** The last clock among them — a job's last attempt, or its creation where none is recorded. */
   readonly lastAt: Date | null;
   readonly lastDoneAt: Date | null;
+  /**
+   * THE SOONEST RETRY AMONG THE FAILING (console chore 1, addendum 3, B): the jobs page's *moving* row says it, and turns
+   * amber once it has passed unclaimed — the queue card's `nextRetryAt`, over the page's own filter. Null where none fails.
+   */
+  readonly nextRetryAt: Date | null;
   /** The oldest job a person has to answer, by its last clock — its operator, its kind and its subject, unnamed. */
   readonly oldest: {
     tenantId: string;

@@ -16,8 +16,9 @@ import { CONSOLE_PATHS, CONSOLE_WORDS, gatewayCard, platformCard, queueCard } fr
  *     pulse, the watcher, the registers and their two ages — the evidence
  *     page's own rows, each finding amber in its own row (addendum 1, B).
  *   - THE QUEUE across every operator: queued, running, failed with the next
- *     retry, awaiting a mediator, the oldest queued, the failures of the last
- *     24 hours with the way to them.
+ *     retry, stopped — a row of its own (console chore 1, addendum 3, A) —
+ *     awaiting a mediator, the oldest queued, the failures of the last 24
+ *     hours with the way to them.
  *   - THE PLATFORM: operators, assets, marketplaces, people, the live
  *     platform seats and the last operator created, with the way to the
  *     Operators register.

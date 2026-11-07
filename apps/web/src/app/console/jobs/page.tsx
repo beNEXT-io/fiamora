@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
 import { TonedRow } from "@/app/o/_components/toned";
 import { listJobSubjects, listJobs } from "@/modules/platform";
+import { CardRows } from "../_components/card-rows";
 import { consoleAt } from "../_components/console-reads";
 import { CountedLinks } from "../_components/counted-links";
 import { JobsTable, StepsTable, SubjectsTable } from "../_components/jobs-table";
@@ -14,8 +15,9 @@ import { CONSOLE_PATHS, JOBS_WORDS } from "../_components/words";
  * THE CONSOLE'S JOBS (SPEC-0005 R1b, stop 6; addendum 1, G, N; R1c; console
  * chore 1, stops 1–3) — THREE LEVELS, opened only as far as asked:
  *
- *   - THE SENTENCE, the page's first line, always: what needs a person, what
- *     is moving, how much is done and when the last finished;
+ *   - THE THREE ROWS first (addendum 3, B), in the home card's shape: what
+ *     needs a person, what is moving, how much is done and when the last
+ *     finished — at level three the subject's own sentence in their words;
  *   - THE SUBJECTS — *needs attention* (the default) or *every subject* — one
  *     row each, its chain on a line;
  *   - ONE SUBJECT, its own jobs first to last (`?subject=`), from any view.
@@ -73,9 +75,12 @@ export default async function ConsoleJobsPage({
   return (
     <main className="flex flex-col gap-4">
       <h1 className="text-2xl font-semibold tracking-tight">{JOBS_WORDS.title}</h1>
-      <p className="text-sm">
-        <TonedRow row={{ lines: [view.sentence] }} />
-      </p>
+      {view.rows ? <CardRows rows={view.rows} /> : null}
+      {view.sentence ? (
+        <p className="text-sm">
+          <TonedRow row={{ lines: [view.sentence] }} />
+        </p>
+      ) : null}
       {view.views ? <CountedLinks label={JOBS_WORDS.show} links={view.views} /> : null}
       {view.states ? <CountedLinks label={JOBS_WORDS.state} links={view.states} /> : null}
       {view.heading !== null ? <p className="text-sm text-neutral-600">{view.heading}</p> : null}

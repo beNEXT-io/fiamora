@@ -49,9 +49,10 @@ import {
   consoleSeatRevokePath,
   createdBy,
   createdCell,
+  type CardRow,
   jobKindWords,
   jobsOnSettlements,
-  jobsSentence,
+  jobsRows,
   operatorCreatedBanner,
   custodySentence,
   invitationWithdrawnBanner,
@@ -61,8 +62,8 @@ import {
   seatGrantedBanner,
   seatRevokedBanner,
   seatsCountLine,
+  subjectCell,
   subjectSentence,
-  subjectText,
   tokenisationWords,
 } from "./words";
 
@@ -300,34 +301,41 @@ export function jobsHref(state: Partial<JobsState>): string {
 const timeOf = (d: Date): string => `${d.toISOString().slice(11, 19)} UTC`;
 
 /** A CLOCK AS A DATE OVER A TIME (console chore 1, stop 2 (e)), never wrapped mid-clock — the Operators register's Created's shape. */
-const clockCell = (d: Date | null): StackedCell | null => (d === null ? null : { lines: [day(d), timeOf(d)], beneath: [], oneLine: true });
+const clockCell = (d: Date): StackedCell => ({ lines: [day(d), timeOf(d)], beneath: [], oneLine: true });
 
 /** A step's last clock: its last attempt, or its creation where none is recorded (the order's 1 (b); F12). */
 const lastClockOf = (job: Pick<JobRead, "lastAttemptAt" | "createdAt">): Date => job.lastAttemptAt ?? job.createdAt;
 
-/** The standings a person or the gateway still owes — amber where they are drawn. */
-const AMBER: ReadonlySet<JobStanding> = new Set(["stopped", "awaiting", "failed"]);
+/** The standings a person owes — amber where they are drawn, and only they (addendum 3, C). */
+const AMBER: ReadonlySet<JobStanding> = new Set(["stopped", "awaiting"]);
 
-/**
- * A JOB'S STATE IN WORDS (R1c, stop 1 (b); console chore 1, stop 2 (e)) —
- * the retry's clock folded in, and the attempts said only where there were
- * more than one: *done after 12 attempts*; *failed — retry at 14:03:20 UTC, 3
- * attempts*; *failed — no retry scheduled*. Amber where it is a person's or
- * the gateway's still to do.
- */
-function jobStateWords(job: ConsoleJob): ToneLine {
-  const many = job.attempts > 1;
-  const tone = AMBER.has(job.standing) ? "amber" : "plain";
-  if (job.standing === "done") return { text: many ? `${JOBS_WORDS.doneAfter} ${num(job.attempts)} ${JOBS_WORDS.attempts}` : JOBS_WORDS.standings.done, tone };
-  const words = job.standing === "failed" && job.nextAttemptAt !== null ? `${JOBS_WORDS.retryAt} ${timeOf(job.nextAttemptAt)}` : JOBS_WORDS.standings[job.standing];
-  return { text: many ? `${words}, ${num(job.attempts)} ${JOBS_WORDS.attempts}` : words, tone };
-}
+/** A STATE IN ONE WORD (addendum 3, C): *done · stopped · waiting · failing · queued · running* — and *decided* — amber for stopped and waiting. */
+const stateWord = (standing: JobStanding): ToneLine => ({ text: JOBS_WORDS.stateWords[standing], tone: AMBER.has(standing) ? "amber" : "plain" });
 
 /** The error beneath the State: a failure as the gateway wrote it; on a queued row, a wait's reason, muted; nothing on a done one. */
 function errorLine(job: ConsoleJob): ToneLine | null {
   if (job.lastError === null || job.standing === "done") return null;
   if (job.standing === "queued") return { text: `waiting — ${job.lastError}`, tone: "muted" };
   return { text: job.lastError, tone: "plain" };
+}
+
+/**
+ * WHAT LEVEL THREE KEEPS (addendum 3, C) — the detail the registers drop: the
+ * stopped step's clock and *the gateway will not retry it*; the waiting step's
+ * and *waiting for a mediator to decide the case*, both amber; the failing
+ * step's retry, to the second.
+ */
+function stepDetail(job: ConsoleJob): ToneLine[] {
+  switch (job.standing) {
+    case "stopped":
+      return [{ text: `on ${clock(lastClockOf(job))} — ${JOBS_WORDS.willNotRetry}`, tone: "amber" }];
+    case "awaiting":
+      return [{ text: `${JOBS_WORDS.since} ${clock(lastClockOf(job))} — waiting ${JOBS_WORDS.forAMediator}`, tone: "amber" }];
+    case "failed":
+      return job.nextAttemptAt === null ? [] : [{ text: `${JOBS_WORDS.retryAt} ${timeOf(job.nextAttemptAt)}`, tone: "plain" }];
+    default:
+      return [];
+  }
 }
 
 /** One job's row as it draws — the jobs view's and a subject's step alike; the operator, where the page names one, a link to its page. */
@@ -337,30 +345,39 @@ export interface JobRowView {
   /** The kind in words (stop 3). */
   kind: string;
   /**
-   * WHAT THE JOB IS ABOUT (R1c, stop 1 (a)): the asset's name or the
-   * settlement's short reference; the whole reference as the cell's hover
+   * WHAT THE JOB IS ABOUT (R1c, stop 1 (a); addendum 3, C): the name a person
+   * knows over its kind and short id; the whole reference as the cell's hover
    * title; a link to the subject's own jobs — never into the operator (P-4).
    */
-  subject: { text: string; title: string; href: string };
+  subject: { text: string; beneath: string; title: string; href: string };
+  /** The State in one word (addendum 3, C). */
   state: ToneLine;
-  /** The gateway's error beneath the state, as written — only where there is one. */
-  error: ToneLine | null;
-  /** Each clock a date over a time; `null` where none is recorded, which the table draws `—`. */
-  lastAttempt: StackedCell | null;
+  /**
+   * BENEATH THE WORD, ONLY WHAT IS THERE: at level three the stopped, waiting or failing step's detail; *after ⟨N⟩
+   * attempts* where more than one; the gateway's error, as written, where there is one.
+   */
+  beneath: ToneLine[];
+  /** A date over a time; *never attempted* where none is recorded (addendum 3, E). */
+  lastAttempt: StackedCell | string;
   created: StackedCell;
 }
 
-/** A job's row. */
-export function jobRowView(job: ConsoleJob, operator: { name: string; slug: string } | null): JobRowView {
+/** A job's row — `step` for level three's, which keeps its detail (addendum 3, C). */
+export function jobRowView(job: ConsoleJob, operator: { name: string; slug: string } | null, step = false): JobRowView {
+  const error = errorLine(job);
   return {
     key: job.id,
     operator: operator === null ? null : { text: operator.name, href: consoleOperatorPath(operator.slug) },
     kind: jobKindWords(job.kind),
-    subject: { text: subjectText(job.about), title: job.domainRef, href: jobsHref({ subject: job.about.id }) },
-    state: jobStateWords(job),
-    error: errorLine(job),
-    lastAttempt: clockCell(job.lastAttemptAt),
-    created: clockCell(job.createdAt) as StackedCell,
+    subject: { ...subjectCell(job.about), title: job.domainRef, href: jobsHref({ subject: job.about.id }) },
+    state: stateWord(job.standing),
+    beneath: [
+      ...(step ? stepDetail(job) : []),
+      ...(job.attempts > 1 ? [{ text: `${JOBS_WORDS.after} ${num(job.attempts)} ${JOBS_WORDS.attempts}`, tone: "muted" as const }] : []),
+      ...(error === null ? [] : [error]),
+    ],
+    lastAttempt: job.lastAttemptAt === null ? JOBS_WORDS.neverAttempted : clockCell(job.lastAttemptAt),
+    created: clockCell(job.createdAt),
   };
 }
 
@@ -395,7 +412,7 @@ export function chainLine(steps: readonly JobRead[]): ToneLine[] {
             ? { text: `${kind} ${JOBS_WORDS.decidedMark}`, tone: "muted" }
             : step.standing === "failed" && step.nextAttemptAt !== null
               ? { text: `${kind} retry at ${timeOf(step.nextAttemptAt)}`, tone: "plain" }
-              : { text: `${kind} ${JOBS_WORDS.standings[step.standing]}`, tone: "plain" };
+              : { text: `${kind} ${JOBS_WORDS.stateWords[step.standing]}`, tone: "plain" };
     parts.push([mark, ...attempts]);
     i += 1;
   }
@@ -409,57 +426,43 @@ function worstOf(steps: readonly JobRead[]): SubjectStanding {
 }
 
 /**
- * A SUBJECT'S STATE (console chore 1, stop 2 (c)): *awaiting a mediator*,
- * *failed — no retry scheduled*, *failing — retry at ⟨clock⟩* — amber, with
- * *since ⟨clock⟩* beneath: the earliest last clock among the steps that stand
- * so — or *running*, *queued*, *done*.
+ * A SUBJECT'S STATE AND ITS LAST CLOCK (console chore 1, stop 2 (c); addendum
+ * 3, C): the worst step's standing in ONE WORD — *waiting*, *stopped* amber;
+ * *failing*, *running*, *queued*, *done* — nothing beneath it. Its clock: for a
+ * stopped or waiting subject the moment it stopped — the earliest last clock
+ * among the steps that stand so — else its newest.
  */
-export function subjectStateView(steps: readonly JobRead[]): { line: ToneLine; beneath: string | null } {
+export function subjectStateView(steps: readonly JobRead[]): { state: ToneLine; last: Date | null } {
   const worst = worstOf(steps);
-  const standing = steps.filter((step) => step.standing === worst);
-  const since = standing.length === 0 ? null : new Date(Math.min(...standing.map((step) => lastClockOf(step).getTime())));
-  const beneath = since === null ? null : `${JOBS_WORDS.since} ${clockSeconds(since)}`;
-  switch (worst) {
-    case "awaiting":
-    case "stopped":
-      return { line: { text: JOBS_WORDS.standings[worst], tone: "amber" }, beneath };
-    case "failed": {
-      const next = standing.map((step) => step.nextAttemptAt).filter((at): at is Date => at !== null);
-      const soonest = next.length === 0 ? null : new Date(Math.min(...next.map((at) => at.getTime())));
-      return { line: { text: soonest === null ? JOBS_WORDS.standings.failed : `${JOBS_WORDS.failingRetryAt} ${timeOf(soonest)}`, tone: "amber" }, beneath };
-    }
-    default:
-      return { line: { text: JOBS_WORDS.standings[worst], tone: "plain" }, beneath: null };
-  }
+  const clocks = (of: readonly JobRead[]) => of.map((step) => lastClockOf(step).getTime());
+  const person = worst === "stopped" || worst === "awaiting";
+  const from = person ? clocks(steps.filter((step) => step.standing === worst)) : clocks(steps);
+  return { state: stateWord(worst), last: from.length === 0 ? null : new Date(person ? Math.min(...from) : Math.max(...from)) };
 }
 
-/** One subject's row as it draws (stop 2 (c)). */
+/** One subject's row as it draws (stop 2 (c); addendum 3, C): five columns. */
 export interface SubjectRowView {
   key: string;
-  /** Its words — the asset's name, the settlement's first eight, *order ⟨first eight⟩* — a link to its own jobs, its kind beneath. */
-  subject: { text: string; title: string; href: string; kind: string };
+  /** The name a person knows over its kind and short id, a link to its own jobs; the whole id on hover. */
+  subject: { text: string; beneath: string; title: string; href: string };
   operator: { text: string; href: string } | null;
   chain: ToneLine[];
-  state: { line: ToneLine; beneath: string | null };
-  /** Its last clock, one line. */
+  /** One word. */
+  state: ToneLine;
+  /** The one clock, no seconds (the Operators register's rule) — `—` only for a subject with no step, which no read returns. */
   last: string;
 }
 
 /** A subject's row. */
 export function subjectRowView(subject: ConsoleSubject, size: RegisterSize): SubjectRowView {
-  const last = subject.steps.length === 0 ? null : new Date(Math.max(...subject.steps.map((step) => lastClockOf(step).getTime())));
+  const { state, last } = subjectStateView(subject.steps);
   return {
     key: `${subject.tenantId} ${subject.subject}`,
-    subject: {
-      text: subjectText(subject.about),
-      title: subject.subject,
-      href: jobsHref({ subject: subject.subject, size }),
-      kind: JOBS_WORDS.subjectKinds[subject.about.kind],
-    },
+    subject: { ...subjectCell(subject.about), title: subject.subject, href: jobsHref({ subject: subject.subject, size }) },
     operator: subject.operator === null ? null : { text: subject.operator.name, href: consoleOperatorPath(subject.operator.slug) },
     chain: chainLine(subject.steps),
-    state: subjectStateView(subject.steps),
-    last: last === null ? "—" : clockSeconds(last),
+    state,
+    last: last === null ? "—" : clock(last),
   };
 }
 
@@ -471,10 +474,12 @@ export interface CountedLink {
   current: boolean;
 }
 
-/** THE JOBS PAGE, FINISHED (console chore 1, stops 1 and 2): its sentence, its controls, its table at the level asked, its cut. */
+/** THE JOBS PAGE, FINISHED (console chore 1, stops 1 and 2; addendum 3): its rows or its subject's sentence, its controls, its table at the level asked, its cut. */
 export interface JobsView {
-  /** The page's first line, always (stop 2 (a)) — at level three, the subject's own (stop 2 (d)). */
-  sentence: ToneLine[];
+  /** THE THREE ROWS (addendum 3, B) — the operator's whole queue, above the Show row; none at level three. */
+  rows: CardRow[] | null;
+  /** Level three's first line, the subject's own sentence in the rows' words (stop 2 (d); addendum 3, C) — none elsewhere. */
+  sentence: ToneLine[] | null;
   /** The *Show* row (stop 2 (b)), each view's count beside it — none at level three. */
   views: CountedLink[] | null;
   /** The standing links with their counts (stop 1 (d)) — the jobs view's; none at level three. */
@@ -555,7 +560,7 @@ export function jobsView(jobs: JobsRead, state: JobsState, now: Date): JobsView 
     listed > 0 ? null : headline.counts.jobs === 0 ? JOBS_WORDS.none : state.q !== "" ? noSubjectMatches(state.q) : state.view === "attention" ? JOBS_WORDS.nothingNeedsAttention : JOBS_WORDS.none;
   let table: JobsView["table"];
   let cut: CutView | null;
-  let sentence = jobsSentence(headline, now);
+  let sentence: ToneLine[] | null = null;
   if (jobs.level === "subjects") {
     const subjects = jobs.read;
     const none = empty(subjects.rows.length);
@@ -563,14 +568,16 @@ export function jobsView(jobs: JobsRead, state: JobsState, now: Date): JobsView 
     cut = cutView("subjects", pageCutOf(subjects.page, subjects.pageSize, subjects.rows.length, subjects.total), state.size, page);
   } else {
     const listed = jobs.read;
-    const rows = listed.rows.map((job) => jobRowView(job, job.operator));
+    const rows = listed.rows.map((job) => jobRowView(job, job.operator, level3));
     const none = empty(rows.length);
     table = none !== null ? { empty: none } : level3 ? { steps: rows } : { jobs: rows };
     cut = cutView("jobs", pageCutOf(listed.page, listed.pageSize, listed.rows.length, listed.total), state.size, page);
     const first = listed.rows[0];
-    if (level3 && first !== undefined) sentence = subjectSentence(first.about, first.operator, listed.filtered);
+    if (level3 && first !== undefined) sentence = subjectSentence(first.about, first.operator, listed.filtered, now);
   }
   return {
+    // A SUBJECT THE ADDRESS NAMES AND NOTHING MATCHES keeps the rows: there is no subject to say a sentence about.
+    rows: sentence === null ? jobsRows(headline, now) : null,
     sentence,
     views: level3 ? null : views,
     states: level3 ? null : states,

@@ -1,33 +1,66 @@
 import type { ReactNode } from "react";
 import { Table, type TableColumn, stackedCell } from "@/app/o/_components/table";
 import { Toned, TonedRow } from "@/app/o/_components/toned";
+import type { ToneLine } from "@/app/o/_components/words";
 import type { JobRowView, SubjectRowView } from "./views";
 import { JOBS_WORDS } from "./words";
 
-/** A state, its error beneath it as the gateway wrote it — broken where it must, a code with no space in it included. */
+/** A line beneath a State: muted, amber or plain as its tone says — broken where it must, a code with no space in it included. */
+const beneathClass = (line: ToneLine): string =>
+  `[overflow-wrap:anywhere]${line.tone === "muted" ? " text-neutral-600" : line.tone === "amber" ? " text-amber-800" : ""}`;
+
+/** A STATE IN ONE WORD (addendum 3, C), and beneath it only what is there — the step's detail, the attempts, the gateway's error. */
 function stateCell(row: JobRowView): ReactNode {
   return (
     <span key="state" className="flex flex-col">
       <Toned line={row.state} />
-      {row.error === null ? null : (
-        <span className={`[overflow-wrap:anywhere]${row.error.tone === "muted" ? " text-neutral-600" : ""}`}>{row.error.text}</span>
-      )}
+      {row.beneath.map((line, i) => (
+        <span key={`beneath-${i}`} className={beneathClass(line)}>
+          {line.text}
+        </span>
+      ))}
     </span>
   );
 }
 
-/** A clock as a date over a time, never wrapped mid-clock; `—` where none is recorded. */
-const clockOf = (key: string, cell: JobRowView["lastAttempt"]): ReactNode => (cell === null ? "—" : <span key={key}>{stackedCell(cell)}</span>);
+/** A clock as a date over a time, never wrapped mid-clock; *never attempted* where none is recorded (addendum 3, E). */
+const clockOf = (key: string, cell: JobRowView["lastAttempt"]): ReactNode =>
+  typeof cell === "string" ? (
+    <span key={key} className="text-neutral-600">
+      {cell}
+    </span>
+  ) : (
+    <span key={key}>{stackedCell(cell)}</span>
+  );
+
+/** A SUBJECT, STACKED (addendum 3, C) — the Operators register's shape: the name a person knows, a link to its own jobs, the whole id on hover; its kind and short id beneath. */
+const subjectOf = (subject: JobRowView["subject"]): ReactNode => (
+  <span key="subject" className="flex flex-col">
+    <a href={subject.href} title={subject.title} className="underline underline-offset-4">
+      {subject.text}
+    </a>
+    <span className="text-neutral-600">{subject.beneath}</span>
+  </span>
+);
+
+/** An operator's name, a link to its page in the console — never its desk (P-4); `—` where nobody holds it. */
+const operatorOf = (operator: JobRowView["operator"]): ReactNode =>
+  operator === null ? (
+    "—"
+  ) : (
+    <a key="operator" href={operator.href} className="whitespace-nowrap underline underline-offset-4">
+      {operator.text}
+    </a>
+  );
 
 /**
  * EVERY JOB AS A TABLE (SPEC-0005 R1b, stops 5 and 6; R1c, stop 1; console
- * chore 1, stop 2 (e)) — the jobs view's, six columns from eight: the
- * operator, its name holding its line (the column as wide as the longest name
- * on the page); the kind in words; the SUBJECT, the whole reference in its
- * hover title, a link to its own jobs; the STATE, the attempts folded in and
- * said only where more than one, the gateway's error beneath it where there
- * is one; the last attempt and the creation, each a date over a time. The
- * operator a link to its page in the console, never its desk (P-4).
+ * chore 1, stop 2 (e); addendum 3, C) — the jobs view's, six columns: the
+ * operator, its name holding its line; the kind in words; the SUBJECT stacked,
+ * a link to its own jobs; the STATE in one word, *after ⟨N⟩ attempts* beneath
+ * only where more than one and the gateway's error only where there is one;
+ * the last attempt — *never attempted* where none — and the creation, each a
+ * date over a time.
  */
 export function JobsTable({ rows, withOperator }: { rows: readonly JobRowView[]; withOperator: boolean }): ReactNode {
   const labels = withOperator ? JOBS_WORDS.columns : JOBS_WORDS.columns.slice(1);
@@ -38,21 +71,9 @@ export function JobsTable({ rows, withOperator }: { rows: readonly JobRowView[];
       rows={rows.map((row) => ({
         key: row.key,
         cells: [
-          ...(withOperator
-            ? [
-                row.operator === null ? (
-                  "—"
-                ) : (
-                  <a key="operator" href={row.operator.href} className="whitespace-nowrap underline underline-offset-4">
-                    {row.operator.text}
-                  </a>
-                ),
-              ]
-            : []),
+          ...(withOperator ? [operatorOf(row.operator)] : []),
           row.kind,
-          <a key="subject" href={row.subject.href} title={row.subject.title} className="underline underline-offset-4">
-            {row.subject.text}
-          </a>,
+          subjectOf(row.subject),
           stateCell(row),
           clockOf("last", row.lastAttempt),
           clockOf("created", row.created),
@@ -63,10 +84,11 @@ export function JobsTable({ rows, withOperator }: { rows: readonly JobRowView[];
 }
 
 /**
- * ONE SUBJECT'S JOBS, FIRST TO LAST (console chore 1, stop 2 (d)) — level
- * three, four columns: the step in words, its state — a stopped or failing
- * step amber, the gateway's error beneath it as written — its creation and its
- * last attempt, each a date over a time.
+ * ONE SUBJECT'S JOBS, FIRST TO LAST (console chore 1, stop 2 (d); addendum 3,
+ * C) — level three, four columns: the step in words; its State in one word —
+ * the stopped or waiting step amber with its clock and what it means beneath,
+ * the failing step its retry, the gateway's error beneath as written — its
+ * creation and its last attempt, each a date over a time.
  */
 export function StepsTable({ rows }: { rows: readonly JobRowView[] }): ReactNode {
   return (
@@ -81,37 +103,31 @@ export function StepsTable({ rows }: { rows: readonly JobRowView[] }): ReactNode
 }
 
 /**
- * EVERY SUBJECT, ONE ROW EACH (console chore 1, stop 2 (c)) — levels one and
- * two: the subject, a link to its own jobs, its kind beneath; its operator, a
- * link to its page in the console; its CHAIN on a line — the steps first to
- * last, each with its mark; its state, amber with *since* beneath where a
- * person or the gateway still owes it; its last clock, one line.
+ * THE SUBJECTS' FIVE COLUMNS, AT THE FOUNDER'S WIDTHS (addendum 3, C): each
+ * `<col>` Subject 200 · Operator 150 · Chain 330 · State 90 · Last 150 px — the
+ * `Table` adds the cell's own 16 px to the content's width given here — so a
+ * six-step chain holds one line.
+ */
+const SUBJECT_COLUMN_WIDTHS = ["184px", "134px", "314px", "74px", "134px"] as const;
+
+/**
+ * EVERY SUBJECT, ONE ROW EACH (console chore 1, stop 2 (c); addendum 3, C) —
+ * levels one and two: the subject stacked, a link to its own jobs; its
+ * operator, a link to its page in the console; its CHAIN on a line — the steps
+ * first to last, each with its mark; its STATE in one word, amber for stopped
+ * and waiting, nothing beneath; its last clock, one line, no seconds.
  */
 export function SubjectsTable({ rows }: { rows: readonly SubjectRowView[] }): ReactNode {
   return (
     <Table
-      cols={JOBS_WORDS.subjectColumns.map((label) => ({ label }))}
+      cols={JOBS_WORDS.subjectColumns.map((label, i) => ({ label, width: SUBJECT_COLUMN_WIDTHS[i] as string }))}
       rows={rows.map((row) => ({
         key: row.key,
         cells: [
-          <span key="subject" className="flex flex-col">
-            <a href={row.subject.href} title={row.subject.title} className="underline underline-offset-4">
-              {row.subject.text}
-            </a>
-            <span className="text-neutral-600">{row.subject.kind}</span>
-          </span>,
-          row.operator === null ? (
-            "—"
-          ) : (
-            <a key="operator" href={row.operator.href} className="whitespace-nowrap underline underline-offset-4">
-              {row.operator.text}
-            </a>
-          ),
+          subjectOf(row.subject),
+          operatorOf(row.operator),
           <TonedRow key="chain" row={{ lines: [row.chain] }} />,
-          <span key="state" className="flex flex-col">
-            <Toned line={row.state.line} />
-            {row.state.beneath === null ? null : <span className="whitespace-nowrap text-neutral-600">{row.state.beneath}</span>}
-          </span>,
+          <Toned key="state" line={row.state} />,
           <span key="last" className="whitespace-nowrap">
             {row.last}
           </span>,

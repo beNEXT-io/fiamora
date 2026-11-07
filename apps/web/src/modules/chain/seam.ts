@@ -2011,6 +2011,10 @@ export class ChainSeam {
           doneSubjects: sql<string>`count(distinct ${SUBJECT_OF_OPERATOR}) filter (where ${chainJobs.state} = 'done')`,
           lastAt: sql<Date | null>`max(${LAST_CLOCK})`.mapWith(chainJobs.createdAt),
           lastDoneAt: sql<Date | null>`max(${LAST_CLOCK}) filter (where ${chainJobs.state} = 'done')`.mapWith(chainJobs.createdAt),
+          // ADDENDUM 3, B: the soonest retry among the FAILING alone — the queue card's predicate, over this filter.
+          nextRetryAt: sql<Date | null>`min(${chainJobs.nextAttemptAt}) filter (where ${chainJobs.state} = 'failed' and ${chainJobs.nextAttemptAt} is not null)`.mapWith(
+            chainJobs.nextAttemptAt,
+          ),
         })
         .from(chainJobs)
         .where(where);
@@ -2046,6 +2050,7 @@ export class ChainSeam {
         doneSubjects: whole(counted?.doneSubjects),
         lastAt: counted?.lastAt ?? null,
         lastDoneAt: counted?.lastDoneAt ?? null,
+        nextRetryAt: counted?.nextRetryAt ?? null,
         oldest: oldest ?? null,
       };
     });

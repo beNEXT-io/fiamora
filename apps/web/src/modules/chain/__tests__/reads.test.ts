@@ -2080,8 +2080,9 @@ describe("console chore 1: the counts, the subjects, the narrowing and the searc
     await job(T.p, "tokenize", SUBJECT.c, "failed", { created: "1 hour", last: "10 minutes", next: "5 minutes", attempts: 3, error: "NodeUnreachable" });
     // D — a mediate's yield, no hand on anything: awaiting a mediator.
     await job(T.p, "mediate", `${SUBJECT.d}:${VERDICT}`, "failed", { created: "3 hours", last: "2 hours", error: "mediate job yields — a person's hand" });
-    // E — queued, the newest clock of all; F — done, the newest done.
-    await job(T.p, "tokenize", SUBJECT.e, "queued", { created: "5 seconds", attempts: 0 });
+    // E — queued, the newest clock of all; F — done, the newest done. E CARRIES A RETRY CLOCK SOONER THAN C's (addendum 3,
+    // B; rule 16): a `requeue_due` leaves one on a queued row, and a soonest-retry read that lost its FAILING filter takes it.
+    await job(T.p, "tokenize", SUBJECT.e, "queued", { created: "5 seconds", attempts: 0, next: "1 minute" });
     await job(T.p, "provision_investor_account", SUBJECT.f, "done", { created: "11 minutes", last: "10 minutes" });
   });
 
@@ -2136,6 +2137,10 @@ describe("console chore 1: the counts, the subjects, the narrowing and the searc
     expect(Date.now() - counts.lastAt!.getTime()).toBeLessThan(120_000);
     expect(Date.now() - counts.lastDoneAt!.getTime()).toBeGreaterThan(9 * 60_000);
     expect(Date.now() - counts.lastDoneAt!.getTime()).toBeLessThan(12 * 60_000);
+    // THE SOONEST RETRY AMONG THE FAILING (addendum 3, B): C's, five minutes away — never queued E's minute, the decoy.
+    expect(counts.nextRetryAt!.getTime() - Date.now()).toBeGreaterThan(4 * 60_000);
+    expect(counts.nextRetryAt!.getTime() - Date.now()).toBeLessThan(6 * 60_000);
+    expect((await seam.jobCountsAcrossOperators(VIEWER.seated, { ...P, kind: "settle" })).nextRetryAt, "nothing failing under the filter: none").toBeNull();
     // THE OLDEST A PERSON ANSWERS: B's affirm, seven hours stopped (no attempt — its creation), before D's two-hour yield.
     expect(counts.oldest).toMatchObject({ tenantId: T.p, kind: "affirm", subject: SUBJECT.b, standing: "stopped", settlementId: null });
     expect(Date.now() - counts.oldest!.since.getTime()).toBeGreaterThan(6.5 * 3_600_000);

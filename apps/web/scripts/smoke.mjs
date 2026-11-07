@@ -231,6 +231,10 @@ const JOBS = {
   awaiting: sentenceFrom("../src/app/console/_components/words.ts", /^ {4}awaiting: "([^"]+)",$/m),
   stopped: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}stoppedLink: "([^"]+)",$/m),
   failures24h: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}failures24h: "([^"]+)",$/m),
+  // ADDENDUM 3, B: the three rows' words where there is nothing to say — the first row's above all, *nothing is waiting on anyone*.
+  nothingWaiting: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}nothingWaiting: "([^"]+)",$/m),
+  nothingMoving: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}nothingMoving: "([^"]+)",$/m),
+  noneDone: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}noneDone: "([^"]+)",$/m),
 };
 /** The operator invitation's words (R1c, stop 4), read from their homes: the console's, and the chooser's answers. */
 const INVITE = {
@@ -668,11 +672,11 @@ try {
     const ownJobsUrl = `${jobsUrl}?operator=${encodeURIComponent(tenantSlug)}`;
     const ownJobs = await read(ownJobsUrl);
     assert(says(ownJobs, ">No jobs.</p>"), `${ownJobsUrl}: the run's operator, which has no job, is not said to have none`);
-    // ITS SENTENCE IS ITS OWN (stop 2 (a)): the operator's counts, nothing of anyone else's.
-    assert(
-      says(ownJobs, "No subject needs a person.") && says(ownJobs, "Nothing is queued, running or failing. No job is done yet."),
-      `${ownJobsUrl}: the run's operator's sentence is not its own`,
-    );
+    // ITS THREE ROWS ARE ITS OWN (addendum 3, B): the operator's counts, nothing of anyone else's — each row's none-words,
+    // read from their home; the first, *nothing is waiting on anyone*, where every other operator's stopped job would show.
+    for (const none of [JOBS.nothingWaiting, JOBS.nothingMoving, JOBS.noneDone]) {
+      assert(says(ownJobs, none), `${ownJobsUrl}: the run's operator's rows are not its own — no "${none}"`);
+    }
     log("the console's registers read: the run's two newest first under Created, the owner's operator page with no way into its desk, the jobs page");
   }
 

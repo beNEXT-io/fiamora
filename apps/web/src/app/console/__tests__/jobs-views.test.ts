@@ -1,17 +1,18 @@
 /**
  * CONSOLE CHORE 1 — THE JOBS PAGE IN THREE LEVELS, AS THE VIEWS MAKE IT (the
- * order's stops 1–3; the reading, F2, F4–F7, F10, F12; addendum 1, A, D):
- * the sentence in each of its forms, a subject's own sentence, the chain on a
- * line, a subject's state, the *Show* row and the standing links with their
- * counts, the empty page's three lines, the cut with the size choice, the
- * level the address asks for. Pure: the reads are the console's own shape,
- * built here; the founder's database's rows where the order quotes them.
+ * order's stops 1–3; the reading, F2, F4–F7, F10, F12; addendum 1, A, D;
+ * addendum 3, B, C, E): the three rows in each of their forms, a subject's own
+ * sentence in their words, the chain on a line, a state in one word, the
+ * stacked subject, the *Show* row and the standing links with their counts,
+ * the empty page's three lines, the cut with the size choice, the level the
+ * address asks for. Pure: the reads are the console's own shape, built here;
+ * the founder's database's rows where the orders quote them.
  */
 import { describe, expect, it } from "vitest";
 import type { JobCounts, JobRead } from "@/modules/chain";
 import type { ConsoleSubject, ConsoleSubjects, JobsHeadline, JobSubject } from "@/modules/platform";
 import { chainLine, jobRowView, jobsHref, jobsStateOf, jobsView, subjectRowView, subjectStateView } from "../_components/views";
-import { JOBS_WORDS, jobsSentence, subjectSentence } from "../_components/words";
+import { JOBS_WORDS, jobsRows, subjectSentence } from "../_components/words";
 
 const at = (iso: string) => new Date(iso);
 const NOW = at("2026-11-06T21:00:00.000Z");
@@ -38,12 +39,14 @@ const NONE: JobCounts = {
   doneSubjects: 0,
   lastAt: null,
   lastDoneAt: null,
+  nextRetryAt: null,
   oldest: null,
 };
 const counts = (overrides: Partial<JobCounts>): JobCounts => ({ ...NONE, ...overrides });
-const words = (spans: readonly { text: string }[]) => spans.map((span) => span.text).join("");
+const words = (spans: readonly { text: string }[] | null) => (spans ?? []).map((span) => span.text).join("");
+const row = (headline: JobsHeadline, label: string) => jobsRows(headline, NOW).find((candidate) => candidate.label === label);
 
-/** THE FOUNDER'S DATABASE, AS THE ORDER QUOTES IT: 113 jobs, 112 done on 29 subjects, the Recovery affirm stopped (F1, F2). */
+/** THE FOUNDER'S DATABASE, AS THE ORDERS QUOTE IT: 113 jobs, 112 done on 29 subjects, the Recovery affirm stopped (F1, F2). */
 const HIS: JobsHeadline = {
   counts: counts({
     jobs: 113,
@@ -57,7 +60,7 @@ const HIS: JobsHeadline = {
     lastDoneAt: at("2026-11-02T15:33:02.000Z"),
     lastAt: at("2026-11-02T15:33:02.000Z"),
   }),
-  oldest: { about: { kind: "settlement", id: SETTLEMENT }, operator: RECOVERY, standing: "stopped", since: SINCE },
+  oldest: { about: { kind: "settlement", id: SETTLEMENT }, operator: RECOVERY, kind: "affirm", standing: "stopped", since: SINCE },
 };
 
 const step = (n: number, overrides: Partial<JobRead> = {}): JobRead => ({
@@ -76,56 +79,106 @@ const step = (n: number, overrides: Partial<JobRead> = {}): JobRead => ({
   ...overrides,
 });
 
-describe("console chore 1 — the sentence (stop 2 (a)), in each of its forms", () => {
-  it("his database: one subject stopped, nothing moving, 112 done on 29 subjects (F1, F2) — the first clause amber, the date with its year (F10)", () => {
-    const sentence = jobsSentence(HIS, NOW);
-    expect(words(sentence)).toBe(
-      "1 subject needs a person — a settlement of Recovery — asset 36, stopped since 26 Sep 2026 (41 days). Nothing is queued, running or failing. 112 jobs are done on 29 subjects; the last at 2 Nov 2026, 15:33:02 UTC.",
-    );
-    expect(sentence[0]?.tone).toBe("amber");
-    expect(sentence[1]?.tone).toBe("plain");
+describe("addendum 3, B — the jobs page's three rows, in each of their forms", () => {
+  it("his database: needs a person 1, the Recovery affirm said whole and amber; moving 0; done 112 on 29 subjects — and the three add up to every job", () => {
+    const rows = jobsRows(HIS, NOW);
+    expect(rows).toEqual([
+      {
+        label: "needs a person",
+        number: "1",
+        amber: true,
+        says: "an affirm on a settlement of Recovery — asset 36, stopped on 26 Sep 2026, 41 days ago — the gateway will not retry it",
+        link: null,
+      },
+      { label: "moving", number: "0", amber: false, says: "nothing queued, running or failing", link: null },
+      { label: "done", number: "112", amber: false, says: "on 29 subjects; the last on 2 Nov 2026 at 15:33 UTC", link: null },
+    ]);
+    // THE ROWS COUNT JOBS: 1 + 0 + 112 = 113, the Show row's *every job*.
+    const { stopped, awaiting, queued, running, failing, done, jobs } = HIS.counts;
+    expect(stopped + awaiting + (queued + running + failing) + done).toBe(jobs);
   });
 
-  it("one awaiting a mediator; several, the oldest; none — and what is moving, said by number", () => {
-    const awaiting = jobsSentence({ ...HIS, oldest: { ...HIS.oldest!, standing: "awaiting", operator: HALFORD } }, NOW);
-    expect(words(awaiting).startsWith("1 subject needs a person — a settlement of Halford Demo Ltd, awaiting a mediator since 26 Sep 2026 (41 days).")).toBe(true);
-    const several = jobsSentence({ counts: counts({ ...HIS.counts, personSubjects: 3, queued: 2, failing: 1 }), oldest: HIS.oldest }, NOW);
-    expect(words(several)).toBe(
-      "3 subjects need a person — the oldest waiting since 26 Sep 2026 (41 days). 2 queued, 0 running, 1 failing. 112 jobs are done on 29 subjects; the last at 2 Nov 2026, 15:33:02 UTC.",
-    );
-    const quiet = jobsSentence({ counts: counts({ jobs: 1, done: 1, subjects: 1, doneSubjects: 1, lastDoneAt: at("2026-11-06T20:00:00.000Z") }), oldest: null }, NOW);
-    expect(words(quiet)).toBe("No subject needs a person. Nothing is queued, running or failing. 1 job is done on 1 subject; the last at 6 Nov 2026, 20:00:00 UTC.");
-    expect(quiet[0]?.tone, "nothing amber where nothing needs a person").toBe("plain");
+  it("one waiting for a mediator: the mediate said, its operator, how long, and what it waits for", () => {
+    const waiting: JobsHeadline = {
+      counts: counts({ ...HIS.counts, stopped: 0, awaiting: 1 }),
+      oldest: { about: { kind: "settlement", id: SETTLEMENT }, operator: HALFORD, kind: "mediate", standing: "awaiting", since: SINCE },
+    };
+    expect(row(waiting, "needs a person")).toMatchObject({
+      number: "1",
+      amber: true,
+      says: "a mediate on a settlement of Halford Demo Ltd, waiting since 26 Sep 2026, 41 days, for a mediator to decide the case",
+    });
   });
 
-  it("no job at all — the run's operator's, which the smoke reads under ?operator=", () => {
-    expect(words(jobsSentence({ counts: NONE, oldest: null }, NOW))).toBe("No subject needs a person. Nothing is queued, running or failing. No job is done yet.");
+  it("more than one: each standing counted, the oldest's day; moving with its next retry — the clock alone where it is today, the day with it where not", () => {
+    const busy: JobsHeadline = { counts: counts({ ...HIS.counts, awaiting: 2, queued: 2, failing: 1, nextRetryAt: at("2026-11-06T21:05:00.000Z") }), oldest: HIS.oldest };
+    expect(row(busy, "needs a person")).toMatchObject({ number: "3", amber: true, says: "2 waiting for a mediator, 1 stopped — the oldest since 26 Sep 2026 (41 days)" });
+    expect(row(busy, "moving")).toMatchObject({ number: "3", amber: false, says: "2 queued, 0 running, 1 failing — the next retry at 21:05 UTC" });
+    const tomorrow: JobsHeadline = { ...busy, counts: { ...busy.counts, nextRetryAt: at("2026-11-07T00:30:00.000Z") } };
+    expect(row(tomorrow, "moving")?.says).toBe("2 queued, 0 running, 1 failing — the next retry at 7 Nov 2026, 00:30 UTC");
   });
 
-  it("a subject stopped today: *less than a day*, never *no days*", () => {
-    const today = jobsSentence({ ...HIS, oldest: { ...HIS.oldest!, since: at("2026-11-06T09:00:00.000Z") } }, NOW);
-    expect(words(today)).toContain("stopped since 6 Nov 2026 (less than a day).");
+  it("a retry overdue — its clock passed, or less than a second away, and nobody has claimed it: said, and the row amber (the queue card's *next due now*)", () => {
+    const overdue: JobsHeadline = { counts: counts({ jobs: 1, failing: 1, nextRetryAt: at("2026-11-06T20:59:00.000Z") }), oldest: null };
+    expect(row(overdue, "moving")).toMatchObject({ amber: true, says: "0 queued, 0 running, 1 failing — a retry was due at 20:59 UTC and the gateway has not picked it up" });
+    const almost: JobsHeadline = { ...overdue, counts: { ...overdue.counts, nextRetryAt: new Date(NOW.getTime() + 400) } };
+    expect(row(almost, "moving")?.amber).toBe(true);
+    const second: JobsHeadline = { ...overdue, counts: { ...overdue.counts, nextRetryAt: new Date(NOW.getTime() + 1_000) } };
+    expect(row(second, "moving")?.amber, "a whole second away is not due").toBe(false);
+  });
+
+  it("no job at all — the run's operator's, which the smoke reads under ?operator=: the three none-words, nothing amber", () => {
+    const rows = jobsRows({ counts: NONE, oldest: null }, NOW);
+    expect(rows.map((candidate) => [candidate.label, candidate.number, candidate.says, candidate.amber])).toEqual([
+      ["needs a person", "0", "nothing is waiting on anyone", false],
+      ["moving", "0", "nothing queued, running or failing", false],
+      ["done", "0", "no job is done yet", false],
+    ]);
+  });
+
+  it("stopped today: *less than a day ago*, never *0 days*; one done subject in the singular", () => {
+    const today: JobsHeadline = { counts: counts({ jobs: 2, stopped: 1, done: 1, doneSubjects: 1, lastDoneAt: at("2026-11-06T20:00:00.000Z") }), oldest: { ...HIS.oldest!, since: at("2026-11-06T09:00:00.000Z") } };
+    expect(row(today, "needs a person")?.says).toContain("stopped on 6 Nov 2026, less than a day ago —");
+    expect(row(today, "done")?.says).toBe("on 1 subject; the last on 6 Nov 2026 at 20:00 UTC");
+  });
+
+  it("a decided yield is in none of the three — the rows count what a person or the gateway still owes, and the done", () => {
+    // Five jobs: three done, one awaiting, one decided. The rows say 1 + 0 + 3; the decided is the difference.
+    const rows = jobsRows({ counts: counts({ jobs: 5, done: 3, awaiting: 1, doneSubjects: 2, lastDoneAt: NOW }), oldest: { ...HIS.oldest!, kind: "mediate", standing: "awaiting" } }, NOW);
+    expect(rows.map((candidate) => candidate.number)).toEqual(["1", "0", "3"]);
   });
 });
 
-describe("console chore 1 — one subject's sentence (stop 2 (d))", () => {
+describe("addendum 3, C — one subject's sentence, in the rows' words (stop 2 (d))", () => {
   const settlement: JobSubject = { kind: "settlement", id: "87f8e8de-0000-4000-8000-000000000001" };
 
-  it("all done: its jobs and its last clock", () => {
-    const sentence = subjectSentence(settlement, HALFORD, counts({ jobs: 6, done: 6, lastDoneAt: at("2026-11-02T11:28:50.000Z") }));
-    expect(words(sentence)).toBe("Settlement 87f8e8de… of Halford Demo Ltd — 6 jobs, all done; its last at 2 Nov 2026, 11:28:50 UTC.");
+  it("all done: its jobs and its last, as the done row says it", () => {
+    const sentence = subjectSentence(settlement, HALFORD, counts({ jobs: 6, done: 6, lastDoneAt: at("2026-11-02T11:28:50.000Z") }), NOW);
+    expect(words(sentence)).toBe("Settlement 87f8e8de… of Halford Demo Ltd — 6 jobs, all done; the last on 2 Nov 2026 at 11:28 UTC.");
   });
 
-  it("one stopped: the person's clause amber, its since — the done step unsaid; an asset by its name; what is moving where nothing waits on a person", () => {
-    const stopped = subjectSentence({ kind: "settlement", id: SETTLEMENT }, RECOVERY, counts({ jobs: 2, done: 1, stopped: 1, oldest: { tenantId: "t", kind: "affirm", settlementId: null, subject: SETTLEMENT, standing: "stopped", since: SINCE } }));
-    expect(words(stopped)).toBe("Settlement 616752de… of Recovery — asset 36 — 2 jobs, 1 stopped since 26 Sep 2026.");
-    expect(stopped.find((span) => span.text.startsWith("1 stopped"))?.tone).toBe("amber");
-    const asset = subjectSentence({ kind: "asset", id: "a", name: "Riverside Loan Notes" }, HALFORD, counts({ jobs: 1, failing: 1 }));
-    expect(words(asset)).toBe("Asset Riverside Loan Notes of Halford Demo Ltd — 1 job, 1 failing.");
+  it("one stopped and one done: *1 needs a person*, the step said as the first row says it — amber — then the done", () => {
+    const stopped = subjectSentence(
+      { kind: "settlement", id: SETTLEMENT },
+      RECOVERY,
+      counts({ jobs: 2, done: 1, stopped: 1, lastDoneAt: at("2026-09-26T13:00:00.000Z"), oldest: { tenantId: "t", kind: "affirm", settlementId: null, subject: SETTLEMENT, standing: "stopped", since: SINCE } }),
+      NOW,
+    );
+    expect(words(stopped)).toBe(
+      "Settlement 616752de… of Recovery — asset 36 — 2 jobs; 1 needs a person: an affirm, stopped on 26 Sep 2026, 41 days ago — the gateway will not retry it; 1 done, the last on 26 Sep 2026 at 13:00 UTC.",
+    );
+    expect(stopped.find((span) => span.text.startsWith("1 needs a person"))?.tone).toBe("amber");
+  });
+
+  it("two needing a person — *need*; an asset by its name; what is moving where nothing waits on a person", () => {
+    const two = subjectSentence(settlement, HALFORD, counts({ jobs: 2, stopped: 1, awaiting: 1, oldest: { tenantId: "t", kind: "affirm", settlementId: null, subject: SETTLEMENT, standing: "stopped", since: SINCE } }), NOW);
+    expect(words(two)).toBe("Settlement 87f8e8de… of Halford Demo Ltd — 2 jobs; 2 need a person: 1 waiting for a mediator, 1 stopped — the oldest since 26 Sep 2026 (41 days).");
+    const asset = subjectSentence({ kind: "asset", id: "a", name: "Riverside Loan Notes" }, HALFORD, counts({ jobs: 1, failing: 1 }), NOW);
+    expect(words(asset)).toBe("Asset Riverside Loan Notes of Halford Demo Ltd — 1 job; 0 queued, 0 running, 1 failing.");
   });
 });
 
-describe("console chore 1 — a subject's chain on a line and its state (stop 2 (c); F4)", () => {
+describe("console chore 1 — a subject's chain on a line and its state (stop 2 (c); F4; addendum 3, C)", () => {
   it("f3d2d834…'s chain as drawn: the attempts after the mark where more than one, the run of affirms folded", () => {
     const chain = chainLine([
       step(1, { kind: "settle", attempts: 4 }),
@@ -153,28 +206,37 @@ describe("console chore 1 — a subject's chain on a line and its state (stop 2 
     expect(mixed.find((span) => span.text === "mediate — decided")?.tone).toBe("muted");
   });
 
-  it("the state: the worst step's — awaiting, stopped, failing amber with since beneath; decided reads with done; the soonest retry", () => {
+  it("the state, ONE WORD: the worst step's — stopped and waiting amber, failing plain, decided with done — and the clock: the moment it stopped, else the newest", () => {
+    // THE PAIR THAT DIVERGES (rule 20): a stopped subject's clock is its stopped step's — 26 Sep — never the newest, 2 Nov.
     expect(subjectStateView([step(1), step(2, { kind: "affirm", standing: "stopped", lastAttemptAt: null, createdAt: SINCE })])).toEqual({
-      line: { text: "failed — no retry scheduled", tone: "amber" },
-      beneath: "since 26 Sep 2026, 13:02:47 UTC",
+      state: { text: "stopped", tone: "amber" },
+      last: SINCE,
     });
-    expect(subjectStateView([step(1), step(2, { standing: "awaiting" })]).line).toEqual({ text: "awaiting a mediator", tone: "amber" });
-    expect(subjectStateView([step(1), step(2, { kind: "mediate", standing: "decided" })])).toEqual({ line: { text: "done", tone: "plain" }, beneath: null });
-    const failing = subjectStateView([
-      step(1, { standing: "failed", nextAttemptAt: at("2026-11-06T14:05:00.000Z") }),
-      step(2, { standing: "failed", nextAttemptAt: at("2026-11-06T14:03:20.000Z") }),
-      step(3, { standing: "queued" }),
+    // THE DECOYS WIN EVERY WRONG READING (rule 16): a done step before, two stopped, a done step after — the earliest of
+    // all is 1 Oct, the newest 2 Nov, the later stopped 9 Oct; the moment it stopped is the EARLIER stopped step's, 5 Oct.
+    const between = subjectStateView([
+      step(1, { lastAttemptAt: at("2026-10-01T09:00:00.000Z") }),
+      step(2, { kind: "affirm", standing: "stopped", lastAttemptAt: at("2026-10-05T09:00:00.000Z") }),
+      step(3, { kind: "affirm", standing: "stopped", lastAttemptAt: at("2026-10-09T09:00:00.000Z") }),
+      step(4, { kind: "claim", lastAttemptAt: at("2026-11-02T09:00:00.000Z") }),
     ]);
-    expect(failing.line).toEqual({ text: "failing — retry at 14:03:20 UTC", tone: "amber" });
-    expect(subjectStateView([step(1, { standing: "queued" }), step(2, { standing: "running" })])).toEqual({ line: { text: "running", tone: "plain" }, beneath: null });
+    expect(between.last).toEqual(at("2026-10-05T09:00:00.000Z"));
+    expect(subjectStateView([step(1), step(2, { standing: "awaiting" })]).state).toEqual({ text: "waiting", tone: "amber" });
+    expect(subjectStateView([step(1), step(2, { kind: "mediate", standing: "decided" })])).toEqual({ state: { text: "done", tone: "plain" }, last: at("2026-11-02T11:22:00.000Z") });
+    const failing = subjectStateView([step(1, { standing: "failed", nextAttemptAt: at("2026-11-06T14:05:00.000Z") }), step(2, { standing: "queued" })]);
+    expect(failing.state).toEqual({ text: "failing", tone: "plain" });
+    expect(subjectStateView([step(1, { standing: "queued" }), step(2, { standing: "running" })]).state).toEqual({ text: "running", tone: "plain" });
   });
 
-  it("a subject's row: its words, its kind beneath, the link to its own jobs with the size kept; its operator; its last clock — never `—` (F12)", () => {
+  it("a subject's row: stacked — its words over its kind; the link to its own jobs with the size kept; its operator; one word; the one clock, no seconds (F12)", () => {
     const subject: ConsoleSubject = { tenantId: "t", subject: SETTLEMENT, about: { kind: "settlement", id: SETTLEMENT }, operator: RECOVERY, steps: [step(1), step(2, { kind: "affirm", standing: "stopped", lastAttemptAt: null, createdAt: SINCE })] };
     const view = subjectRowView(subject, 50);
-    expect(view.subject).toEqual({ text: "616752de…", title: SETTLEMENT, href: `/console/jobs?subject=${SETTLEMENT}&size=50`, kind: "settlement" });
+    expect(view.subject).toEqual({ text: "settlement 616752de…", beneath: "settlement", title: SETTLEMENT, href: `/console/jobs?subject=${SETTLEMENT}&size=50` });
     expect(view.operator).toEqual({ text: "Recovery — asset 36", href: "/console/operators/recovery-asset-36" });
-    expect(view.last).toBe("2 Nov 2026, 11:21:00 UTC");
+    expect(view.state).toEqual({ text: "stopped", tone: "amber" });
+    expect(view.last).toBe("26 Sep 2026, 13:02 UTC");
+    const asset = subjectRowView({ ...subject, about: { kind: "asset", id: "a", name: "Walkthrough Ordinaries" }, steps: [step(1)] }, 25);
+    expect([asset.subject.text, asset.subject.beneath, asset.last]).toEqual(["Walkthrough Ordinaries", "asset", "2 Nov 2026, 11:21 UTC"]);
   });
 });
 
@@ -196,11 +258,11 @@ describe("console chore 1 — the level the address asks for, and its addresses 
     expect(jobsHref({})).toBe("/console/jobs");
     expect(jobsHref({ view: "attention", size: 25, page: 1 })).toBe("/console/jobs");
     expect(jobsHref({ operator: "halford-demo", view: "subjects", q: "riverside", size: 50, page: 2 })).toBe("/console/jobs?operator=halford-demo&view=subjects&q=riverside&size=50&page=2");
-    expect(jobsHref({ view: "jobs", standing: "stopped" }), "the queue card's stopped link (P2)").toBe("/console/jobs?view=jobs&state=stopped");
+    expect(jobsHref({ view: "jobs", standing: "stopped" }), "the queue card's stopped row's link (addendum 3, A)").toBe("/console/jobs?view=jobs&state=stopped");
   });
 });
 
-describe("console chore 1 — the page's controls and its table, by level (stops 1 (a), (d), 2 (b)–(e); F5–F7)", () => {
+describe("console chore 1 — the page's controls and its table, by level (stops 1 (a), (d), 2 (b)–(e); F5–F7; addendum 3)", () => {
   const subjectsRead = (rows: ConsoleSubject[], over: Partial<ConsoleSubjects> = {}): ConsoleSubjects => ({
     rows,
     total: rows.length,
@@ -213,6 +275,12 @@ describe("console chore 1 — the page's controls and its table, by level (stops
   });
   const recovery: ConsoleSubject = { tenantId: "t", subject: SETTLEMENT, about: { kind: "settlement", id: SETTLEMENT }, operator: RECOVERY, steps: [step(1), step(2, { kind: "affirm", standing: "stopped" })] };
 
+  it("the rows above the Show row at levels one and two, over the operator's whole queue — the search narrows the list, never the rows; no sentence", () => {
+    const view = jobsView({ level: "subjects", read: subjectsRead([recovery], { shown: counts({ jobs: 2, subjects: 1 }) }) }, jobsStateOf({ q: "616752de" }), NOW);
+    expect(view.rows).toEqual(jobsRows(HIS, NOW));
+    expect(view.sentence).toBeNull();
+  });
+
   it("the Show row: each view, its count beside it from the counts over the operator and the search, the current one marked", () => {
     const view = jobsView({ level: "subjects", read: subjectsRead([recovery]) }, jobsStateOf({}), NOW);
     expect(view.views).toEqual([
@@ -222,7 +290,7 @@ describe("console chore 1 — the page's controls and its table, by level (stops
     ]);
   });
 
-  it("the standing links (stop 1 (d)): his line — queued 0 · running 0 · failed, a retry scheduled 0 · stopped 1 · awaiting a mediator 0 · done 112 · failures, last 24 h 0 — each selecting every job, the operator and the search kept", () => {
+  it("the standing links (stop 1 (d)) keep their longer words: his line — queued 0 · running 0 · failed, a retry scheduled 0 · stopped 1 · awaiting a mediator 0 · done 112 · failures, last 24 h 0 — each selecting every job, the operator and the search kept", () => {
     const view = jobsView({ level: "subjects", read: subjectsRead([recovery]) }, jobsStateOf({ operator: "recovery-asset-36", q: "616752de" }), NOW);
     expect(view.states?.map((link) => `${link.text} ${link.count}`)).toEqual([
       "queued 0",
@@ -240,12 +308,13 @@ describe("console chore 1 — the page's controls and its table, by level (stops
 
   it("the subjects table at levels one and two; the Kind select the jobs view's alone, its words the kinds' and its values the enum's", () => {
     const view = jobsView({ level: "subjects", read: subjectsRead([recovery]) }, jobsStateOf({}), NOW);
-    expect("subjects" in view.table && view.table.subjects.map((row) => row.subject.text)).toEqual(["616752de…"]);
+    expect("subjects" in view.table && view.table.subjects.map((candidate) => candidate.subject.text)).toEqual(["settlement 616752de…"]);
     expect(view.kinds).toBeNull();
     const jobs = jobsView({ level: "jobs", read: { rows: [], total: 0, subjects: 0, page: 1, pageSize: 25, operators: [], headline: HIS, shown: HIS.counts, filtered: HIS.counts } }, jobsStateOf({ view: "jobs" }), NOW);
     expect(jobs.kinds).toContainEqual({ value: "counter_update", text: "counter update" });
     expect(jobs.kinds).toContainEqual({ value: "provision_investor_account", text: "investor account" });
     expect(jobs.kinds?.[0]).toEqual({ value: "", text: JOBS_WORDS.everyKind });
+    expect(jobs.rows, "every job draws the rows too").toEqual(jobsRows(HIS, NOW));
   });
 
   it("THE EMPTY PAGE (F7): no job at all, *No jobs.* in every view; jobs and nothing outstanding, *Nothing needs attention.*; a search that found nothing, said", () => {
@@ -272,30 +341,60 @@ describe("console chore 1 — the page's controls and its table, by level (stops
     });
   });
 
-  it("level three: the subject's own sentence, its steps, no Show row and no standing links, the way back", () => {
+  it("level three: the subject's own sentence and no rows; its steps one word each, the stopped step's clock and *the gateway will not retry it* beneath, amber; no Show row and no standing links", () => {
     const rows = [step(1), step(2, { kind: "affirm", standing: "stopped" })].map((job) => ({ ...job, about: { kind: "settlement" as const, id: SETTLEMENT }, operator: RECOVERY }));
-    const view = jobsView(
-      { level: "jobs", read: { rows, total: 2, subjects: 1, page: 1, pageSize: 25, operators: [], headline: HIS, shown: HIS.counts, filtered: counts({ jobs: 2, done: 1, stopped: 1, oldest: HIS.counts.oldest ?? { tenantId: "t", kind: "affirm", settlementId: null, subject: SETTLEMENT, standing: "stopped", since: SINCE } }) } },
-      jobsStateOf({ subject: SETTLEMENT }),
-      NOW,
+    const filtered = counts({ jobs: 2, done: 1, stopped: 1, lastDoneAt: at("2026-11-02T11:21:00.000Z"), oldest: { tenantId: "t", kind: "affirm", settlementId: null, subject: SETTLEMENT, standing: "stopped", since: at("2026-11-02T11:22:00.000Z") } });
+    const view = jobsView({ level: "jobs", read: { rows, total: 2, subjects: 1, page: 1, pageSize: 25, operators: [], headline: HIS, shown: HIS.counts, filtered } }, jobsStateOf({ subject: SETTLEMENT }), NOW);
+    expect(view.rows).toBeNull();
+    expect(words(view.sentence)).toBe(
+      "Settlement 616752de… of Recovery — asset 36 — 2 jobs; 1 needs a person: an affirm, stopped on 2 Nov 2026, 4 days ago — the gateway will not retry it; 1 done, the last on 2 Nov 2026 at 11:21 UTC.",
     );
-    expect(words(view.sentence)).toBe("Settlement 616752de… of Recovery — asset 36 — 2 jobs, 1 stopped since 26 Sep 2026.");
-    expect("steps" in view.table && view.table.steps.map((row) => [row.kind, row.state.text])).toEqual([
-      ["settle", "done"],
-      ["affirm", "failed — no retry scheduled"],
+    expect("steps" in view.table && view.table.steps.map((candidate) => [candidate.kind, candidate.state, candidate.beneath])).toEqual([
+      ["settle", { text: "done", tone: "plain" }, []],
+      ["affirm", { text: "stopped", tone: "amber" }, [{ text: "on 2 Nov 2026, 11:22 UTC — the gateway will not retry it", tone: "amber" }]],
     ]);
     expect([view.views, view.states, view.kinds]).toEqual([null, null, null]);
   });
 
-  it("every job's row: the kind in words; each clock a date over a time on one line — `—` where none is recorded; the error beneath only where there is one", () => {
-    const row = jobRowView({ ...step(1, { kind: "counter_update", attempts: 12, lastAttemptAt: at("2026-10-09T16:06:49.000Z"), createdAt: at("2026-10-09T14:06:52.000Z") }), about: { kind: "settlement", id: SETTLEMENT } }, HALFORD);
-    expect(row.kind).toBe("counter update");
-    expect(row.state.text).toBe("done after 12 attempts");
-    expect(row.lastAttempt).toEqual({ lines: ["9 Oct 2026", "16:06:49 UTC"], beneath: [], oneLine: true });
-    expect(row.created).toEqual({ lines: ["9 Oct 2026", "14:06:52 UTC"], beneath: [], oneLine: true });
-    expect(row.error).toBeNull();
-    const queued = jobRowView({ ...step(2, { standing: "queued", lastAttemptAt: null, lastError: "the investor's account is not provisioned yet" }), about: { kind: "order", id: "o" } }, null);
-    expect(queued.lastAttempt).toBeNull();
-    expect(queued.error).toEqual({ text: "waiting — the investor's account is not provisioned yet", tone: "muted" });
+  it("level three where nothing matches the subject: the rows stand — there is no subject to say a sentence about", () => {
+    const view = jobsView({ level: "jobs", read: { rows: [], total: 0, subjects: 0, page: 1, pageSize: 25, operators: [], headline: HIS, shown: HIS.counts, filtered: NONE } }, jobsStateOf({ subject: "not-a-subject" }), NOW);
+    expect([view.rows === null, view.sentence]).toEqual([false, null]);
+  });
+
+  it("every job's row: the kind in words; ONE WORD, *after ⟨N⟩ attempts* beneath where more than one; each clock a date over a time; *never attempted*; the error beneath only where there is one", () => {
+    const done = jobRowView({ ...step(1, { kind: "counter_update", attempts: 12, lastAttemptAt: at("2026-10-09T16:06:49.000Z"), createdAt: at("2026-10-09T14:06:52.000Z") }), about: { kind: "settlement", id: SETTLEMENT } }, HALFORD);
+    expect(done.kind).toBe("counter update");
+    expect(done.state).toEqual({ text: "done", tone: "plain" });
+    expect(done.beneath).toEqual([{ text: "after 12 attempts", tone: "muted" }]);
+    expect(done.subject).toMatchObject({ text: "settlement 616752de…", beneath: "settlement" });
+    expect(done.lastAttempt).toEqual({ lines: ["9 Oct 2026", "16:06:49 UTC"], beneath: [], oneLine: true });
+    expect(done.created).toEqual({ lines: ["9 Oct 2026", "14:06:52 UTC"], beneath: [], oneLine: true });
+    const queued = jobRowView({ ...step(2, { standing: "queued", attempts: 0, lastAttemptAt: null, lastError: "the investor's account is not provisioned yet" }), about: { kind: "order", id: "o" } }, null);
+    expect(queued.lastAttempt).toBe("never attempted");
+    expect(queued.beneath).toEqual([{ text: "waiting — the investor's account is not provisioned yet", tone: "muted" }]);
+    // EVERY JOB DROPS LEVEL THREE'S DETAIL: a stopped job is *stopped*, amber, and its error — the clock and its meaning are the step's.
+    const stopped = { ...step(3, { kind: "affirm", standing: "stopped", lastError: "Inner(InvalidTransaction)" }), about: { kind: "settlement" as const, id: SETTLEMENT } };
+    expect(jobRowView(stopped, null).beneath).toEqual([{ text: "Inner(InvalidTransaction)", tone: "plain" }]);
+    expect(jobRowView(stopped, null, true).beneath).toEqual([
+      { text: "on 2 Nov 2026, 11:23 UTC — the gateway will not retry it", tone: "amber" },
+      { text: "Inner(InvalidTransaction)", tone: "plain" },
+    ]);
+  });
+
+  it("level three's other steps: the waiting one since its clock and what it waits for; the failing one its retry to the second; *decided* one word", () => {
+    const about = { kind: "settlement" as const, id: SETTLEMENT };
+    expect(jobRowView({ ...step(4, { kind: "mediate", standing: "awaiting" }), about }, null, true).beneath).toEqual([
+      { text: "since 2 Nov 2026, 11:24 UTC — waiting for a mediator to decide the case", tone: "amber" },
+    ]);
+    const failing = jobRowView({ ...step(5, { standing: "failed", attempts: 3, nextAttemptAt: at("2026-11-06T14:03:20.000Z"), lastError: "NodeUnreachable" }), about }, null, true);
+    expect([failing.state, failing.beneath]).toEqual([
+      { text: "failing", tone: "plain" },
+      [
+        { text: "retry at 14:03:20 UTC", tone: "plain" },
+        { text: "after 3 attempts", tone: "muted" },
+        { text: "NodeUnreachable", tone: "plain" },
+      ],
+    ]);
+    expect(jobRowView({ ...step(6, { kind: "mediate", standing: "decided" }), about }, null).state).toEqual({ text: "decided", tone: "plain" });
   });
 });

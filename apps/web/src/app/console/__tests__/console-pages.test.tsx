@@ -297,7 +297,7 @@ describe("R1a — the console's pages, for a person who holds a live platform se
     expect(anchors(html).filter(([href]) => href.startsWith("/o")), "the console reads an operator, it never enters one").toEqual([]);
   });
 
-  it("the home: three cards — the gateway per instance in its rows, the queue's six rows, the platform's six with the way to the Operators register (R1b, stops 1–3)", async () => {
+  it("the home: three cards — the gateway per instance in its rows, the queue's seven rows (stopped its own: addendum 3, A), the platform's six with the way to the Operators register (R1b, stops 1–3)", async () => {
     await owner.query(`delete from chain_service_status`);
     await owner.query(
       `insert into chain_service_status (instance, runtime_spec_version, vendored_spec_version, dart_rev, last_synced_block, root_matches, heartbeat_at, version_pair_at, version_pair_by)
@@ -308,9 +308,11 @@ describe("R1a — the console's pages, for a person who holds a live platform se
       const html = await home();
       const seen = words(html);
       for (const word of [CONSOLE_WORDS.gateway, "gateway", CONSOLE_WORDS.queue, CONSOLE_WORDS.platformCard]) expect(seen, word).toContain(word);
-      for (const label of [QUEUE_WORDS.queued, QUEUE_WORDS.running, QUEUE_WORDS.failed, QUEUE_WORDS.awaiting, QUEUE_WORDS.oldest, QUEUE_WORDS.failures]) {
+      for (const label of [QUEUE_WORDS.queued, QUEUE_WORDS.running, QUEUE_WORDS.failed, QUEUE_WORDS.stopped, QUEUE_WORDS.awaiting, QUEUE_WORDS.oldest, QUEUE_WORDS.failures]) {
         expect(seen, label).toContain(label);
       }
+      // THE STOPPED ROW BENEATH THE FAILED, in that order (addendum 3, A) — the card's labels as the page draws them.
+      expect(seen.indexOf(QUEUE_WORDS.stopped), "stopped beneath failed").toBe(seen.indexOf(QUEUE_WORDS.failed) + 3);
       for (const label of [PLATFORM_WORDS.operators, PLATFORM_WORDS.assets, PLATFORM_WORDS.marketplaces, PLATFORM_WORDS.people, PLATFORM_WORDS.platformSeats, PLATFORM_WORDS.lastCreated]) {
         expect(seen, label).toContain(label);
       }
@@ -681,16 +683,32 @@ describe("R1b — the console's pages in the founder's words and registers", () 
       .map((match) => match[1] ?? "")
       .filter((title) => title === SETTLE.held || title === SETTLE.decided || title === "r1a-pages-r1b");
 
-  it("console chore 1 — the jobs page as it opens: the sentence first, the Show row and the standing links each with its count beside it, the subjects that need attention, one row each with its chain on a line (stops 1, 2 (a)–(c))", async () => {
+  it("console chore 1 — the jobs page as it opens: the three rows first (addendum 3, B), the Show row and the standing links each with its count beside it, the subjects that need attention — stacked, the chain on a line, the State one word, the Last no seconds (stops 1, 2 (b)–(c); addendum 3, C)", async () => {
     as("sam", "/console/jobs");
     const page = await jobs({ operator: SLUG_R1B.owned });
     const seen = words(page);
-    // THE SENTENCE, the page's first line: the held case awaits; the failing tokenise and the waiting settle move; the
-    // decision's own job is done. Off the gate the decided case's yield is not decided — no settlement to key — and awaits.
-    const first = seen[seen.indexOf(JOBS_WORDS.title) + 1] ?? "";
-    expect(first.startsWith(UNDER_GATE ? "1 subject needs a person — a settlement of R1b Pages Owned Ltd, awaiting a mediator since " : "2 subjects need a person — the oldest waiting since ")).toBe(true);
-    expect(page).toMatch(/<span class="text-amber-800">\d subjects? needs? a person/);
-    expect(seen.join(" ")).toContain("1 queued, 0 running, 1 failing. 1 job is done on 1 subject; the last at ");
+    // THE THREE ROWS, first after the title, each label · number · what it means: the held case waits for a mediator —
+    // off the gate the decided case's yield too, no settlement to key; the failing tokenise and the waiting settle move,
+    // the retry the FAILING job's (the waiting settle's 30-second clock is the decoy); the decision's own job is done.
+    const top = seen.indexOf(JOBS_WORDS.title);
+    const day = "\\d+ [A-Z][a-z]{2} \\d{4}";
+    expect(seen.slice(top + 1, top + 10)).toEqual([
+      JOBS_WORDS.rows.person,
+      UNDER_GATE ? "1" : "2",
+      expect.stringMatching(
+        UNDER_GATE
+          ? new RegExp(`^a mediate on a settlement of R1b Pages Owned Ltd, waiting since ${day}, less than a day, for a mediator to decide the case$`)
+          : new RegExp(`^2 waiting for a mediator, 0 stopped — the oldest since ${day} \\(less than a day\\)$`),
+      ),
+      JOBS_WORDS.rows.moving,
+      "2",
+      expect.stringMatching(new RegExp(`^1 queued, 0 running, 1 failing — the next retry at (${day}, )?\\d{2}:\\d{2} UTC$`)),
+      JOBS_WORDS.rows.done,
+      "1",
+      expect.stringMatching(new RegExp(`^on 1 subject; the last on ${day} at \\d{2}:\\d{2} UTC$`)),
+    ]);
+    expect(page, "the first row amber, its number with it").toMatch(/<span class="whitespace-nowrap font-semibold tabular-nums text-amber-800">\d<\/span>/);
+    expect(page).not.toMatch(/subjects? needs? a person/);
     // THE SHOW ROW AND THE STANDINGS, each its count beside its link — outside it, so the smoke's `>awaiting a mediator</a>` stands.
     expect(page).toContain(`>awaiting a mediator</a> <span class="tabular-nums">${UNDER_GATE ? 1 : 2}</span>`);
     expect(page).toContain('>failures, last 24 h</a> <span class="tabular-nums">1</span>');
@@ -709,7 +727,24 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     // THE CHAIN ON A LINE, in words: the failing step its retry's clock and its attempts; the awaiting step amber.
     expect(page).toMatch(/tokenise retry at \d{2}:\d{2}:\d{2} UTC<span class="text-neutral-600"> 2 attempts<\/span> · settle queued</);
     expect(page).toContain('<span class="text-amber-800">mediate —</span>');
-    expect(page).toMatch(/<span class="text-amber-800">failing — retry at \d{2}:\d{2}:\d{2} UTC<\/span><span class="whitespace-nowrap text-neutral-600">since \d/);
+    // THE STATE IN ONE WORD (addendum 3, C): the held case *waiting*, amber; the failing subject *failing*, plain — nothing beneath either.
+    expect(page).toContain('<span class="text-amber-800">waiting</span>');
+    expect(seen).toContain(JOBS_WORDS.stateWords.failed);
+    expect(page).not.toContain("failing — retry at");
+    // STACKED: the name a person knows over what it is — the run's subject an asset the console cannot name.
+    expect(page).toMatch(/title="r1a-pages-r1b" class="underline underline-offset-4">asset r1a-page…<\/a><span class="text-neutral-600">asset<\/span>/);
+    // THE ONE CLOCK, NO SECONDS; and the founder's widths on the five `<col>`s — 200 · 150 · 330 · 90 · 150, each the
+    // content's width and the cell's own 16 px.
+    expect(page).toMatch(/<span class="whitespace-nowrap">\d+ [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC<\/span>/);
+    expect(page).not.toMatch(/<span class="whitespace-nowrap">\d+ [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}:\d{2} UTC<\/span>/);
+    // The rows' card table draws two widths of its own first; the subjects table's are the last five.
+    expect([...page.matchAll(/<col style="width:(calc\(\d+px \+ 1rem\))"\/>/g)].map((match) => match[1]).slice(-5)).toEqual([
+      "calc(184px + 1rem)",
+      "calc(134px + 1rem)",
+      "calc(314px + 1rem)",
+      "calc(74px + 1rem)",
+      "calc(134px + 1rem)",
+    ]);
     // The Kind select is every job's alone; the search and the operator apply here.
     expect(page).not.toContain('name="kind"');
     expect(page).toContain('name="q"');
@@ -728,7 +763,7 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     expect(await jobs({ operator: SLUG_R1B.owned, view: "subjects", q: "zz-nothing" })).toContain("<p class=\"text-neutral-600\">no subject matches &quot;zz-nothing&quot;</p>");
   });
 
-  it("every job (stop 2 (e)): six columns, newest first — the kind in words, the attempts folded into State, the error beneath it, each clock a date over a time; every filter its own list", async () => {
+  it("every job (stop 2 (e); addendum 3, C): six columns, newest first — the kind in words, the State one word with the attempts and the error beneath it, each clock a date over a time, *never attempted*; every filter its own list", async () => {
     as("sam", "/console/jobs");
     const mine = await jobs({ operator: SLUG_R1B.owned, view: "jobs" });
     // EACH ROW'S REFERENCE, WHOLE, FROM ITS SUBJECT'S HOVER TITLE — the cell shows the subject short (R1c).
@@ -751,15 +786,20 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     expect(seen).not.toContain("tokenize");
     expect(mine).toContain('<option value="counter_update">counter update</option>');
     expect(mine).toContain('<option value="provision_investor_account">investor account</option>');
-    // EACH CLOCK A DATE OVER A TIME, NEVER WRAPPED: five created, four last attempts — the waiting settle has none: `—`.
+    // EACH CLOCK A DATE OVER A TIME, NEVER WRAPPED: five created, four last attempts — the waiting settle has none, and
+    // says so: *never attempted*, never `—` (addendum 3, E).
     const clocks = [...mine.matchAll(/<span class="whitespace-nowrap">\d\d? [A-Z][a-z]{2} \d{4}<\/span><span class="whitespace-nowrap">\d{2}:\d{2}:\d{2} UTC<\/span>/g)];
     expect(clocks.length, "nine clocks").toBe(9);
-    // THE STATE: the failing tokenise's retry folded in, its two attempts said, amber; the gateway's error beneath it.
-    expect(mine).toMatch(/<span class="text-amber-800">failed — retry at \d{2}:\d{2}:\d{2} UTC, 2 attempts<\/span><span class="\[overflow-wrap:anywhere\]">NodeUnreachable<\/span>/);
+    expect(seen.filter((word) => word === JOBS_WORDS.neverAttempted)).toEqual([JOBS_WORDS.neverAttempted]);
+    // THE STATE IN ONE WORD: the failing tokenise *failing*, plain; *after 2 attempts* beneath, muted; the gateway's error beneath that.
+    expect(mine).toMatch(
+      /<span class="flex flex-col">failing<span class="\[overflow-wrap:anywhere\] text-neutral-600">after 2 attempts<\/span><span class="\[overflow-wrap:anywhere\]">NodeUnreachable<\/span><\/span>/,
+    );
+    expect(mine, "the retry's clock is level three's detail, not every job's").not.toContain(">retry at ");
     expect(mine).toMatch(/<span class="\[overflow-wrap:anywhere\] text-neutral-600">waiting — the investor&#x27;s account is not provisioned yet<\/span>/);
-    expect(seen).toContain(JOBS_WORDS.standings.awaiting);
-    if (UNDER_GATE) expect(seen).toContain(JOBS_WORDS.standings.decided);
-    else expect(seen).not.toContain(JOBS_WORDS.standings.decided);
+    expect(mine).toContain(`<span class="text-amber-800">${JOBS_WORDS.stateWords.awaiting}</span>`);
+    if (UNDER_GATE) expect(seen).toContain(JOBS_WORDS.stateWords.decided);
+    else expect(seen).not.toContain(JOBS_WORDS.stateWords.decided);
     expect(anchors(mine)).toContainEqual([`/console/operators/${SLUG_R1B.owned}`, NAME_R1B.owned]);
     expect(mine).toContain('class="whitespace-nowrap underline underline-offset-4">R1b Pages Owned Ltd</a>');
     expect(anchors(mine).filter(([href]) => href.startsWith("/o")), "the console never enters an operator").toEqual([]);
@@ -777,17 +817,24 @@ describe("R1b — the console's pages in the founder's words and registers", () 
     for (const view of ["attention", "subjects", "jobs"]) expect(words(await jobs({ operator: SLUG_R1B.ownerless, view })), view).toContain(JOBS_WORDS.none);
   });
 
-  it("one subject opened (stop 2 (d)): its own sentence, its jobs first to last — Step, State, Created, Last attempt — the way back; from any view", async () => {
+  it("one subject opened (stop 2 (d); addendum 3, C): its own sentence in the rows' words and no rows, its jobs first to last — Step, State, Created, Last attempt — each State one word, the waiting step's clock and meaning beneath; the way back; from any view", async () => {
     as("sam", "/console/jobs");
     // A STANDING BESIDE THE SUBJECT IS NOT LEVEL THREE'S FILTER (the review, #4): both steps listed, the sentence over both.
     const page = await jobs({ subject: SETTLE.decided, view: "jobs", state: "done" });
     const seen = words(page);
     const first = seen[seen.indexOf(JOBS_WORDS.title) + 1] ?? "";
-    expect(first).toMatch(UNDER_GATE ? /^Settlement c0a502e0… of R1b Pages Owned Ltd — 2 jobs, all done; its last at / : /^Settlement c0a502e0… of R1b Pages Owned Ltd — 2 jobs, $/);
+    expect(first).toMatch(UNDER_GATE ? /^Settlement c0a502e0… of R1b Pages Owned Ltd — 2 jobs, all done; the last on \d+ [A-Z][a-z]{2} \d{4} at \d{2}:\d{2} UTC\.$/ : /^Settlement c0a502e0… of R1b Pages Owned Ltd — 2 jobs;?$/);
+    if (!UNDER_GATE) {
+      // Off the gate the engine's yield waits: *1 needs a person*, said as the rows say it, amber — and its step beneath, amber.
+      expect(page).toMatch(/<span class="text-amber-800">1 needs a person: a mediate, waiting since \d+ [A-Z][a-z]{2} \d{4}, less than a day, for a mediator to decide the case<\/span>/);
+      expect(page).toMatch(/<span class="\[overflow-wrap:anywhere\] text-amber-800">since \d+ [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC — waiting for a mediator to decide the case<\/span>/);
+    }
+    expect(seen, "level three draws no rows").not.toContain(JOBS_WORDS.rows.moving);
     for (const column of JOBS_WORDS.stepColumns) expect(seen, column).toContain(column);
     // FIRST TO LAST: the engine's yield, raised four hours ago, before the decision's own job of two.
-    const states = seen.filter((word) => word === JOBS_WORDS.standings.done || word === JOBS_WORDS.standings.decided || word === JOBS_WORDS.standings.awaiting);
-    expect(states).toEqual(UNDER_GATE ? [JOBS_WORDS.standings.decided, JOBS_WORDS.standings.done] : [JOBS_WORDS.standings.awaiting, JOBS_WORDS.standings.done]);
+    const { done, decided, awaiting } = JOBS_WORDS.stateWords;
+    const states = seen.filter((word) => word === done || word === decided || word === awaiting);
+    expect(states).toEqual(UNDER_GATE ? [decided, done] : [awaiting, done]);
     expect(anchors(page)).toContainEqual(["/console/jobs?view=subjects", JOBS_WORDS.everySubject]);
     expect(page).toContain(`name="subject" value="${SETTLE.decided}"`);
     for (const absent of [JOBS_WORDS.show, JOBS_WORDS.state]) expect(seen, absent).not.toContain(absent);

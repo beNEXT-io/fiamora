@@ -207,7 +207,8 @@ export interface JobsQuery {
  */
 export interface JobsHeadline {
   counts: JobCounts;
-  oldest: { about: JobSubject; operator: { name: string; slug: string } | null; standing: "awaiting" | "stopped"; since: Date } | null;
+  /** Its KIND too (addendum 3, B): the first row's one-job forms say it — *an affirm on a settlement of …*. */
+  oldest: { about: JobSubject; operator: { name: string; slug: string } | null; kind: string; standing: "awaiting" | "stopped"; since: Date } | null;
 }
 
 /** One subject as the subjects view draws it (console chore 1, stop 2 (c)): what it is, named; its operator; its steps first to last. */
@@ -457,6 +458,7 @@ const NO_JOBS: JobCounts = {
   doneSubjects: 0,
   lastAt: null,
   lastDoneAt: null,
+  nextRetryAt: null,
   oldest: null,
 };
 
@@ -509,7 +511,13 @@ async function headlineOf(userId: string, seam: ChainSeam, tenant: { tenantId?: 
   const [oldest] = await withSubjects(userId, [counts.oldest]);
   return {
     counts,
-    oldest: { about: oldest!.about, operator: named.get(counts.oldest.tenantId) ?? null, standing: counts.oldest.standing, since: counts.oldest.since },
+    oldest: {
+      about: oldest!.about,
+      operator: named.get(counts.oldest.tenantId) ?? null,
+      kind: counts.oldest.kind,
+      standing: counts.oldest.standing,
+      since: counts.oldest.since,
+    },
   };
 }
 

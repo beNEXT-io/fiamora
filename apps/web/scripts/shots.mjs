@@ -4737,10 +4737,13 @@ const CC1_PEOPLE = [
         status: 200,
         contains: [
           "Jobs",
-          // THE SENTENCE FIRST (stop 2 (a)): the held case awaits a person; the failing tokenise and the decision's job move.
-          "1 subject needs a person — a settlement of Halford Demo Ltd, awaiting a mediator since",
-          "1 queued, 0 running, 1 failing.",
-          "1 job is done on 1 subject; the last at",
+          // THE THREE ROWS FIRST (addendum 3, B): the held case waits for a mediator; the failing tokenise and the queued job move.
+          "needs a person",
+          "a mediate on a settlement of Halford Demo Ltd, waiting since",
+          "for a mediator to decide the case",
+          "moving",
+          "1 queued, 0 running, 1 failing — the next retry at",
+          "on 1 subject; the last on",
           "needs attention",
           "every subject",
           "every job",
@@ -4749,10 +4752,11 @@ const CC1_PEOPLE = [
           "Chain",
           `${R1C_JOBS.held.slice(0, 8)}`,
           B,
-          "failing — retry at",
+          // ONE WORD (addendum 3, C): the held case waiting, amber; the failing subject failing.
+          "failing",
         ],
-        htmlIncludes: [`href="/console/jobs?subject=${R1C_JOBS.held}"`, '>awaiting a mediator</a> <span class="tabular-nums">1</span>'],
-        never: ['href="/o/', ">all</a>"],
+        htmlIncludes: [`href="/console/jobs?subject=${R1C_JOBS.held}"`, '>awaiting a mediator</a> <span class="tabular-nums">1</span>', '<span class="text-amber-800">waiting</span>'],
+        never: ['href="/o/', ">all</a>", "failing — retry at", "subject needs a person"],
         inspect: fitsOneTable("the subjects table"),
       },
       {
@@ -4767,7 +4771,7 @@ const CC1_PEOPLE = [
         name: "cc1-03-sam-console-jobs-one-subject",
         path: () => `/console/jobs?subject=${R1C_JOBS.decided}`,
         status: 200,
-        contains: [`Settlement ${R1C_JOBS.decided.slice(0, 8)}… of Halford Demo Ltd — 2 jobs`, "← every subject", "Step", "stepped aside — decided", "queued"],
+        contains: [`Settlement ${R1C_JOBS.decided.slice(0, 8)}… of Halford Demo Ltd — 2 jobs`, "← every subject", "Step", "decided", "queued"],
         never: ['href="/o/', "needs attention"],
         inspect: fitsOneTable("the subject's steps"),
       },
@@ -4775,8 +4779,8 @@ const CC1_PEOPLE = [
         name: "cc1-04-sam-console-jobs-every-job",
         path: () => "/console/jobs?view=jobs",
         status: 200,
-        contains: ["every job", "Kind:", "tokenise", "mediate", "failed — retry at", "2 attempts", "rpc_unavailable", "Last attempt", "Created", "jobs 1–5 of 5", "a page of"],
-        never: ['href="/o/', "Attempts", "tokenize<"],
+        contains: ["every job", "Kind:", "tokenise", "mediate", "failing", "after 2 attempts", "rpc_unavailable", "Last attempt", "Created", "jobs 1–5 of 5", "a page of"],
+        never: ['href="/o/', "Attempts", "tokenize<", "failed — retry at"],
         inspect: fitsOneTable("the jobs table"),
         // Five jobs, two hands, two settlements, a verdict and B's chain row — r1c-01's world, after its fourth picture.
         after: r1cAfter("cc1's jobs world", removeR1cJobs, 11),
