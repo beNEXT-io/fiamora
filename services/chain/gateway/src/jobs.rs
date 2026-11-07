@@ -171,25 +171,38 @@ pub async fn done(db: &ChainDb, job: &Job) -> Result<()> {
 /// BACKS OFF RATHER THAN SPINNING. A job that failed because the node was
 /// unreachable will fail again a second later, and a worker that retried
 /// immediately would burn attempts and fees against a chain that is down.
+///
+/// AND STOPS AT THE CAP (chain chore 5). A job of any kind but `mediate` whose
+/// claim was its [`MAX_ATTEMPTS`]th ends as a yield does — `failed` with no
+/// retry scheduled, which `requeue_due` never returns — with
+/// `stopped after ⟨attempts⟩ attempts: ⟨why⟩` its record. The console reads it
+/// as *stopped* and offers a person *Retry* or *Retire*.
 pub async fn failed(db: &ChainDb, job: &Job, why: &str) -> Result<()> {
     // Exponential, capped. Attempt 1 waits 30s, attempt 5 waits 8 minutes, and
     // it stops growing there — a queue that backs off for an hour is a queue
     // nobody notices has stopped.
     let backoff_seconds = 30_i64 * 2_i64.pow((job.attempts.max(1) as u32 - 1).min(4));
+    let stopped = stops_at_the_cap(job);
     let id = job.id;
-    let why = why.to_string();
+    let line = if stopped {
+        format!("stopped after {} attempts: {why}", job.attempts)
+    } else {
+        why.to_string()
+    };
     db.with_tenant(job.tenant_id, move |tx| {
         Box::pin(async move {
             sqlx::query(
                 "update chain_jobs
                     set state = 'failed',
                         last_error = $2,
-                        next_attempt_at = now() + make_interval(secs => $3)
+                        next_attempt_at = case when $4 then null
+                                               else now() + make_interval(secs => $3) end
                   where id = $1",
             )
             .bind(id)
-            .bind(&why)
+            .bind(&line)
             .bind(backoff_seconds as f64)
+            .bind(stopped)
             .execute(&mut **tx)
             .await
             .context("mark job failed")?;
@@ -197,6 +210,20 @@ pub async fn failed(db: &ChainDb, job: &Job, why: &str) -> Result<()> {
         })
     })
     .await
+}
+
+/// WHETHER A FAILURE STOPS THE JOB (chain chore 5; addendum 1, A): its claim
+/// was its [`MAX_ATTEMPTS`]th, and it is not a `mediate`.
+///
+/// THE CAP SPARES `mediate`. A `mediate` failed with no retry is the shape a
+/// yield to a person's hand takes (`yielded`, above), and every reader of the
+/// queue reads that shape on a `mediate` as a person's — the console's
+/// *awaiting a mediator*, the desk's case file — so a capped one would read as
+/// a hand nobody laid, and no act could clear it. A failing `mediate` keeps
+/// its eight-minute retry and reads *failing*; telling a yielded `mediate`
+/// apart by its hands is a chain chore's row of its own.
+pub fn stops_at_the_cap(job: &Job) -> bool {
+    job.kind != "mediate" && job.attempts >= MAX_ATTEMPTS
 }
 
 /// Ends a claimed job that yielded to a person's hand — chain chore 4's review.
@@ -276,6 +303,15 @@ pub async fn requeue_due(db: &ChainDb) -> Result<u64> {
 /// _gateway-live.mjs`, `LIVE_WITHIN_SECONDS`), bound to it by a test that
 /// reads that file (rule 15): two languages, one number.
 pub const LIVE_WITHIN: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// THE RETRY CAP — chain chore 5, the founder's ruling 5.1 (b). Twenty-four
+/// attempts is about three hours at the ceiling — long enough for a testnet's
+/// evening outage (the founder's hardest job took twelve), short enough that a
+/// job broken by its own data stops the same afternoon; a person retries or
+/// retires it from the console (chain chore 5). A deferral gives its attempt
+/// back (`defer`, `defer_absent`), so a wait never counts toward it; a
+/// `mediate` is spared (`stops_at_the_cap`).
+pub const MAX_ATTEMPTS: i32 = 24;
 
 /// What `serve`'s start did with the jobs a process left `running` (R-23).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

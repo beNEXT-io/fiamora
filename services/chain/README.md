@@ -156,7 +156,18 @@ up as an extra row rather than as nothing at all.
 A job that fails is parked with a backoff (`next_attempt_at`), and only `serve`
 requeues it — which is OFF during a sitting. The founder wrote
 `update chain_jobs set state = 'queued' …` by hand twice in one drive; that is
-what `requeue-due` is for. The sequence:
+what `requeue-due` is for.
+
+**The cap (chain chore 5).** A job of any kind but `mediate` stops after
+`MAX_ATTEMPTS` — 24 — attempts (`jobs.rs`): `failed` with no retry scheduled
+and `last_error` `stopped after 24 attempts: …`, the shape `requeue-due` never
+returns. That is about three hours of failing at the eight-minute ceiling; a
+deferral gives its attempt back and never counts. A stopped job is a person's
+to look at — the console reads it as *stopped*. A `mediate` is spared: failed
+with no retry is how it yields to a person's hand (below), so it keeps its
+retry and reads *failing*.
+
+The sequence, for a job failing with a retry scheduled:
 
 1. **Read the row**: `select state, attempts, deferrals, last_error,
    next_attempt_at from chain_jobs where id = '<job>'`. The `last_error` names

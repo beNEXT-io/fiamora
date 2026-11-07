@@ -199,7 +199,11 @@ async fn the_issuer_is_the_entity_the_tokenize_job_names_not_the_tenants_first()
 
 /// An asset whose ONLY tokenize job failed is not "never tokenized": the halt
 /// names the precondition it checked (rule 29; the G2 review's finding) — a
-/// failed job on record, the requeue as the fix — before any tenant context.
+/// failed job on record — before any tenant context. AND ITS FIX BY THE JOB'S
+/// SHAPE (chain chore 5; addendum 1, D), the one row twice — the pair that
+/// diverges by one column (rule 20): planted STOPPED (no retry scheduled, the
+/// cap's shape, which `requeue-due` never returns), the console's retry; then
+/// given a retry, the requeue.
 #[tokio::test]
 async fn an_asset_whose_only_tokenize_job_failed_is_refused_naming_the_failure() {
     let Some(urls) = gate::database_urls() else {
@@ -217,17 +221,43 @@ async fn an_asset_whose_only_tokenize_job_failed_is_refused_naming_the_failure()
         .await
         .expect("the job that ran, removed");
 
-    let resolved = fiamora_chain_gateway::chain::issuer_of_asset(&db, asset).await;
+    let stopped = fiamora_chain_gateway::chain::issuer_of_asset(&db, asset).await;
+    // THE SAME ROW, GIVEN A RETRY: failing, not stopped.
+    sqlx::query(
+        "update chain_jobs set next_attempt_at = now() + interval '8 minutes' where tenant_id = $1::uuid",
+    )
+    .bind(FAILED_ONLY.tenant)
+    .execute(&owner)
+    .await
+    .expect("the twin given a retry");
+    let retrying = fiamora_chain_gateway::chain::issuer_of_asset(&db, asset).await;
     checked_then_swept(&owner, &FAILED_ONLY, || {
-        let err = resolved.expect_err("a failed job is not a resolution");
-        let text = format!("{err:#}");
+        let text = format!(
+            "{:#}",
+            stopped.expect_err("a stopped job is not a resolution")
+        );
         assert!(text.contains("1 tokenize job(s) for asset"), "{text}");
-        assert!(text.contains("failed"), "{text}");
-        assert!(text.contains("requeue-due"), "{text}");
+        assert!(text.contains("stopped after its attempts"), "{text}");
+        assert!(
+            text.contains("retry it from the console's jobs page"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("requeue-due"),
+            "requeue-due never returns a stopped job: {text}"
+        );
         assert!(
             !text.contains("has it been tokenized"),
             "a failed job on record is not 'never tokenized': {text}"
         );
+        let text = format!(
+            "{:#}",
+            retrying.expect_err("a failing job is not a resolution")
+        );
+        assert!(text.contains("1 tokenize job(s) for asset"), "{text}");
+        assert!(text.contains("every one failed"), "{text}");
+        assert!(text.contains("requeue-due"), "{text}");
+        assert!(!text.contains("console"), "{text}");
     })
     .await;
 }
