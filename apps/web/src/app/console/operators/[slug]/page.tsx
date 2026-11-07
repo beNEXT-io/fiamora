@@ -5,7 +5,7 @@ import { readOperator } from "@/modules/platform";
 import { Card, RecordList } from "@/app/o/_components/shared";
 import { Table } from "@/app/o/_components/table";
 import { consoleAt } from "../../_components/console-reads";
-import { JobsTable } from "../../_components/jobs-table";
+import { TonedRow } from "@/app/o/_components/toned";
 import { operatorPageView } from "../../_components/views";
 import { OPERATOR_PAGE_WORDS } from "../../_components/words";
 
@@ -16,7 +16,8 @@ import { OPERATOR_PAGE_WORDS } from "../../_components/words";
  * entity's name, through 0066's console read (R1c, stop 1 (c)) — supply,
  * denomination and chain half — its chain id, its code and its tokenisation,
  * a column each (the founder at the walk) — its marketplaces, its people with
- * their roles and seats, and its jobs. NO LINK INTO `/o/[slug]`: the console
+ * their roles and seats, and its jobs in one sentence with the way to them on
+ * the jobs page (console chore 1, stop 4). NO LINK INTO `/o/[slug]`: the console
  * reads an operator, it never enters one.
  *
  * A slug nobody holds — or no live platform seat — is the 404, whose own
@@ -80,17 +81,13 @@ export default async function ConsoleOperatorPage({ params }: { params: Promise<
         {"empty" in view.jobs ? (
           <p className="text-neutral-600">{view.jobs.empty}</p>
         ) : (
-          <>
-            <JobsTable rows={view.jobs.rows} withOperator={false} />
-            {view.jobs.more ? (
-              <p className="flex gap-3 text-sm text-neutral-600">
-                <span>{view.jobs.more.line}</span>
-                <a href={view.jobs.more.href} className="text-neutral-900 underline underline-offset-4">
-                  {OPERATOR_PAGE_WORDS.allJobs}
-                </a>
-              </p>
-            ) : null}
-          </>
+          <p className="text-sm">
+            <TonedRow row={{ lines: [view.jobs.line] }} />
+            {" · "}
+            <a href={view.jobs.link.href} className="text-neutral-900 underline underline-offset-4">
+              {view.jobs.link.text}
+            </a>
+          </p>
         )}
       </Card>
     </main>

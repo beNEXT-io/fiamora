@@ -31,7 +31,8 @@ export async function withdrawInvitation(formData: FormData): Promise<void> {
   let destination: string;
   try {
     await withdrawOperatorInvitation(session.userId, { invitationId, reason: field(formData, "reason") });
-    destination = messageHref(CONSOLE_PATHS.invitations, "operator_invitation_withdrawn");
+    // THE BANNER NAMES THE OPERATOR (console chore 1, stop 7; P3): the invitation's id — the page reads the row.
+    destination = `${CONSOLE_PATHS.invitations}?withdrawn=${encodeURIComponent(invitationId)}`;
   } catch (cause) {
     if (cause instanceof ConsoleRefusal) destination = CONSOLE_PATHS.invitations;
     else if (cause instanceof OperatorInvitationRefusal) {

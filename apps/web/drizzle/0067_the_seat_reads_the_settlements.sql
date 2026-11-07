@@ -1,0 +1,40 @@
+-- ================================================================
+-- SPEC-0005 console chore 1, addendum 3, D — THE SEAT READS
+-- `chain_settlements`, SO A SETTLEMENT'S ROW NAMES ITS ASSET (the founder at
+-- the walk of 6 November: "those subjects … hardly make any sense …
+-- truncated ids").
+--
+-- ONE POLICY, AND NOTHING ELSE. The console's jobs page names a settlement by
+-- its first eight; the settlement already says which asset it is about —
+-- `chain_settlements.chain_asset_id`, NOT NULL (ruling 30, 0042: a settlement
+-- whose asset is unknown is the state the column exists to refuse) — and the seat already
+-- reads `chain_assets` and `assets` (0065). It did not read
+-- `chain_settlements`. With this read, the seam carries a settlement's
+-- `chain_asset_id` → `chain_assets.asset_id` beside each job, and `platform`
+-- names the asset as it names a `tokenize`'s.
+--
+-- 0066's shape exactly: SELECT, TO fiamora_app, USING the one predicate,
+-- named `<table>_platform_seat_read`. The grant already stands — SELECT to
+-- fiamora_app (0026) — so this writes a policy and nothing else; every write
+-- on the table is still its tenant policy's to judge, and the app holds none.
+-- Asked once per statement, as an InitPlan (0065).
+--
+-- NOTHING WIDENS FOR THE DESK. `withTenant` sets `app.tenant_id` alone, so
+-- `platform_seat_held()` is false under it whoever is signed in; `withUser`
+-- refuses to run with a tenant bound. A person who holds a platform seat reads
+-- every operator's settlements under `withUser` alone, as they read every
+-- operator's jobs, and nobody reads one more row than before.
+--
+-- NOT HERE, deliberately: `participations` — the console does not read an
+-- investor's records, so a participation stays its first eight under its
+-- operator; and `orders` — a `settle` job names its order only until the
+-- worker makes the settlement, a short window, so an order stays its first
+-- eight too.
+--
+-- Custom (gate chore 3's 0061): drizzle expresses no policies (0026), so
+-- drizzle-kit numbered, journalled and snapshotted this file and the policy is
+-- written here.
+-- ================================================================
+CREATE POLICY chain_settlements_platform_seat_read ON chain_settlements
+  FOR SELECT TO fiamora_app
+  USING ((SELECT platform_seat_held()));

@@ -470,6 +470,13 @@
       "when": 1793924260759,
       "tag": "0066_the_console_third_part_and_p3_at_the_database",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1794013034543,
+      "tag": "0067_the_seat_reads_the_settlements",
+      "breakpoints": true
     }
   ]
 }

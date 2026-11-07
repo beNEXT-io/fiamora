@@ -20,7 +20,8 @@
  * modules and the app may use; nothing imports past this file.
  */
 
-export { CHAIN_JOB_KINDS, ChainSeam } from "./seam";
+export { CHAIN_JOB_KINDS, ChainSeam, SUBJECT_STANDINGS } from "./seam";
+export type { ChainJobKind, SubjectStanding } from "./seam";
 export { blockFor } from "./block";
 
 export {
@@ -94,6 +95,7 @@ export type {
   CustodyRead,
   EvidenceRow,
   GatewayInstance,
+  JobCounts,
   JobRead,
   JobsFilter,
   JobsRead,
@@ -118,4 +120,6 @@ export type {
   ServiceHealth,
   SettlementState,
   SettlementView,
+  SubjectRead,
+  SubjectsRead,
 } from "./views";

@@ -10,8 +10,22 @@
 
 export type SortDirection = "asc" | "desc";
 
-/** A hundred rows a page (the Holders brief §2.C; the console's register, R1b). */
+/** A hundred rows a page — the Holders tab's (the Holders brief §2.C), unchanged by console chore 1 (ruling 3.7). */
 export const REGISTER_PAGE_SIZE = 100;
+
+/**
+ * THE PAGE SIZES A CONSOLE REGISTER OFFERS (console chore 1, ruling 3.7):
+ * twenty-five by default, then fifty and a hundred, chosen in the cut line and
+ * kept in the address as `?size=`. ONE LIST: the console's module holds what it
+ * is handed to a bound, never to a copy of this (addendum 1, J).
+ */
+export const REGISTER_SIZES = [25, 50, 100] as const;
+export type RegisterSize = (typeof REGISTER_SIZES)[number];
+
+/** `?size=` as one of the three, spelled as the cut line writes it, or the first — twenty-five — for anything else. */
+export function sizeOf(value: string | undefined): RegisterSize {
+  return REGISTER_SIZES.find((size) => String(size) === value) ?? REGISTER_SIZES[0];
+}
 
 /** One value of a query, or nothing where it is absent or given twice — an address carries each part once. */
 export function queryValue(value: string | string[] | undefined): string | undefined {

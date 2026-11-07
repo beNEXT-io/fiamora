@@ -9,7 +9,8 @@
  * created in the same second.
  */
 import { describe, expect, it } from "vitest";
-import type { ConsoleJob, OperatorPage, OperatorRow } from "@/modules/platform";
+import type { JobCounts } from "@/modules/chain";
+import type { ConsoleJob, ConsoleJobs, OperatorPage, OperatorRow } from "@/modules/platform";
 import {
   OPERATORS_CSV_HEADER,
   type OperatorShow,
@@ -21,9 +22,13 @@ import {
   showCounts,
 } from "../_components/operators";
 import { jobRowView, jobsHref, jobsStateOf, jobsView, operatorPageView, operatorsView } from "../_components/views";
+import { CONSOLE_PAGE_MAX, CONSOLE_PAGE_SIZE, consolePageSize } from "@/modules/platform";
+import { REGISTER_SIZES, sizeOf } from "@/app/o/_components/register";
 import { JOBS_WORDS, OPERATOR_PAGE_WORDS } from "../_components/words";
 
 const at = (iso: string) => new Date(iso);
+/** The views' clock — the console chore's pages read `now` once, in the request. */
+const NOW = at("2026-11-06T21:00:00.000Z");
 const OPS = { name: null, email: "ops@fiamora.demo" };
 
 const row = (slug: string, overrides: Partial<OperatorRow> = {}): OperatorRow => ({
@@ -67,7 +72,7 @@ const ROWS: OperatorRow[] = [
 
 const slugs = (rows: readonly OperatorRow[]) => rows.map((r) => r.slug);
 /** The register's default state, spelled — `operatorsStateOf({})` must return exactly this. */
-const DEFAULT = { q: "", show: "all", sort: "created", dir: "desc", page: 1 } as const;
+const DEFAULT = { q: "", show: "all", sort: "created", dir: "desc", page: 1, size: 25 } as const;
 
 describe("R1b — the Operators register's state, as its address carries it", () => {
   it("defaults: no search, all, newest first by Created, the first page", () => {
@@ -81,7 +86,11 @@ describe("R1b — the Operators register's state, as its address carries it", ()
       sort: "operator",
       dir: "desc",
       page: 3,
+      size: 25,
     });
+    // CONSOLE CHORE 1 (ruling 3.7): the size, one of the three; a stranger the default.
+    expect(operatorsStateOf({ size: "50" }).size).toBe(50);
+    expect(operatorsStateOf({ size: "75" }).size).toBe(25);
     // A name sorts A–Z first; a figure or a clock largest or latest first.
     expect(operatorsStateOf({ sort: "operator" }).dir).toBe("asc");
     expect(operatorsStateOf({ sort: "owner" }).dir).toBe("asc");
@@ -175,10 +184,31 @@ describe("R1b — the register's addresses", () => {
   });
 
   it("a header's link: the same column reversed, another column its first direction — the search and the filter kept, the page reset", () => {
-    const state = { q: "x", show: "with-assets" as const, sort: "created" as const, dir: "desc" as const, page: 4 };
+    const state = { q: "x", show: "with-assets" as const, sort: "created" as const, dir: "desc" as const, page: 4, size: 25 as const };
     expect(operatorHeaderHref(BASE, state, "created")).toBe("/console/operators?q=x&show=with-assets&sort=created&dir=asc");
     expect(operatorHeaderHref(BASE, state, "operator")).toBe("/console/operators?q=x&show=with-assets&sort=operator&dir=asc");
     expect(operatorHeaderHref(BASE, state, "people")).toBe("/console/operators?q=x&show=with-assets&sort=people&dir=desc");
+    // CONSOLE CHORE 1: a chosen size kept by a sort; twenty-five never written.
+    expect(operatorHeaderHref(BASE, { ...state, size: 50 }, "people")).toBe("/console/operators?q=x&show=with-assets&sort=people&dir=desc&size=50");
+  });
+
+  it("console chore 1 (ruling 3.7): the register's cut at twenty-five, the size choice — 25 bold, 50 and 100 links keeping the search, the filter and the sort and opening at the first page", () => {
+    const many = Array.from({ length: 30 }, (_, i) => row(`bulk-${String(i).padStart(2, "0")}`));
+    const view = operatorsView(many, { ...DEFAULT, q: "bulk", page: 2 }, null);
+    expect(view.cut).toEqual({
+      line: "operators 26–30 of 30",
+      earlier: "/console/operators?q=bulk&sort=created&dir=desc",
+      later: null,
+      sizes: [
+        { text: "25", href: null },
+        { text: "50", href: "/console/operators?q=bulk&sort=created&dir=desc&size=50" },
+        { text: "100", href: "/console/operators?q=bulk&sort=created&dir=desc&size=100" },
+      ],
+    });
+    expect(operatorsView(many, { ...DEFAULT, size: 50 }, null).cut?.line).toBe("operators 1–30 of 30");
+    expect(operatorsView(many, { ...DEFAULT, size: 50 }, null).search.hidden).toContainEqual(["size", "50"]);
+    // Every row of a register under the smallest size: the line still drawn, the choice still offered.
+    expect(operatorsView(many.slice(0, 3), DEFAULT, null).cut?.line).toBe("operators 1–3 of 3");
   });
 });
 
@@ -222,6 +252,30 @@ describe("R1b — the register as a file (addendum 1, M)", () => {
 });
 
 /** A job as the console reads one — the operator's page and the jobs page draw the same row: a `settle` before its settlement exists, about its order. */
+/** No jobs counted — the three counts a hand-built read carries beside its rows (console chore 1, stop 1 (c)). */
+const NONE: JobCounts = {
+  jobs: 0,
+  queued: 0,
+  running: 0,
+  failing: 0,
+  stopped: 0,
+  awaiting: 0,
+  done: 0,
+  open: 0,
+  failures24h: 0,
+  subjects: 0,
+  attentionSubjects: 0,
+  awaitingSubjects: 0,
+  stoppedSubjects: 0,
+  personSubjects: 0,
+  doneSubjects: 0,
+  lastAt: null,
+  lastDoneAt: null,
+  nextRetryAt: null,
+  oldest: null,
+};
+const withCounts = (read: Omit<ConsoleJobs, "headline" | "shown" | "filtered">): ConsoleJobs => ({ ...read, headline: { counts: NONE, oldest: null }, shown: NONE, filtered: NONE });
+
 const job = (n: number, overrides: Partial<ConsoleJob> = {}): ConsoleJob => ({
   id: `c0b105e0-0002-4000-8000-${String(n).padStart(12, "0")}`,
   tenantId: HALFORD.tenantId,
@@ -229,6 +283,7 @@ const job = (n: number, overrides: Partial<ConsoleJob> = {}): ConsoleJob => ({
   domainRef: `c0b105e0-0003-4000-8000-${String(n).padStart(12, "0")}`,
   settlementId: null,
   subject: `c0b105e0-0003-4000-8000-${String(n).padStart(12, "0")}`,
+  settlementAssetId: null,
   about: { kind: "order", id: `c0b105e0-0003-4000-8000-${String(n).padStart(12, "0")}` },
   standing: "done",
   attempts: 1,
@@ -240,33 +295,61 @@ const job = (n: number, overrides: Partial<ConsoleJob> = {}): ConsoleJob => ({
 });
 
 describe("R1b — the review's two cuts and one filter, said where they are made", () => {
-  const page = (jobs: ConsoleJob[], jobsTotal: number): OperatorPage => ({ row: HALFORD, assets: [], marketplaces: [], people: [], jobs, jobsTotal });
+  const page = (jobs: OperatorPage["jobs"]): OperatorPage => ({ row: HALFORD, assets: [], marketplaces: [], people: [], jobs });
+  const spoken = (spans: readonly { text: string }[]) => spans.map((span) => span.text).join("");
 
-  it("an operator's page that shows the first hundred of its jobs SAYS so, and leads to all of them on the jobs page", () => {
-    const hundred = Array.from({ length: 100 }, (_, i) => job(i + 1));
-    const view = operatorPageView(page(hundred, 140)).jobs;
-    expect("rows" in view && view.rows).toHaveLength(100);
-    expect("rows" in view && view.more).toEqual({ line: "jobs 1–100 of 140", href: "/console/jobs?operator=halford-demo" });
-    // Every job on the page: no cut to say.
-    const all = operatorPageView(page(hundred.slice(0, 3), 3)).jobs;
-    expect("rows" in all && all.more).toBeNull();
+  it("console chore 1 (stop 4; ruling 3.6): the Jobs card is one sentence and a link — Halford Demo's as drawn; the open key the same count (F9)", () => {
+    const halford = { counts: { ...NONE, jobs: 68, done: 68, subjects: 14, doneSubjects: 14, lastAt: at("2026-11-02T15:33:02.000Z") }, oldest: null };
+    const view = operatorPageView(page(halford));
+    expect("line" in view.jobs && spoken(view.jobs.line)).toBe("68 jobs on 14 subjects, none open · the last at 2 Nov 2026, 15:33:02 UTC");
+    expect("line" in view.jobs && view.jobs.link).toEqual({ text: "see the jobs", href: "/console/jobs?operator=halford-demo&view=subjects" });
+    expect(view.keys).toContainEqual(["open jobs", "0"]);
+    // Two open, and the key says two — the card's count, never the register row's copy.
+    const busy = operatorPageView(page({ counts: { ...halford.counts, open: 2, queued: 1, failing: 1 }, oldest: null }));
+    expect("line" in busy.jobs && spoken(busy.jobs.line).startsWith("68 jobs on 14 subjects, 2 open ·")).toBe(true);
+    expect(busy.keys).toContainEqual(["open jobs", "2"]);
+    expect(operatorPageView(page({ counts: NONE, oldest: null })).jobs).toEqual({ empty: "No jobs." });
+  });
+
+  it("console chore 1 (stop 4): Recovery — asset 36's card — the stopped subject said apart, amber, with its since; awaiting a mediator the same", () => {
+    const since = at("2026-09-26T13:02:47.000Z");
+    const recovery = {
+      counts: { ...NONE, jobs: 3, done: 2, stopped: 1, subjects: 2, stoppedSubjects: 1, personSubjects: 1, lastAt: at("2026-09-26T13:05:00.000Z") },
+      oldest: { about: { kind: "settlement" as const, id: "616752de-0000-4000-8000-000000000001", assetName: null }, operator: null, kind: "affirm", standing: "stopped" as const, since },
+    };
+    const view = operatorPageView(page(recovery));
+    const line = "line" in view.jobs ? view.jobs.line : [];
+    expect(spoken(line)).toBe("3 jobs on 2 subjects, none open · 1 stopped since 26 Sep 2026 · the last at 26 Sep 2026, 13:05:00 UTC");
+    expect(line.find((span) => span.text.startsWith("1 stopped"))?.tone).toBe("amber");
+    const awaiting = operatorPageView(page({ ...recovery, counts: { ...recovery.counts, stoppedSubjects: 0, awaitingSubjects: 1 } }));
+    expect("line" in awaiting.jobs && spoken(awaiting.jobs.line)).toContain(" · 1 awaiting a mediator since 26 Sep 2026 · ");
   });
 
   it("an operator the address names and nobody holds: the list is empty, and the form names that operator — never *every operator*", () => {
-    const state = jobsStateOf({ operator: "nobody-holds-this" });
-    const view = jobsView({ rows: [], total: 0, subjects: 0, page: 1, pageSize: 100, operators: [{ name: "Halford Demo Ltd", slug: "halford-demo" }] }, state);
+    const state = jobsStateOf({ operator: "nobody-holds-this", view: "jobs" });
+    const read = { level: "jobs" as const, read: withCounts({ rows: [], total: 0, subjects: 0, page: 1, pageSize: 25, operators: [{ name: "Halford Demo Ltd", slug: "halford-demo" }] }) };
+    const view = jobsView(read, state, NOW);
     expect(view.table).toEqual({ empty: "No jobs." });
     expect(view.form.operator).toBe("nobody-holds-this");
     expect(view.operators).toContainEqual({ value: "nobody-holds-this", text: "nobody-holds-this" });
     // An operator someone holds is offered once, by its name.
-    const held = jobsView({ rows: [], total: 0, subjects: 0, page: 1, pageSize: 100, operators: [{ name: "Halford Demo Ltd", slug: "halford-demo" }] }, jobsStateOf({ operator: "halford-demo" }));
+    const held = jobsView(read, jobsStateOf({ operator: "halford-demo" }), NOW);
     expect(held.operators.filter((option) => option.value === "halford-demo")).toEqual([{ value: "halford-demo", text: "Halford Demo Ltd" }]);
   });
 
-  it("the jobs page's cut comes from the read's own page size, never a number typed here", () => {
+  it("the jobs page's cut comes from the read's own page size, never a number typed here — the size choice beside it", () => {
     const rows = Array.from({ length: 2 }, (_, i) => ({ ...job(i + 1), operator: { name: "Halford Demo Ltd", slug: "halford-demo" } }));
-    const view = jobsView({ rows, total: 5, subjects: 0, page: 2, pageSize: 2, operators: [] }, jobsStateOf({ page: "2" }));
-    expect(view.cut).toEqual({ line: "jobs 3–4 of 5", earlier: "/console/jobs", later: "/console/jobs?page=3" });
+    const view = jobsView({ level: "jobs", read: withCounts({ rows, total: 5, subjects: 0, page: 2, pageSize: 2, operators: [] }) }, jobsStateOf({ view: "jobs", page: "2" }), NOW);
+    expect(view.cut).toEqual({
+      line: "jobs 3–4 of 5",
+      earlier: "/console/jobs?view=jobs",
+      later: "/console/jobs?view=jobs&page=3",
+      sizes: [
+        { text: "25", href: null },
+        { text: "50", href: "/console/jobs?view=jobs&size=50" },
+        { text: "100", href: "/console/jobs?view=jobs&size=100" },
+      ],
+    });
   });
 });
 
@@ -282,50 +365,61 @@ describe("R1c, stop 1 — Subject, State, the heading's two numbers, the fifth f
   const VERDICT = "9b1e77a0-0000-4000-8000-000000000001";
   const ASSET = "a55e7000-0000-4000-8000-000000000001";
 
-  it("the columns are eight from nine — Subject for Reference, no Next attempt", () => {
-    expect([...JOBS_WORDS.columns]).toEqual(["Operator", "Kind", "Subject", "State", "Attempts", "Last attempt", "Error", "Created"]);
+  it("the columns: six from eight (console chore 1, stop 2 (e)) — Attempts folded into State, the error beneath it", () => {
+    expect([...JOBS_WORDS.columns]).toEqual(["Operator", "Kind", "Subject", "State", "Last attempt", "Created"]);
   });
 
-  it("the Subject — an asset by its name, a settlement by its first eight, an order and a participation by their word; the whole reference on hover; a link to the jobs about it, never into the operator", () => {
+  it("the Subject, stacked (addendum 3, C) — an asset's name over *asset*; a settlement, an order, a participation — and an asset the console could not name — by its word and first eight over its word; the whole reference on hover; a link to the jobs about it, never into the operator", () => {
     const mediate = jobRowView(
-      job(1, { kind: "mediate", domainRef: `${SETTLEMENT}:${VERDICT}`, settlementId: SETTLEMENT, subject: SETTLEMENT, about: { kind: "settlement", id: SETTLEMENT } }),
+      job(1, { kind: "mediate", domainRef: `${SETTLEMENT}:${VERDICT}`, settlementId: SETTLEMENT, subject: SETTLEMENT, about: { kind: "settlement", id: SETTLEMENT, assetName: null } }),
       null,
     );
-    expect(mediate.subject).toEqual({ text: "4835d184…", title: `${SETTLEMENT}:${VERDICT}`, href: `/console/jobs?subject=${SETTLEMENT}` });
+    expect(mediate.subject).toEqual({ text: "settlement 4835d184…", beneath: "settlement", title: `${SETTLEMENT}:${VERDICT}`, href: `/console/jobs?subject=${SETTLEMENT}` });
     const tokenize = jobRowView(job(2, { kind: "tokenize", domainRef: ASSET, subject: ASSET, about: { kind: "asset", id: ASSET, name: "Riverside Loan Notes" } }), null);
-    expect(tokenize.subject).toEqual({ text: "Riverside Loan Notes", title: ASSET, href: `/console/jobs?subject=${ASSET}` });
-    // An asset the console could not name: its first eight, never a blank cell.
-    expect(jobRowView(job(3, { kind: "tokenize", domainRef: ASSET, subject: ASSET, about: { kind: "asset", id: ASSET, name: null } }), null).subject.text).toBe("a55e7000…");
-    expect(jobRowView(job(4), null).subject.text).toBe("order c0b105e0…");
+    expect(tokenize.subject).toEqual({ text: "Riverside Loan Notes", beneath: "asset", title: ASSET, href: `/console/jobs?subject=${ASSET}` });
+    // An asset the console could not name: its word and first eight, never a blank cell.
+    expect(jobRowView(job(3, { kind: "tokenize", domainRef: ASSET, subject: ASSET, about: { kind: "asset", id: ASSET, name: null } }), null).subject.text).toBe("asset a55e7000…");
+    expect(jobRowView(job(4), null).subject).toMatchObject({ text: "order c0b105e0…", beneath: "order" });
     const provision = job(5, { kind: "provision_investor_account", about: { kind: "participation", id: "9a271c10-0000-4000-8000-000000000001" } });
-    expect(jobRowView(provision, null).subject.text).toBe("participation 9a271c10…");
+    expect(jobRowView(provision, null).subject).toMatchObject({ text: "participation 9a271c10…", beneath: "participation" });
     expect(mediate.subject.href.startsWith("/o/")).toBe(false);
   });
 
-  it("the State — a failing job's retry clock folded in, to the second; every other standing its own words", () => {
+  it("the State in ONE WORD (addendum 3, C) — amber for stopped and waiting alone; *after ⟨N⟩ attempts* beneath only where more than one; the retry's clock not in every job's row", () => {
     const failing = job(6, { standing: "failed", nextAttemptAt: at("2026-11-06T14:03:20.000Z"), lastError: "NodeUnreachable" });
-    expect(jobRowView(failing, null).state).toEqual({ text: "failed — retry at 14:03:20 UTC", tone: "plain" });
-    expect(jobRowView(job(7, { standing: "awaiting" }), null).state.text).toBe("awaiting a mediator");
-    expect(jobRowView(job(8, { standing: "decided" }), null).state.text).toBe("stepped aside — decided");
+    expect(jobRowView(failing, null).state).toEqual({ text: "failing", tone: "plain" });
+    expect(jobRowView({ ...failing, attempts: 3 }, null).beneath).toEqual([
+      { text: "after 3 attempts", tone: "muted" },
+      { text: "NodeUnreachable", tone: "plain" },
+    ]);
+    expect(jobRowView(job(7, { standing: "awaiting" }), null).state).toEqual({ text: "waiting", tone: "amber" });
+    expect(jobRowView(job(8, { standing: "decided" }), null).state).toEqual({ text: "decided", tone: "plain" });
     expect(jobRowView(job(9, { standing: "queued" }), null).state.text).toBe("queued");
+    expect(jobRowView(job(10, { standing: "stopped" }), null).state).toEqual({ text: "stopped", tone: "amber" });
+    expect(jobRowView(job(11, { attempts: 12 }), null)).toMatchObject({ state: { text: "done", tone: "plain" }, beneath: [{ text: "after 12 attempts", tone: "muted" }] });
+    expect(jobRowView(job(12), null).beneath, "once: nothing beneath").toEqual([]);
     expect(Object.keys(jobRowView(failing, null))).not.toContain("nextAttempt");
   });
 
   it("the heading says both numbers where the awaiting jobs and their settlements differ — and nothing where they agree, or under another standing", () => {
     const rows = [1, 2, 3].map((n) => ({ ...job(n, { standing: "awaiting" as const }), operator: null }));
+    const read = (subjects: number) => ({ level: "jobs" as const, read: withCounts({ rows, total: 3, subjects, page: 1, pageSize: 25, operators: [] }) });
     const awaiting = jobsStateOf({ state: "awaiting" });
-    expect(jobsView({ rows, total: 3, subjects: 2, page: 1, pageSize: 100, operators: [] }, awaiting).heading).toBe("3 jobs on 2 settlements");
-    expect(jobsView({ rows, total: 3, subjects: 3, page: 1, pageSize: 100, operators: [] }, awaiting).heading).toBeNull();
-    expect(jobsView({ rows, total: 3, subjects: 2, page: 1, pageSize: 100, operators: [] }, jobsStateOf({})).heading).toBeNull();
+    expect(jobsView(read(2), awaiting, NOW).heading).toBe("3 jobs on 2 settlements");
+    expect(jobsView(read(3), awaiting, NOW).heading).toBeNull();
+    expect(jobsView(read(2), jobsStateOf({ view: "jobs" }), NOW).heading).toBeNull();
   });
 
-  it("the fifth filter — the address's subject kept as given, carried by the state links, the form and the pages; a value that is no uuid kept too, so the seam matches nothing rather than everything", () => {
-    const state = jobsStateOf({ subject: SETTLEMENT, state: "awaiting" });
+  it("the fifth filter — the address's subject opens level three from any view, kept as given in its own field; a value that is no uuid kept too, so the seam matches nothing rather than everything", () => {
+    for (const view of ["attention", "subjects", "jobs"]) expect(jobsStateOf({ subject: SETTLEMENT, view, state: "awaiting" }).view).toBe("subject");
+    const state = jobsStateOf({ subject: SETTLEMENT, operator: "halford-demo" });
     expect(state.subject).toBe(SETTLEMENT);
-    expect(jobsHref({ operator: null, kind: null, subject: SETTLEMENT, standing: null, failures24h: false })).toBe(`/console/jobs?subject=${SETTLEMENT}`);
-    const view = jobsView({ rows: [], total: 0, subjects: 0, page: 1, pageSize: 100, operators: [] }, state);
-    expect(view.form.hidden).toContainEqual(["subject", SETTLEMENT]);
-    expect(view.states.every((link) => link.href.includes(`subject=${SETTLEMENT}`))).toBe(true);
+    expect(jobsHref({ subject: SETTLEMENT })).toBe(`/console/jobs?subject=${SETTLEMENT}`);
+    const view = jobsView({ level: "jobs", read: withCounts({ rows: [], total: 0, subjects: 0, page: 1, pageSize: 25, operators: [] }) }, state, NOW);
+    expect(view.form.subject).toBe(SETTLEMENT);
+    expect(view.form.hidden).toEqual([["operator", "halford-demo"]]);
+    expect([view.views, view.states]).toEqual([null, null]);
+    expect(view.back).toEqual({ text: "← every subject", href: "/console/jobs?operator=halford-demo&view=subjects" });
     expect(jobsStateOf({ subject: "not-a-subject" }).subject).toBe("not-a-subject");
   });
 
@@ -338,8 +432,7 @@ describe("R1c, stop 1 — Subject, State, the heading's two numbers, the fifth f
       ],
       marketplaces: [],
       people: [],
-      jobs: [],
-      jobsTotal: 0,
+      jobs: { counts: NONE, oldest: null },
     });
     expect([...OPERATOR_PAGE_WORDS.assetColumns]).toEqual(["Asset", "Issuer", "Supply", "Currency", "Chain id", "Code", "Tokenisation"]);
     expect("rows" in view.assets && view.assets.rows.map((r) => r.cells.slice(0, 2))).toEqual([
@@ -347,5 +440,28 @@ describe("R1c, stop 1 — Subject, State, the heading's two numbers, the fifth f
       ["Walkthrough Ordinaries", "—"],
     ]);
     expect(Object.keys(OPERATOR_PAGE_WORDS)).not.toContain("issuersGap");
+  });
+});
+
+/**
+ * CONSOLE CHORE 1 — THE PAGE SIZE (ruling 3.7; the reading's rule 9 note;
+ * addendum 1, J): `?size=` as one of the three the register offers, twenty-five
+ * for anything else; the console's module holds what it is handed to its bound
+ * — never to a copy of the list — and every size offered is within it.
+ */
+describe("console chore 1 — the page size: 25 · 50 · 100, the default, a stranger; the module's bound", () => {
+  it("sizeOf: each of the three as asked; nothing, a stranger, a fraction, a negative, a word or a padded number — twenty-five", () => {
+    expect([sizeOf("25"), sizeOf("50"), sizeOf("100")]).toEqual([25, 50, 100]);
+    for (const stranger of [undefined, "", "10", "75", "250", "1000", "50.5", "-25", "fifty", " 50", "50 "]) {
+      expect(sizeOf(stranger), JSON.stringify(stranger)).toBe(25);
+    }
+  });
+
+  it("the module's bound: every size the page offers is within it, its default the page's first; anything outside it the default — a bound, not a list", () => {
+    for (const size of REGISTER_SIZES) expect(consolePageSize(size)).toBe(size);
+    expect(REGISTER_SIZES[0]).toBe(CONSOLE_PAGE_SIZE);
+    expect(Math.max(...REGISTER_SIZES)).toBeLessThanOrEqual(CONSOLE_PAGE_MAX);
+    for (const stranger of [undefined, 0, -1, 2.5, 101, 1000, Number.NaN]) expect(consolePageSize(stranger), String(stranger)).toBe(CONSOLE_PAGE_SIZE);
+    expect(consolePageSize(7), "a whole number within the bound is taken as asked").toBe(7);
   });
 });

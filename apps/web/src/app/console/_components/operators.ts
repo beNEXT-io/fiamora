@@ -1,5 +1,5 @@
 import type { OperatorRow } from "@/modules/platform";
-import { type SortDirection, csvField, directionOr, inertName, pageNumberOf, queryOf, queryValue as one } from "@/app/o/_components/register";
+import { REGISTER_SIZES, type RegisterSize, type SortDirection, csvField, directionOr, inertName, pageNumberOf, queryOf, queryValue as one, sizeOf } from "@/app/o/_components/register";
 import { createdByForFile, personWords } from "./words";
 
 /**
@@ -23,13 +23,15 @@ export type OperatorShow = (typeof OPERATOR_SHOWS)[number];
 /** The register reads newest first by default (R1b, stop 4). */
 export const DEFAULT_OPERATOR_SORT: OperatorSort = "created";
 
-/** The register's state, as its address carries it: the search, the filter, the sort and its direction, the page. */
+/** The register's state, as its address carries it: the search, the filter, the sort and its direction, the page and its size. */
 export interface OperatorsState {
   q: string;
   show: OperatorShow;
   sort: OperatorSort;
   dir: SortDirection;
   page: number;
+  /** Rows a page — 25, 50 or 100 (console chore 1, ruling 3.7). */
+  size: RegisterSize;
 }
 
 /** A column's first direction: a name A–Z, a figure or a clock largest or latest first. */
@@ -48,6 +50,7 @@ export function operatorsStateOf(query: Record<string, string | string[] | undef
     sort,
     dir: directionOr(one(query.dir), firstDirection(sort)),
     page: pageNumberOf(one(query.page)),
+    size: sizeOf(one(query.size)),
   };
 }
 
@@ -124,13 +127,17 @@ export function showCounts(rows: readonly OperatorRow[]): Record<OperatorShow, n
   return Object.fromEntries(OPERATOR_SHOWS.map((show) => [show, rows.filter((row) => shows(row, show)).length])) as Record<OperatorShow, number>;
 }
 
-/** THE REGISTER'S ADDRESS FOR A STATE: the search and the filter where there are any, the sort and its direction, the page past the first. */
-export function operatorsHref(base: string, state: Omit<OperatorsState, "page"> & { page?: number }): string {
+/**
+ * THE REGISTER'S ADDRESS FOR A STATE: the search and the filter where there are any, the sort and its direction, the
+ * size where it is not twenty-five, the page past the first.
+ */
+export function operatorsHref(base: string, state: Omit<OperatorsState, "page" | "size"> & { page?: number; size?: RegisterSize }): string {
   const params = new URLSearchParams();
   if (state.q !== "") params.set("q", state.q);
   if (state.show !== "all") params.set("show", state.show);
   params.set("sort", state.sort);
   params.set("dir", state.dir);
+  if (state.size !== undefined && state.size !== REGISTER_SIZES[0]) params.set("size", String(state.size));
   if (state.page !== undefined && state.page > 1) params.set("page", String(state.page));
   return `${base}?${params.toString()}`;
 }
@@ -138,7 +145,7 @@ export function operatorsHref(base: string, state: Omit<OperatorsState, "page"> 
 /** A header's link: its column, the same column again reversed, any other its first direction — the page reset. */
 export function operatorHeaderHref(base: string, state: OperatorsState, sort: OperatorSort): string {
   const dir = state.sort === sort ? (state.dir === "asc" ? "desc" : "asc") : firstDirection(sort);
-  return operatorsHref(base, { q: state.q, show: state.show, sort, dir });
+  return operatorsHref(base, { q: state.q, show: state.show, sort, dir, size: state.size });
 }
 
 /** THE CSV'S HEADER (addendum 1, M). */

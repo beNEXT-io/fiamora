@@ -329,6 +329,16 @@ if (R1B_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=r1b is the plain fixture's:
  */
 const R1C_RUN = process.env.SHOTS_SET === "r1c";
 if (R1C_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=r1c is the plain fixture's: unset SHOTS_CHAIN — the console's pictures plant their own chain rows");
+/**
+ * CONSOLE CHORE 1 — A SET OF ITS OWN (the order's stop 9): `SHOTS_SET=console-chore-1` on the PLAIN fixture takes seven,
+ * as Sam F., with R1c's plants reused (rule 9) — the jobs page as it opens with one subject needing a person (cc1-01),
+ * every subject (cc1-02), one subject opened (cc1-03) and every job at twenty-five (cc1-04) over r1c-01's world;
+ * custody over r1c-03's (cc1-05); the seats over r1c-04's colleague (cc1-06); the invitations with r1c-06's one pending
+ * (cc1-07). Every plant taken back after its last picture, at the run's start and in its finally, into
+ * `docs/gates/console-chore-1/`. R1c's set stays as history, not re-run.
+ */
+const CC1_RUN = process.env.SHOTS_SET === "console-chore-1";
+if (CC1_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=console-chore-1 is the plain fixture's: unset SHOTS_CHAIN — the console's pictures plant their own chain rows");
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
   : path.resolve(
@@ -354,7 +364,9 @@ const OUT = process.env.SHOTS_OUT
                     ? ["r1b"]
                     : R1C_RUN
                       ? ["r1c"]
-                      : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
+                      : CC1_RUN
+                        ? ["console-chore-1"]
+                        : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
     );
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
@@ -4699,6 +4711,168 @@ const R1C_PEOPLE = [
   },
 ];
 
+/**
+ * A picture's page fits 1280 px, its one table inside its own column (r1c-01's measure; R1c, stop 1 (b)) — or, where
+ * `rows` says so, the jobs page's three rows above it (console chore 1, addendum 3, B: the home's card rows, a list
+ * drawn by the house's one table), each table inside its column; the measure logged is the register's, the last.
+ */
+const fitsOneTable = (what, { rows = false } = {}) => async (page, at) => {
+  const { wide, boxes } = await page.evaluate(() => ({
+    wide: document.documentElement.scrollWidth,
+    boxes: [...document.querySelectorAll("table")].map((table) => ({ inner: table.parentElement.scrollWidth, room: table.parentElement.clientWidth })),
+  }));
+  assert(wide <= 1280, `${at}: the page is ${wide} px wide in a 1280 px window — it scrolls sideways`);
+  assert(boxes.length === (rows ? 2 : 1), `${at}: ${boxes.length} tables on the page, expected ${rows ? `the three rows and ${what}` : `${what} alone`}`);
+  for (const box of boxes) assert(box.inner <= box.room, `${at}: a table is ${box.inner} px in its ${box.room} px column — it scrolls inside its box`);
+  const box = boxes.at(-1);
+  log(`✓ ${what} fits 1280 px — the page ${wide} px; the table ${box.inner} px in its ${box.room} px column`);
+};
+
+const CC1_PEOPLE = [
+  {
+    who: "sam",
+    email: "sam@fiamora.demo",
+    landing: { path: "/console", never: [] },
+    shots: [
+      {
+        name: "cc1-01-sam-console-jobs-attention",
+        before: plantR1cJobs,
+        path: () => "/console/jobs",
+        status: 200,
+        contains: [
+          "Jobs",
+          // THE THREE ROWS FIRST (addendum 3, B): the held case waits for a mediator; the failing tokenise and the queued job move.
+          "needs a person",
+          // ADDENDUM 3, D (0067): the held case named by the asset it names — B.
+          `a mediate on a settlement of ${B} at Halford Demo Ltd, waiting since`,
+          // ADDENDUM 4, B: whose act it is — the operator's mediator, on their Desk.
+          "for Halford Demo Ltd's mediator to decide the case on their Desk",
+          "moving",
+          "1 queued, 0 running, 1 failing — the gateway is retrying, the next at",
+          "if it keeps failing, open the subject for its error",
+          "on 1 subject; the last on",
+          "needs attention",
+          "every subject",
+          "every job",
+          "stopped",
+          // THE SUBJECTS THAT NEED ATTENTION, one row each, the chain on a line.
+          "Chain",
+          // THE FOUNDER'S DRAWING (addendum 3, C, D): B over *settlement ⟨first eight⟩*.
+          `settlement ${R1C_JOBS.held.slice(0, 8)}…`,
+          B,
+          // ONE WORD (addendum 3, C): the held case waiting, amber; the failing subject failing.
+          "failing",
+        ],
+        htmlIncludes: [
+          `href="/console/jobs?subject=${R1C_JOBS.held}"`,
+          `>${B}</a><span class="text-neutral-600">settlement ${R1C_JOBS.held.slice(0, 8)}…</span>`,
+          '>awaiting a mediator</a> <span class="tabular-nums">1</span>',
+          '<span class="text-amber-800">waiting</span>',
+        ],
+        never: ['href="/o/', ">all</a>", "failing — retry at", "subject needs a person", "days ago", "the next retry at"],
+        inspect: fitsOneTable("the subjects table", { rows: true }),
+      },
+      {
+        name: "cc1-02-sam-console-jobs-every-subject",
+        path: () => "/console/jobs?view=subjects",
+        status: 200,
+        contains: ["every subject", "Chain", A, B, `settlement ${R1C_JOBS.decided.slice(0, 8)}…`, "tokenise ✓", "mediate — decided", "subjects 1–4 of 4", "a page of"],
+        never: ['href="/o/'],
+        inspect: fitsOneTable("the subjects table", { rows: true }),
+      },
+      {
+        name: "cc1-03-sam-console-jobs-one-subject",
+        path: () => `/console/jobs?subject=${R1C_JOBS.decided}`,
+        status: 200,
+        contains: [`Settlement ${R1C_JOBS.decided.slice(0, 8)}… of ${B} at Halford Demo Ltd — 2 jobs`, "← every subject", "Step", "decided", "queued"],
+        never: ['href="/o/', "needs attention"],
+        inspect: fitsOneTable("the subject's steps"),
+      },
+      {
+        name: "cc1-04-sam-console-jobs-every-job",
+        path: () => "/console/jobs?view=jobs",
+        status: 200,
+        contains: ["every job", "Kind:", "tokenise", "mediate", "failing", "after 2 attempts", "rpc_unavailable", "never attempted", B, "Last attempt", "Created", "jobs 1–5 of 5", "a page of"],
+        never: ['href="/o/', "Attempts", "tokenize<", "failed — retry at"],
+        inspect: fitsOneTable("the jobs table", { rows: true }),
+        // Five jobs, two hands, two settlements, a verdict and B's chain row — r1c-01's world, after its fourth picture.
+        after: r1cAfter("cc1's jobs world", removeR1cJobs, 11),
+      },
+      {
+        name: "cc1-05-sam-console-custody",
+        before: plantR1cCustody,
+        path: () => "/console/custody",
+        status: 200,
+        contains: [
+          "Custody",
+          // ADDENDUM 4, C: the three lines in plain English, each led in bold.
+          "The platform holds the keys to 2 accounts — 1 registered on the chain,",
+          "1 not registered",
+          "It also sits on 1 asset as its mediator and auditor.",
+          "The platform's own key:",
+          "All of these keys come from one seed that only the gateway holds",
+          "platform/tier0-mediator-auditor",
+          "issuer account",
+          "the platform's seat",
+          RIVERSIDE,
+          WALKTHROUGH,
+          `${B} · #${R1C_CUSTODY.onChainAssetId}`,
+          "mediator and auditor",
+          "rows 1–3 of 3",
+        ],
+        htmlIncludes: [
+          `title="0x${r1cKey(`${RIVERSIDE} account`).toString("hex")}"`,
+          '<span class="text-amber-800">not registered</span>',
+          "<strong>The platform holds the keys to 2 accounts",
+          "<strong>All of these keys come from one seed",
+        ],
+        never: ['href="/o/', "Issuer accounts", "No investor accounts.", "holds keys for"],
+        inspect: fitsOneTable("the custody register"),
+        after: r1cAfter("cc1-05's custody", removeR1cCustody, 4),
+      },
+      {
+        name: "cc1-06-sam-console-seats",
+        before: plantR1cSeat,
+        path: () => "/console/seats",
+        status: 200,
+        contains: [
+          "Platform seats",
+          "1 live seat · 1 former",
+          "Former seats",
+          "the bootstrap, pnpm console:seat",
+          "your seat",
+          R1C_SEAT.email,
+          "covering the console through the Riverside launch",
+          "the launch closed; the cover ends",
+        ],
+        never: ['href="/o/', "Revocation's reason"],
+        after: r1cAfter("cc1-06's colleague", removeR1cSeat, 2),
+      },
+      {
+        name: "cc1-07-sam-console-invitations",
+        before: plantR1cInvitation,
+        path: () => "/console/invitations",
+        status: 200,
+        contains: [
+          "Operator invitations",
+          "1 pending · none accepted · none withdrawn · none expired",
+          R1C_INVITATION.name,
+          R1C_INVITATION.slug,
+          R1C_INVITATION.owner,
+          "pending · 6 days 22 h left",
+          "expires",
+          "Withdraw",
+          "invitations 1–1 of 1",
+        ],
+        htmlIncludes: [`href="/console/invitations/${R1C_INVITATION.id}/withdraw"`, '<span class="text-amber-800">1 pending</span>'],
+        never: [R1C_INVITATION.hash, "The link, for", 'href="/o/', "None."],
+        inspect: fitsOneTable("the invitations register"),
+        after: r1cAfter("cc1-07's invitation", removeR1cInvitation, 1),
+      },
+    ],
+  },
+];
+
 const log = (message) => console.log(`  ${message}`);
 
 let output = "";
@@ -4914,8 +5088,8 @@ try {
     if ((await removeR1bOwnerless()) > 0) log(`removed ${R1B_OWNERLESS.name}, left by an interrupted run`);
     if ((await removeR1bJobs()) > 0) log("removed r1b-05's jobs, left by an interrupted run");
   }
-  // R1c: likewise, every plant of the set.
-  if (R1C_RUN) {
+  // R1c — and console chore 1, which reuses its plants: likewise, every plant of the set.
+  if (R1C_RUN || CC1_RUN) {
     for (const [what, remove] of R1C_PLANTS) if ((await remove()) > 0) log(`removed ${what}, left by an interrupted run`);
   }
   if (CHAIN_RUN) {
@@ -4953,7 +5127,7 @@ try {
   /** The pictures showing a record list at its default key column (desk chore 8a, A3). */
   let recorded = 0;
 
-  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : W4_RUN ? W4_PEOPLE : DC10_RUN ? DC10_PEOPLE : R1A_RUN ? R1A_PEOPLE : R1B_RUN ? R1B_PEOPLE : R1C_RUN ? R1C_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
+  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : W4_RUN ? W4_PEOPLE : DC10_RUN ? DC10_PEOPLE : R1A_RUN ? R1A_PEOPLE : R1B_RUN ? R1B_PEOPLE : R1C_RUN ? R1C_PEOPLE : CC1_RUN ? CC1_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
 
     // THE LANDING — checked, not photographed: C1b's pictures stand; this is
@@ -5078,6 +5252,10 @@ try {
     // R1c's SET IS ITS OWN: six pictures on the plain fixture, all Sam's — the jobs, an operator, custody, the seats, the invite form, the invitations.
     assert(taken === 6, `R1c's set took ${taken} pictures, expected six`);
     console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — R1c's set; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`);
+  } else if (CC1_RUN) {
+    // CONSOLE CHORE 1's SET IS ITS OWN: seven pictures on the plain fixture, all Sam's — the jobs page at its levels, custody, the seats, the invitations.
+    assert(taken === 7, `console chore 1's set took ${taken} pictures, expected seven`);
+    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — console chore 1's set; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`);
   } else {
     // ONE REFUSAL. Every one taken above — ABC's asset under Halford's address,
     // an id that is nobody's, Halford's asset under ABC's address, an asset the
@@ -5194,8 +5372,8 @@ try {
         });
     }
   }
-  // R1c: every plant of the set, whatever happened — removed, and said.
-  if (R1C_RUN) {
+  // R1c — and console chore 1, which reuses its plants: every plant of the set, whatever happened — removed, and said.
+  if (R1C_RUN || CC1_RUN) {
     for (const [what, remove] of R1C_PLANTS) {
       await remove()
         .then((left) => {

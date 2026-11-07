@@ -1,13 +1,13 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0066 (67 files), branch run/console-r1c at commit 6 (SPEC-0005 R1c, migration 0066 amended in place, the review pass), snapshot 0066_snapshot.json sha256 bb3b98eed714098bb2a3aac2e302b78b331f46e7b8be6820ed8124dc55c98be5
-// Snapshot id a2a247fd-54d6-466a-ae2e-9784445d2bf6 (prev 995f3496-50a3-496b-9954-faa02c8824f7); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0067 (68 files), branch run/console-chore-1 at commit 9 (SPEC-0005 console chore 1, addendum 3, D — migration 0067, the seat reads the settlements), snapshot 0067_snapshot.json sha256 c27524ca895366cf60d5e7f1744fe857ff134e0d315d214c4c34eafd1d892a84
+// Snapshot id e08fca7f-b22b-4106-8551-433650c6c6c5 (prev a2a247fd-54d6-466a-ae2e-9784445d2bf6); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0066 (67 files), branch run/console-r1c at commit 6 (SPEC-0005 R1c, migration 0066 amended in place, the review pass), snapshot 0066_snapshot.json sha256 bb3b98eed714098bb2a3aac2e302b78b331f46e7b8be6820ed8124dc55c98be5.
+  Fiamora schema as built — migrations 0000–0067 (68 files), branch run/console-chore-1 at commit 9 (SPEC-0005 console chore 1, addendum 3, D — migration 0067, the seat reads the settlements), snapshot 0067_snapshot.json sha256 c27524ca895366cf60d5e7f1744fe857ff134e0d315d214c4c34eafd1d892a84.
   40 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
@@ -1129,7 +1129,7 @@ Table chain_settlements {
     - chain_settlements_ingest_disposition_check: "chain_settlements"."ingest_disposition" is null or "chain_settlements"."ingest_disposition" in ('recorded', 'unindexed', 'cleared')
     - chain_settlements_disposition_is_external: "chain_settlements"."ingest_disposition" is null or "chain_settlements"."origin" = 'external'
   RLS: E+F (0026).
-  Policies: chain_settlements_tenant_isolation; chain_settlements_service_discovery (0037): FOR SELECT TO fiamora_chain USING (true) — tier 1, ours by reference.
+  Policies: chain_settlements_tenant_isolation; chain_settlements_service_discovery (0037): FOR SELECT TO fiamora_chain USING (true) — tier 1, ours by reference; chain_settlements_platform_seat_read (0067): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat — a settlement names its asset, so the jobs page names it.
   Grants — fiamora_app: S (0026); fiamora_chain: S I U (0026).
   '''
 }
