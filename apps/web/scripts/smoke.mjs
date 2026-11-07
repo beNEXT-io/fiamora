@@ -236,6 +236,25 @@ const JOBS = {
   nothingMoving: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}nothingMoving: "([^"]+)",$/m),
   noneDone: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}noneDone: "([^"]+)",$/m),
 };
+/**
+ * CHAIN CHORE 5 (stop 5 (a)): a stopped job's two acts' words, read from their home (rule 30) — the links, the lines a
+ * retired or retried step reads, the banners, the reason's refusal, the two standings — and the cap from the gateway's
+ * own source, kept as its digits (a count of attempts, never a number this script does arithmetic on).
+ */
+const ACTS = {
+  retry: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}retry: "([^"]+)",$/m),
+  retire: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}retire: "([^"]+)",$/m),
+  retiredBy: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}retiredBy: "([^"]+)",$/m),
+  retriedBy: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}retriedBy: "([^"]+)",$/m),
+  newAttemptBelow: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}newAttemptBelow: "([^"]+)",$/m),
+  retiredBanner: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}retiredBanner: "([^"]+)",$/m),
+  retriedBanner: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}retriedBanner: "([^"]+)",$/m),
+  newAttemptQueued: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}newAttemptQueued: "([^"]+)",$/m),
+  reasonRefused: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}job_act_reason: "([^"]+)",$/m),
+  retired: sentenceFrom("../src/app/console/_components/words.ts", /^ {4}retired: "([^"]+)",$/m),
+  retried: sentenceFrom("../src/app/console/_components/words.ts", /^ {4}retried: "([^"]+)",$/m),
+  cap: sentenceFrom("../../../services/chain/gateway/src/jobs.rs", /^pub const MAX_ATTEMPTS: i32 = (\d+);$/m),
+};
 /** The operator invitation's words (R1c, stop 4), read from their homes: the console's, and the chooser's answers. */
 const INVITE = {
   mask: sentenceFrom("../src/app/console/_components/words.ts", /^ {2}mask: "([^"]+)",$/m),
@@ -4185,6 +4204,112 @@ try {
     }
   }
 
+  // ─── SPEC-0005 CHAIN CHORE 5 — a stopped job's two acts, through the console's own forms ───
+  //
+  // ON THE RUN'S OPERATOR AND ITS OWN SETTLEMENT (the order's stop 5 (a)): no gateway runs in a deterministic smoke, so
+  // what the cap would leave is planted — an `affirm` failed with no retry, at the cap's count and in its line's shape,
+  // on the platform settlement W1 planted. Then the staff, signed in again, read the first row's *Retry it, or Retire it*
+  // and drive both acts through the pages' own forms: a nine-character reason refused with the form holding what was
+  // typed; a retirement and its banner, the step *retired* with the staff's address and the reason; a second planted
+  // and retried, its banner by the new job's id, the copy queued with nothing counted. Every word read from its home;
+  // the forms' hidden job ids carried from the markup (`submitForm`), never supplied. The sweep takes the planted rows,
+  // the copy and the acts by the run's tenant (`chain_job_acts` before `chain_jobs`).
+  if (smokeChainAsset) {
+    const cc5Cursor = output.length;
+    const [settlement] = await sql(
+      `select id from chain_settlements where tenant_id = $1 and origin = 'platform' order by created_at desc limit 1`,
+      [smokeChainAsset.tenant_id],
+    );
+    assert(settlement, "the run has no platform settlement to plant a stopped job on");
+    const stoppedLine = `stopped after ${ACTS.cap} attempts: NodeUnreachable`;
+    /** What the cap leaves, planted: failed, no retry, the cap's count, its line — one party's affirm on the settlement. */
+    const plantStopped = async (party) =>
+      (
+        await sql(
+          `insert into chain_jobs (tenant_id, kind, domain_ref, settlement_id, state, attempts, last_attempt_at, next_attempt_at, last_error)
+           values ($1, 'affirm', $2, $3, 'failed', $4::int, now() - interval '1 hour', null, $5) returning id`,
+          [smokeChainAsset.tenant_id, `${settlement.id}:${party}`, settlement.id, ACTS.cap, stoppedLine],
+        )
+      )[0];
+    const { cookie: staffActs } = await signInAs(staffEmail);
+    const consoleRead = async (url, jar = staffActs) => {
+      const response = await fetch(`${ORIGIN}${url}`, { headers: { cookie: jar }, redirect: "manual" });
+      assert(response.status === 200, `${url} returned ${response.status} to the staff`);
+      const html = await response.text();
+      assertActionsUnbound(html, url);
+      return html;
+    };
+    const ownJobsUrl = `/console/jobs?operator=${encodeURIComponent(tenantSlug)}`;
+    const subjectUrl = `${ownJobsUrl}&subject=${settlement.id}`;
+    try {
+      // 1 · THE FIRST ROW OFFERS THE ACT (C-1): *needs a person · 1 … — Retry it, or Retire it*, the two words links.
+      const first = await plantStopped("issuer");
+      const retryUrl = `/console/jobs/${first.id}/retry`;
+      const retireUrl = `/console/jobs/${first.id}/retire`;
+      const withStopped = markupOf(await consoleRead(ownJobsUrl));
+      assert(/tabular-nums text-amber-800">1<\/span>/.test(withStopped), `${ownJobsUrl}: the first row does not count one job needing a person, amber`);
+      assert(
+        new RegExp(`stopped on [^<]* — <a href="${retryUrl}"[^>]*>${ACTS.retry}</a> it, or <a href="${retireUrl}"[^>]*>${ACTS.retire}</a> it`).test(withStopped),
+        `${ownJobsUrl}: the first row does not say *Retry it, or Retire it*, the two words links to the stopped job's pages`,
+      );
+      log("the jobs page's first row: one stopped job, and Retry it, or Retire it — each a link to its page (chain chore 5)");
+
+      // 2 · THE RETIRE PAGE: its facts — the cap's count and line — and a nine-character reason refused, the form keeping it.
+      const retirePage = await consoleRead(retireUrl);
+      assert(says(retirePage, `after ${ACTS.cap} attempts`) && says(retirePage, stoppedLine), `${retireUrl} does not say how many attempts and the cap's line`);
+      assert(says(retirePage, `${assetName} at ${operatorName}`), `${retireUrl} does not name the job's subject at its operator`);
+      const short = await submitForm(retirePage, staffActs, { reason: "ninechars" }, retireUrl);
+      assert(short.location.endsWith(`${retireUrl}?msg=job_act_reason`), `a nine-character reason redirected to ${short.location || "(nothing)"}`);
+      const draftJar = (cookieNamed(short.cookies, "fiamora_form_draft") ?? "").split(";")[0];
+      assert(draftJar !== "", "the refused act set no draft cookie — the form cannot keep what was typed");
+      const refusedPage = markupOf(await consoleRead(`${retireUrl}?msg=job_act_reason`, `${staffActs}; ${draftJar}`));
+      assert(refusedPage.includes(asMarkup(ACTS.reasonRefused)), `${retireUrl} does not say the reason's floor`);
+      assert(/<textarea[^>]*name="reason"[^>]*>ninechars<\/textarea>/.test(refusedPage), `${retireUrl}: the refused form does not hold what was typed`);
+      const [{ n: actsAfterShort }] = await sql(`select count(*)::int as n from chain_job_acts where job_id = $1`, [first.id]);
+      assert(actsAfterShort === 0, `a nine-character reason recorded ${actsAfterShort} act(s)`);
+      log("the retire page names the job, its attempts and the cap's line; a nine-character reason is refused, the form holding it (chain chore 5)");
+
+      // 3 · RETIRED, through the page's own form: the banner by the job's id; the step *retired* with who, when and why.
+      const retireReason = "the smoke retires its own planted affirm";
+      const retired = await submitForm(await consoleRead(retireUrl), staffActs, { reason: retireReason }, retireUrl);
+      assert(retired.location.endsWith(`/console/jobs?retired=${first.id}`), `retiring redirected to ${retired.location || "(nothing)"}`);
+      const afterRetire = await consoleRead(`/console/jobs?retired=${first.id}`);
+      assert(says(afterRetire, `${ACTS.retiredBanner} ${assetName} at ${operatorName}.`) && afterRetire.includes('role="status"'), "the jobs page did not say the job was retired, naming its subject");
+      const retiredStep = await consoleRead(subjectUrl);
+      assert(says(retiredStep, `${ACTS.retiredBy} ${staffEmail} on `) && says(retiredStep, retireReason), `${subjectUrl}: the retired step does not name the staff's address and the reason`);
+      assert(says(await consoleRead(ownJobsUrl), JOBS.nothingWaiting), `${ownJobsUrl}: a retired job still waits on a person`);
+      log("retired through its page: the banner names the subject; the step says who retired it, when and why; nothing waits (chain chore 5)");
+
+      // 4 · RETRIED: a second planted, its retry through its page — the banner by the NEW job's id, the copy queued, the counts.
+      const second = await plantStopped("mediator");
+      const secondRetryUrl = `/console/jobs/${second.id}/retry`;
+      const retryReason = "the smoke retries its own planted affirm";
+      const retried = await submitForm(await consoleRead(secondRetryUrl), staffActs, { reason: retryReason }, secondRetryUrl);
+      const copyId = /\/console\/jobs\?retried=([0-9a-f-]{36})$/.exec(retried.location ?? "")?.[1];
+      assert(copyId && copyId !== second.id, `retrying redirected to ${retried.location || "(nothing)"}, not the jobs page by the new job's id`);
+      const afterRetry = await consoleRead(`/console/jobs?retried=${copyId}`);
+      assert(says(afterRetry, `${ACTS.retriedBanner} ${assetName} at ${operatorName}; ${ACTS.newAttemptQueued}`), "the jobs page did not say the job was retried, naming its subject");
+      const [copy] = await sql(`select kind, domain_ref, state, attempts from chain_jobs where id = $1`, [copyId]);
+      assert(
+        copy?.kind === "affirm" && copy.domain_ref === `${settlement.id}:mediator` && copy.state === "queued" && copy.attempts === 0,
+        `the retry's new job is not the same work queued afresh: ${JSON.stringify(copy)}`,
+      );
+      const retriedStep = await consoleRead(subjectUrl);
+      assert(
+        says(retriedStep, `${ACTS.retriedBy} ${staffEmail} on `) && says(retriedStep, retryReason) && says(retriedStep, ACTS.newAttemptBelow),
+        `${subjectUrl}: the retried step does not name the staff, the reason and the new attempt below`,
+      );
+      const everyJob = markupOf(await consoleRead(`${ownJobsUrl}&view=jobs`));
+      for (const word of [ACTS.retired, ACTS.retried]) {
+        assert(new RegExp(`>${word}</a> <span class="tabular-nums">1</span>`).test(everyJob), `${ownJobsUrl}&view=jobs does not count one ${word} beside its link`);
+      }
+      assertNoServerErrors(cc5Cursor, "a stopped job retired and another retried through the console's own forms");
+      log("retried through its page: the banner by the new job's id, the copy queued afresh, the step's line, retired 1 · retried 1 (chain chore 5)");
+    } finally {
+      const out = await fetch(`${ORIGIN}/api/auth/sign-out`, { method: "POST", headers: { cookie: staffActs }, redirect: "manual" });
+      assert(out.status === 303, `the staff's third sign-out returned ${out.status}, expected 303`);
+    }
+  }
 
   // 20. SIGNING OUT CLEARS EVERY CREDENTIAL, and it cleared two of five.
   //

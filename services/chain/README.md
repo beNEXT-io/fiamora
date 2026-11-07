@@ -167,6 +167,26 @@ to look at — the console reads it as *stopped*. A `mediate` is spared: failed
 with no retry is how it yields to a person's hand (below), so it keeps its
 retry and reads *failing*.
 
+**Retry and Retire, from the console (chain chore 5).** A stopped job offers
+two acts on the console's jobs page, each a page of its own with a reason of at
+least ten characters, taken by a person who holds a live platform seat. Each
+goes through a definer door (`platform_retry_job`, `platform_retire_job`,
+migration 0069), which records the act in `chain_job_acts`: who, when, why.
+The app holds no UPDATE on `chain_jobs`, and nothing here rewrites the worker's
+row:
+
+- **Retry** inserts a NEW row of the same kind, reference, params and
+  settlement — `queued`, no attempts, no error. The idempotency index admits it
+  because the stopped row is `failed`, so `serve` claims it like any other.
+  The stopped row stays as it was, and reads *retried*. The door refuses a
+  retry where a live row of the same work already stands (`superseded`).
+- **Retire** records the act alone. The row stays failed with no retry, the
+  shape the gateway never claims, and the console reads it *retired*, counted
+  among the done. Nothing on chain changes.
+
+Neither act takes a `mediate`'s yield: that is a person's decision on the
+Desk.
+
 The sequence, for a job failing with a retry scheduled:
 
 1. **Read the row**: `select state, attempts, deferrals, last_error,
