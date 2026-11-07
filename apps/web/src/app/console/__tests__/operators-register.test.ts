@@ -318,7 +318,7 @@ describe("R1b — the review's two cuts and one filter, said where they are made
     const since = at("2026-09-26T13:02:47.000Z");
     const recovery = {
       counts: { ...NONE, jobs: 3, done: 2, stopped: 1, subjects: 2, stoppedSubjects: 1, personSubjects: 1, lastAt: at("2026-09-26T13:05:00.000Z") },
-      oldest: { about: { kind: "settlement" as const, id: "616752de-0000-4000-8000-000000000001", assetName: null }, operator: null, kind: "affirm", standing: "stopped" as const, since },
+      oldest: { jobId: "616752de-0000-4000-8000-0000000000a1", about: { kind: "settlement" as const, id: "616752de-0000-4000-8000-000000000001", assetName: null }, operator: null, kind: "affirm", standing: "stopped" as const, since },
     };
     const view = operatorPageView(page(recovery));
     const line = "line" in view.jobs ? view.jobs.line : [];

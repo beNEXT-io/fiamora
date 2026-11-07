@@ -1,15 +1,16 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/auth";
-import { TonedRow } from "@/app/o/_components/toned";
-import { listJobSubjects, listJobs } from "@/modules/platform";
+import { queryValue } from "@/app/o/_components/register";
+import { listJobSubjects, listJobs, readJobActBanner } from "@/modules/platform";
 import { CardRows } from "../_components/card-rows";
 import { consoleAt } from "../_components/console-reads";
 import { CountedLinks } from "../_components/counted-links";
 import { JobsTable, StepsTable, SubjectsTable } from "../_components/jobs-table";
 import { RegisterCut } from "../_components/register-cut";
+import { Spans } from "../_components/spans";
 import { type JobsRead, jobsStateOf, jobsView } from "../_components/views";
-import { CONSOLE_PATHS, JOBS_WORDS } from "../_components/words";
+import { CONSOLE_MESSAGES, CONSOLE_PATHS, JOBS_WORDS, consoleMessageOf, jobRetiredBanner, jobRetriedBanner, subjectAt } from "../_components/words";
 
 /**
  * THE CONSOLE'S JOBS (SPEC-0005 R1b, stop 6; addendum 1, G, N; R1c; console
@@ -28,9 +29,13 @@ import { CONSOLE_PATHS, JOBS_WORDS } from "../_components/words";
  * (addendum 1, D) to the subjects and the jobs; twenty-five a page with 25 ·
  * 50 · 100 offered (ruling 3.7).
  *
- * READ-ONLY: no retry, no requeue — the gateway retries, and a job that
- * yielded to a hand is the desk's. Reading controls, links and a GET form, no
- * script.
+ * A STOPPED JOB'S TWO ACTS, AND NOTHING ELSE (chain chore 5; C-1): the first
+ * row, level three's sentence and its stopped step offer *Retry* and *Retire*,
+ * each a page of its own with a reason; a job that yielded to a hand stays
+ * the desk's (P-4), and a failing one the gateway's. After an act, its banner
+ * — the subject and operator read from the job the address names, a
+ * stranger's id silent — or a refusal's sentence. Reading controls, links and
+ * a GET form, no script.
  */
 export const dynamic = "force-dynamic";
 
@@ -38,6 +43,26 @@ export const metadata: Metadata = { robots: { index: false, follow: false } };
 
 const LINK = "text-neutral-900 underline underline-offset-4";
 const FIELD = "rounded border border-neutral-300 px-2 py-1";
+const STATUS = "rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800";
+
+/**
+ * AN ACT'S BANNER (chain chore 5, stop 4 (b)): *Job retried — ⟨subject⟩ at ⟨operator⟩; the new attempt is queued.* by
+ * the new job's id, *Job retired — ⟨subject⟩ at ⟨operator⟩.* by the job's — each named only where that act stands on
+ * the job the address carries (`readJobActBanner`).
+ */
+async function actBanner(userId: string, query: Record<string, string | string[] | undefined>): Promise<string | null> {
+  const retried = queryValue(query.retried);
+  if (retried) {
+    const named = await readJobActBanner(userId, "retry", retried);
+    if (named) return jobRetriedBanner(subjectAt(named.about, named.operator));
+  }
+  const retired = queryValue(query.retired);
+  if (retired) {
+    const named = await readJobActBanner(userId, "retire", retired);
+    if (named) return jobRetiredBanner(subjectAt(named.about, named.operator));
+  }
+  return null;
+}
 
 export default async function ConsoleJobsPage({
   searchParams,
@@ -48,7 +73,10 @@ export default async function ConsoleJobsPage({
   if (!session) redirect("/sign-in");
   if (!(await consoleAt(session.userId))) notFound();
 
-  const state = jobsStateOf(await searchParams);
+  const query = await searchParams;
+  const state = jobsStateOf(query);
+  const message = consoleMessageOf(query.msg);
+  const banner = await actBanner(session.userId, query);
   const now = new Date();
   const scope = { ...(state.operator ? { operatorSlug: state.operator } : {}), ...(state.q ? { q: state.q } : {}), page: state.page, size: state.size };
   const read: JobsRead =
@@ -75,10 +103,20 @@ export default async function ConsoleJobsPage({
   return (
     <main className="flex flex-col gap-4">
       <h1 className="text-2xl font-semibold tracking-tight">{JOBS_WORDS.title}</h1>
+      {banner ? (
+        <p role="status" className={STATUS}>
+          {banner}
+        </p>
+      ) : null}
+      {message ? (
+        <p role="status" className={STATUS}>
+          {CONSOLE_MESSAGES[message]}
+        </p>
+      ) : null}
       {view.rows ? <CardRows rows={view.rows} /> : null}
       {view.sentence ? (
         <p className="text-sm">
-          <TonedRow row={{ lines: [view.sentence] }} />
+          <Spans spans={view.sentence} />
         </p>
       ) : null}
       {view.views ? <CountedLinks label={JOBS_WORDS.show} links={view.views} /> : null}

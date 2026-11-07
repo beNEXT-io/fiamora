@@ -304,6 +304,8 @@ export interface JobCounts {
   readonly nextRetryAt: Date | null;
   /** The oldest job a person has to answer, by its last clock — its operator, its kind and its subject, unnamed. */
   readonly oldest: {
+    /** The job's own id (chain chore 5): where it stands stopped, its Retry and Retire pages are by it. */
+    id: string;
     tenantId: string;
     kind: string;
     settlementId: string | null;

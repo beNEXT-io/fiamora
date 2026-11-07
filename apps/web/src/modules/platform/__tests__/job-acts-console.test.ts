@@ -2,7 +2,8 @@
  * SPEC-0005 CHAIN CHORE 5 — THE CONSOLE'S TWO ACTS, AS THE MODULE TAKES THEM (the order's stop 3 (d); addendum 1, C, F):
  * `retryJob` and `retireJob` — the console's seat resolved, the request held (an id that is a uuid, a reason at the
  * floor), the door through the seam, its word as one typed refusal, `JobActRefusal`: `not_stopped` (with `acted` where
- * an act already stands — the page says which), `reason`, `superseded`. And `readJobForAct`, the act page's read.
+ * an act already stands), `reason`, `superseded`. And `readJobForAct`, the act page's read — null for a job not
+ * stopped or acted on (addendum 1, F) — and `readJobActBanner`, the jobs page's banner's.
  *
  * These acts COMMIT — they are the product's own writes, made the way a page makes them. So the file plants its own
  * operator, sweeps everything it made (acts first, then jobs) and asserts it left nothing behind. The doors' refusals
@@ -13,7 +14,7 @@
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
-import { ConsoleRefusal, JobActRefusal, listJobs, readJobForAct, retireJob, retryJob } from "../index";
+import { ConsoleRefusal, JobActRefusal, listJobs, readJobActBanner, readJobForAct, retireJob, retryJob } from "../index";
 
 const nid = (group: string, n: string) => `c5ae0000-${group}-4000-8000-0000000000${n}`;
 const T = nid("0001", "01");
@@ -105,18 +106,20 @@ describe("chain chore 5 — the console's two acts and the act page's read", () 
 
   it("the act page's read: a stopped job named as the jobs page names it, with its operator and no act; a job that is not stopped, nothing", async () => {
     const read = await readJobForAct(PERSON.seated, JOB.affirm);
-    expect(read?.job).toMatchObject({ id: JOB.affirm, standing: "stopped", act: null, actor: null, operator: { name: "Chain Chore Five Console", slug: SLUG } });
+    expect(read?.job).toMatchObject({ id: JOB.affirm, standing: "stopped", act: null, operator: { name: "Chain Chore Five Console", slug: SLUG } });
     expect(read?.job.about).toEqual({ kind: "settlement", id: "c5ae00b0-0000-4000-8000-000000000001", assetName: null });
     expect(await readJobForAct(PERSON.seated, JOB.done)).toBeNull();
     expect(await readJobForAct(PERSON.seated, "not-a-job")).toBeNull();
     await expect(readJobForAct(PERSON.unseated, JOB.affirm)).rejects.toBeInstanceOf(ConsoleRefusal);
+    // NO BANNER BEFORE AN ACT: a stopped job is neither retired nor any job's copy.
+    expect(await readJobActBanner(PERSON.seated, "retire", JOB.affirm)).toBeNull();
+    expect(await readJobActBanner(PERSON.seated, "retry", JOB.affirm)).toBeNull();
   });
 
-  it("RETRY: the new job's id, queued under the same reference; the old one reads retried, its act naming the person and the reason, trimmed; a second act refused, not_stopped and acted", async () => {
+  it("RETRY: the new job's id, queued under the same reference; the old one reads retried, its act naming the person and the reason, trimmed; its act page has nothing to draw (addendum 1, F); a second act refused, not_stopped and acted", async () => {
     const { retriedAs } = await retryJob(PERSON.seated, { jobId: JOB.affirm, reason: `  ${REASON}  ` });
     expect(retriedAs).toMatch(/^[0-9a-f-]{36}$/);
-    const read = await readJobForAct(PERSON.seated, JOB.affirm);
-    expect(read?.job).toMatchObject({ standing: "retried", act: { act: "retry", retriedAs, reason: REASON, byUserId: PERSON.seated }, actor: { email: "seated@cc5-console.invalid" } });
+    expect(await readJobForAct(PERSON.seated, JOB.affirm), "a retried job has no act to take").toBeNull();
     const jobs = await listJobs(PERSON.seated, { operatorSlug: SLUG, subject: "c5ae00b0-0000-4000-8000-000000000001", page: 1 });
     expect(jobs.rows.map((row) => [row.id, row.standing, row.attempts])).toEqual(
       expect.arrayContaining([
@@ -124,14 +127,33 @@ describe("chain chore 5 — the console's two acts and the act page's read", () 
         [JOB.affirm, "retried", 24],
       ]),
     );
+    expect(jobs.rows.find((row) => row.id === JOB.affirm)).toMatchObject({
+      act: { act: "retry", retriedAs, reason: REASON, byUserId: PERSON.seated },
+      actor: { email: "seated@cc5-console.invalid" },
+    });
+    // THE BANNER BY THE NEW JOB'S ID — and only by it: the source's id is no copy, so `retry` names nothing by it.
+    expect(await readJobActBanner(PERSON.seated, "retry", retriedAs)).toEqual({
+      about: { kind: "settlement", id: "c5ae00b0-0000-4000-8000-000000000001", assetName: null },
+      operator: { name: "Chain Chore Five Console", slug: SLUG },
+    });
+    expect(await readJobActBanner(PERSON.seated, "retry", JOB.affirm)).toBeNull();
+    expect(await readJobActBanner(PERSON.seated, "retire", retriedAs), "a copy is not retired").toBeNull();
     expect(await refusalOf(retryJob(PERSON.seated, { jobId: JOB.affirm, reason: REASON }))).toEqual(["JobActRefusal", "not_stopped", true]);
     expect(await refusalOf(retireJob(PERSON.seated, { jobId: JOB.affirm, reason: REASON }))).toEqual(["JobActRefusal", "not_stopped", true]);
   });
 
-  it("RETIRE: the act alone — the job reads retired, its act and person on the page's read; a second act refused, acted; retire stays open on a stopped job with a live twin", async () => {
+  it("RETIRE: the act alone — the job reads retired, its act and person on the row; its act page has nothing to draw; the banner by its id; a second act refused, acted; retire stays open on a stopped job with a live twin", async () => {
     expect(await refusalOf(retireJob(PERSON.seated, { jobId: JOB.tokenize, reason: REASON }))).toBe("admitted");
-    const read = await readJobForAct(PERSON.seated, JOB.tokenize);
-    expect(read?.job).toMatchObject({ standing: "retired", act: { act: "retire", retriedAs: null }, actor: { email: "seated@cc5-console.invalid" } });
+    expect(await readJobForAct(PERSON.seated, JOB.tokenize), "a retired job has no act to take").toBeNull();
+    const jobs = await listJobs(PERSON.seated, { operatorSlug: SLUG, subject: "c5ae00a0-0000-4000-8000-000000000001", page: 1 });
+    expect(jobs.rows.find((row) => row.id === JOB.tokenize)).toMatchObject({
+      standing: "retired",
+      act: { act: "retire", retriedAs: null },
+      actor: { email: "seated@cc5-console.invalid" },
+    });
+    expect(await readJobActBanner(PERSON.seated, "retire", JOB.tokenize)).toMatchObject({ operator: { name: "Chain Chore Five Console", slug: SLUG } });
+    expect(await readJobActBanner(PERSON.seated, "retry", JOB.tokenize), "a retired job is no copy").toBeNull();
+    expect(await readJobActBanner(PERSON.seated, "retire", "c5ae0000-ffff-4000-8000-000000000000"), "a stranger's id, silent").toBeNull();
     expect(await refusalOf(retryJob(PERSON.seated, { jobId: JOB.tokenize, reason: REASON }))).toEqual(["JobActRefusal", "not_stopped", true]);
     expect(await refusalOf(retireJob(PERSON.seated, { jobId: JOB.settle, reason: REASON }))).toBe("admitted");
   });

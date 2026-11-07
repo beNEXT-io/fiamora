@@ -2217,6 +2217,8 @@ export class ChainSeam {
       // THE OLDEST A PERSON HAS TO ANSWER: the sentence's one subject, or *the oldest waiting since*.
       const [oldest] = await tx
         .select({
+          // ITS ID (chain chore 5): the first row's one stopped job links to its own Retry and Retire (C-1).
+          id: chainJobs.id,
           tenantId: chainJobs.tenantId,
           kind: chainJobs.kind,
           settlementId: chainJobs.settlementId,

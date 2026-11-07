@@ -31,6 +31,7 @@ export {
   readConsoleGateway,
   readConsoleHome,
   readCustody,
+  readJobActBanner,
   readJobForAct,
   readOperator,
   readPlatformSeat,

@@ -213,8 +213,11 @@ export interface JobsQuery {
  */
 export interface JobsHeadline {
   counts: JobCounts;
-  /** Its KIND too (addendum 3, B): the first row's one-job forms say it — *an affirm on a settlement of …*. */
-  oldest: { about: JobSubject; operator: { name: string; slug: string } | null; kind: string; standing: "awaiting" | "stopped"; since: Date } | null;
+  /**
+   * Its KIND too (addendum 3, B): the first row's one-job forms say it — *an affirm on a settlement of …*. And its JOB'S
+   * ID (chain chore 5): one stopped job's Retry and Retire are links by it (C-1).
+   */
+  oldest: { jobId: string; about: JobSubject; operator: { name: string; slug: string } | null; kind: string; standing: "awaiting" | "stopped"; since: Date } | null;
 }
 
 /** One subject as the subjects view draws it (console chore 1, stop 2 (c)): what it is, named; its operator; its steps first to last. */
@@ -549,6 +552,7 @@ async function headlineOf(userId: string, seam: ChainSeam, tenant: { tenantId?: 
   return {
     counts,
     oldest: {
+      jobId: counts.oldest.id,
       about: oldest!.about,
       operator: named.get(counts.oldest.tenantId) ?? null,
       kind: counts.oldest.kind,
@@ -806,27 +810,46 @@ export async function retireJob(viewerUserId: string, request: { jobId: string; 
 
 /**
  * A STOPPED JOB AS ITS ACT'S PAGE DRAWS IT (chain chore 5): the job with its subject named as the jobs page names it,
- * its operator, its act and the person who took it where one stands, and its subject's other steps first to last.
+ * its operator, and its subject's other steps first to last.
  */
 export interface JobForAct {
   job: ConsoleJobRow;
   steps: ConsoleJob[];
 }
 
+/** The operator a job stands on, by its tenant — its name and slug, or null where nobody holds it. */
+async function operatorOf(userId: string, tenantId: string): Promise<{ name: string; slug: string } | null> {
+  const [operator] = await withUser(userId, (tx) => tx.select({ name: tenants.name, slug: tenants.slug }).from(tenants).where(eq(tenants.id, tenantId)).limit(1));
+  return operator ?? null;
+}
+
 /**
- * ONE JOB FOR ITS ACT'S PAGE (chain chore 5) — or null where no job has the id, or the job is neither stopped nor
- * acted on: such a job has no act to take. A job a person retried or retired since the page was drawn comes back with
- * its act, so the page says which (addendum 1, F).
+ * ONE STOPPED JOB FOR ITS ACT'S PAGE (chain chore 5) — or null where no job has the id, the job is not stopped, or a
+ * person acted on it (addendum 1, F): such a job has no act to take, and its page is the not-found's, *This job is not
+ * stopped.* — the order's 4 (a), *the same page where the job was acted on since it was drawn*.
  */
 export async function readJobForAct(viewerUserId: string, jobId: string): Promise<JobForAct | null> {
   const { userId } = await resolveConsole(viewerUserId);
   const read = await new ChainSeam().jobForAct(userId, jobId);
-  if (read === null || !["stopped", "retired", "retried"].includes(read.job.standing)) return null;
-  const [operator] = await withUser(userId, (tx) =>
-    tx.select({ name: tenants.name, slug: tenants.slug }).from(tenants).where(eq(tenants.id, read.job.tenantId)).limit(1),
-  );
-  const [job] = await withActors(userId, await withSubjects(userId, [read.job]));
-  return { job: { ...job!, operator: operator ?? null }, steps: await withActors(userId, await withSubjects(userId, read.steps)) };
+  if (read === null || read.job.standing !== "stopped") return null;
+  const [job] = await withSubjects(userId, [read.job]);
+  return { job: { ...job!, operator: await operatorOf(userId, read.job.tenantId) }, steps: await withActors(userId, await withSubjects(userId, read.steps)) };
+}
+
+/**
+ * WHAT A JOB ACT'S BANNER NAMES (chain chore 5; the order's 4 (b)): the subject and the operator of the job the
+ * address carries — read by the act it claims, so an id is named only where that act stands. `retire`: the job by
+ * its id, retired. `retry`: the NEW job by its id, a retried job's copy — some step of its subject retried AS it. A
+ * stranger's id, or a job no such act made: null, and the page says nothing.
+ */
+export async function readJobActBanner(viewerUserId: string, act: "retry" | "retire", jobId: string): Promise<{ about: JobSubject; operator: { name: string; slug: string } | null } | null> {
+  const { userId } = await resolveConsole(viewerUserId);
+  const read = await new ChainSeam().jobForAct(userId, jobId);
+  if (read === null) return null;
+  const stands = act === "retire" ? read.job.standing === "retired" : read.steps.some((step) => step.act?.act === "retry" && step.act.retriedAs === jobId);
+  if (!stands) return null;
+  const [named] = await withSubjects(userId, [read.job]);
+  return { about: named!.about, operator: await operatorOf(userId, read.job.tenantId) };
 }
 
 /* ─── THE PLATFORM SEATS (SPEC-0005 R1c, stop 3; the brief's 2.1) ─────────────── */
