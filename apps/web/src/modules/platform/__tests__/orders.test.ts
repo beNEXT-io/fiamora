@@ -1239,6 +1239,24 @@ describe.runIf(UNDER_GATE)("submitOrder — under the gate only: its offerings p
       expect(await settleParams(cleared.orderId)).toMatchObject({ outcome: "approved" });
     });
 
+    it("the issuer's floor (addendum 2, A): under conditions, an offering that requires a mediator refers every subscription — ['offering'] with nothing held, the floor first beside what held — and the asset's other offering, requiring none, is the decoy the conditions alone decide", async () => {
+      const ruleset = await aRuleset();
+      const required = await aLiveOffering(1000n, ruleset, REQUIRED);
+      const notRequired = await anotherOffering(required, 1000n, ruleset, NOT_REQUIRED);
+      const assetId = await assetOf(required);
+      await aVersion(assetId, 2, "grounds", ["threshold"], 50);
+      await aParticipant();
+
+      const under = await invest(required, "10", "r2a-floor-under");
+      const above = await invest(required, "51", "r2a-floor-above");
+      const decoy = await invest(notRequired, "10", "r2a-floor-decoy");
+      expect(await rowOf(under.orderId), "required, nothing held").toEqual({ outcome: "referred", grounds: ["offering"], policy_asset_id: assetId, policy_version: 2 });
+      expect(await rowOf(above.orderId), "required, the threshold held").toMatchObject({ outcome: "referred", grounds: ["offering", "threshold"], policy_version: 2 });
+      expect(await rowOf(decoy.orderId), "requires none, nothing held").toMatchObject({ outcome: "cleared", grounds: [], policy_version: 2 });
+      expect(Object.keys((await settleParams(under.orderId))!), "referred by the floor: the settle intent carries no verdict").not.toContain("verdictId");
+      expect((await referredEvents(under.orderId)).map((event) => [event.payload.grounds, event.payload.policyVersion])).toEqual([[["offering"], 2]]);
+    });
+
     it("the threshold: units equal to it are not above it — cleared; one more is — referred ['threshold']", async () => {
       const offeringId = await aLiveOffering(1000n, await aRuleset(), NOT_REQUIRED);
       await aVersion(await assetOf(offeringId), 2, "grounds", ["threshold"], 50);
@@ -1491,5 +1509,26 @@ describe("R2a: the sample's pick and the referral's causes, by example", () => {
     expect(referralCauses({ ...all, threshold: 50n }, facts), "equal is not above; 20 is in one-in-20").toEqual(["sample"]);
     expect(referralCauses({ ...all, threshold: 50n, sample: 3 }, facts), "nothing held").toEqual([]);
     expect(referralCauses({ ...all, setting: "agent" }, { ...facts, firstTime: true }), "the agent evaluates as the grounds in R2a").toEqual(["first-time", "threshold", "sample"]);
+  });
+
+  it("the issuer's floor (addendum 2, A — the founder, at R2a's walk): an offering that requires a mediator refers under every level, the offering's cause first; the dial only adds", () => {
+    const facts = { mediatorRequired: true, orderId: "d4c4ee00-0000-4000-8000-000000000015", tokens: 40n, firstTime: false, openFinding: false };
+    const notRequired = { ...facts, mediatorRequired: false };
+    const above50 = { setting: "grounds", grounds: ["first-time", "threshold"], threshold: 50n, sample: null } as const;
+    expect(referralCauses(above50, facts), "required, nothing held: the floor alone").toEqual(["offering"]);
+    expect(referralCauses(above50, { ...facts, tokens: 51n }), "required, the threshold held: the floor first, then what held").toEqual(["offering", "threshold"]);
+    expect(referralCauses(above50, { ...facts, tokens: 51n, firstTime: true }), "every ground that held after it, in order").toEqual(["offering", "first-time", "threshold"]);
+    // THE DECOY: the same facts on an offering that requires none — the grounds alone, as built.
+    expect(referralCauses(above50, { ...notRequired, tokens: 51n })).toEqual(["threshold"]);
+    expect(referralCauses(above50, notRequired), "not required, nothing held: cleared").toEqual([]);
+    // THE AGENT'S SETTING SHARES THE BRANCH, so R2b inherits the floor.
+    expect(referralCauses({ ...above50, setting: "agent" }, facts)).toEqual(["offering"]);
+    expect(referralCauses({ ...above50, setting: "agent" }, notRequired)).toEqual([]);
+    // EVERY AND THE OFFERING AS BUILT, either way.
+    const none = { grounds: [], threshold: null, sample: null } as const;
+    expect(referralCauses({ setting: "every", ...none }, facts)).toEqual(["every"]);
+    expect(referralCauses({ setting: "every", ...none }, notRequired)).toEqual(["every"]);
+    expect(referralCauses({ setting: "offering", ...none }, facts)).toEqual(["offering"]);
+    expect(referralCauses({ setting: "offering", ...none }, notRequired)).toEqual([]);
   });
 });

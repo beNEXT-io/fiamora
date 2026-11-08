@@ -25,7 +25,7 @@ import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { cardOf, tableOf } from "@/test/markup";
 import { mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
 import { reportCsvOf, reportQueryOf } from "../_components/policy-report";
-import { POLICY_REPORT_WORDS, reportSentence, spanWords } from "../_components/words";
+import { POLICY_REPORT_WORDS, reportGroundWords, reportSentence, spanWords } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
 
@@ -116,6 +116,24 @@ describe("R2a — the policy report's figures, sentence and file, pure (stop 5)"
     expect(figures.queue?.closed, "no decision's clock: not in the time in queue").toBe(3);
     expect(reportSentence(figures, 3, { kind: "month", year: 2026, month: 11 })).toContain("4 referred to a person — 1 affirmed, 1 refused, 1 ended on the chain, no decision, 1 still open");
     expect(reportCsvOf([ended], new Date(T + 48 * HOUR)).split("\r\n")[1]).toBe(`${ended.settlementId},2026-11-05T10:00:00.000Z,first-time counterparty,no decision — rejected on the chain,—`);
+  });
+
+  it("a case the issuer's floor referred under a version of conditions (addendum 2, A): the offering's requirement on the card in its own words, though the version's grounds do not hold it — and a case with the floor and a condition counted once under each", () => {
+    const v2 = { referral: { setting: "grounds" as const, grounds: ["first-time", "threshold"] as const, threshold: 50n, sample: null }, exponent: 0 };
+    const atV2 = (grounds: PolicyReportCase["record"]["grounds"]) => record({ version: 2, grounds: [...grounds], threshold: 50n });
+    const floor = aCase("08", { record: atV2(["offering"]) });
+    const both = aCase("09", { record: atV2(["offering", "threshold"]) });
+    const above = aCase("10", { record: atV2(["threshold"]) });
+    const figures = policyReportFigures([floor, both, above]);
+    expect(figures.byGround).toEqual([
+      { cause: "offering", count: 2 },
+      { cause: "threshold", count: 2 },
+    ]);
+    expect(figures.referred).toEqual({ all: 3, affirmed: 0, refused: 0, byAgent: 0, ended: 0, open: 3 });
+    expect(reportGroundWords("offering", v2), "not among v2's own grounds").toBe("the offering requires a mediator");
+    expect(reportGroundWords("threshold", v2)).toBe("above 50 units");
+    expect(reportSentence(figures, 2, { kind: "all" })).toBe("3 subscriptions under policy v2 in all: 0 cleared by the rules, 3 referred to a person — 3 still open · no holds.");
+    expect(reportCsvOf([both], new Date(T)).split("\r\n")[1]?.split(",")[2]).toBe("the offering requires a mediator · above 50 units");
   });
 
   it("a hold as it stands, the one derivation (R2a's review, 6) — renewed, ended by the decision inside its window, in force, expired — each with the instant its span ended", () => {

@@ -7424,6 +7424,12 @@ export function sampled(orderId: string, n: number): boolean {
  * grounds — and the agent's setting, which in R2a evaluates as the grounds and in R2b says who decides — refer it by
  * every ticked ground that held, in `REFERRAL_GROUNDS`' order: a first-time counterparty; more units than the
  * threshold (equal is not above); the sample's pick; an open finding on the asset. Nothing held is cleared.
+ *
+ * THE ISSUER'S REQUIREMENT IS A FLOOR AT EVERY LEVEL (the founder's ruling at R2a's walk, 8 November — addendum 2, A):
+ * the issuer carries the responsibility (D-1), so an offering published with a mediator required refers every
+ * subscription on it whatever the dial says. Under the grounds and the agent, such an order's causes are the floor
+ * first — `offering`, in `CAUSE_ORDER`'s order — then every ticked ground that held; on an offering that requires none,
+ * the grounds alone. The dial adds review; it never takes it away.
  */
 export function referralCauses(
   policy: AssetReferral,
@@ -7431,12 +7437,13 @@ export function referralCauses(
 ): ReferralCause[] {
   if (policy.setting === "every") return ["every"];
   if (policy.setting === "offering") return facts.mediatorRequired ? ["offering"] : [];
-  return policy.grounds.filter((ground) => {
+  const held = policy.grounds.filter((ground) => {
     if (ground === "first-time") return facts.firstTime;
     if (ground === "threshold") return policy.threshold !== null && facts.tokens > policy.threshold;
     if (ground === "sample") return policy.sample !== null && sampled(facts.orderId, policy.sample);
     return facts.openFinding;
   });
+  return facts.mediatorRequired ? ["offering", ...held] : held;
 }
 
 /** A row's grounds as the type knows them — the CHECK admits nothing else, so anything else is a broken row, and loud. */
@@ -7453,7 +7460,8 @@ function referralCausesOf(stored: readonly string[]): ReferralCause[] {
  * The policy in force decides: *every* subscription to a person refers the order; *the offering decides* — W1's, every
  * asset's v1 — refers it when the offering it was placed under requires a mediator, and clears it otherwise (an
  * offering published before W1 states no requirement and clears); *the policy's grounds* refer it when any ticked
- * ground held (`referralCauses`). The row records what held and the version — `policy_asset_id` the offering's own
+ * ground held — and, the issuer's requirement a floor at every level, whenever its offering requires a mediator
+ * (`referralCauses`; addendum 2, A). The row records what held and the version — `policy_asset_id` the offering's own
  * asset, never another's (the reading's F9: the key proves the version exists, this proves whose it is). One row per
  * evaluation, keyed on the ORDER: the gateway births the settlement minutes after this speaks, so the row cannot name
  * it, and the queue resolves order → settlement as it already does.

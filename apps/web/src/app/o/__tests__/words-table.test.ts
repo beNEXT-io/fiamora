@@ -3150,6 +3150,12 @@ describe("R2a — the words on the queue and the case, by name: what held and th
     );
   });
 
+  it("the issuer's floor under a version of conditions (addendum 2, A): the offering's requirement first, then what held — the rules never named, since the case is referred", () => {
+    const v2 = { ...grounds, version: 2, threshold: 50n };
+    expect(referralRecordWords("referred", { ...v2, grounds: ["offering", "threshold"] })).toBe("referred: the offering requires a mediator · above 50 units · policy v2");
+    expect(referralRecordWords("referred", { ...v2, grounds: ["offering"] })).toBe("referred: the offering requires a mediator · policy v2");
+  });
+
   it("the decision card's first line for a case the rules decided — who, then why (addendum 1, F's offering line)", () => {
     expect(clearedByTheRulesLine(noneHeld)).toBe("cleared by the rules — none of the grounds held (policy v3)");
     expect(clearedByTheRulesLine({ ...offering, grounds: [] })).toBe("cleared by the rules — the offering does not require a mediator (policy v1)");

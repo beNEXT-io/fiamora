@@ -306,6 +306,7 @@ const R2A = (() => {
     above: sentenceFrom(words, /^ {2}above: "([^"]+)",$/m),
     units: sentenceFrom(words, /^ {2}units: "([^"]+)",$/m),
     noneHeld: sentenceFrom(words, /^ {2}noneHeld: "([^"]+)",$/m),
+    offeringRequires: sentenceFrom(words, /^ {2}offeringRequires: "([^"]+)",$/m),
     clearedByTheRules: sentenceFrom(words, /^ {2}clearedByTheRules: "([^"]+)",$/m),
     byTheRules: sentenceFrom(words, /^ {2}byTheRules: "([^"]+)",$/m),
     refused: sentenceFrom(words, /^ {2}policy_referral:\s*\n\s*"([^"]+)",$/m),
@@ -3320,6 +3321,8 @@ try {
   // and the mediator seat (no form grants one yet).
   /** W1's planted settlement, BY ITS ID — chain chore 5 plants its stopped jobs on it; a newest-first pick reached R2a's (rule 16; R2a's review). */
   let w1Settlement = null;
+  /** W1's reviewed tranche, BY ITS ID — published requiring a mediator; R2a orders on it again under v2 to prove the issuer's floor (addendum 2, C). */
+  let w1Reviewed = null;
   if (smokeChainAsset) {
     const w1Cursor = output.length;
     const reviewedName = `${offeringName} reviewed tranche`;
@@ -3384,6 +3387,7 @@ try {
       [reviewed.id],
     );
     assert(referred?.outcome === "referred", `the order on a tranche that requires a mediator was not referred: ${JSON.stringify(referred)}`);
+    w1Reviewed = reviewed.id;
     log("a tranche published as requiring a mediator refers the order placed on it");
 
     // W3, ON THE DESK SINCE DESK CHORE 3 — WHAT AWAITS YOU, EMPTY: the owner
@@ -4051,9 +4055,10 @@ try {
   // form holding what was typed; the dial turned to the policy's grounds — first-time and above 50 units — through the
   // page's own form, its banner and head; two orders on the run's first tranche, which requires no mediator: 60
   // referred above 50 units — first-time ticked and NOT holding, the investor's earlier orders its decoy — and 40
-  // cleared, none of the grounds held; their settlements planted as the gateway would write them (no gateway runs in a
+  // cleared, none of the grounds held; then the issuer's floor (addendum 2): 40 on W1's reviewed tranche, which requires
+  // a mediator, referred by that alone; their settlements planted as the gateway would write them (no gateway runs in a
   // deterministic smoke); the Settlements tab's, the case file's and the decision card's words; the report's sentence,
-  // its card by ground, and its file's header and two rows. Every check asks the markup a person sees (gate chore 3).
+  // its card by ground, and its file's header and three rows. Every check asks the markup a person sees (gate chore 3).
   if (smokeChainAsset) {
     const r2aCursor = output.length;
     const seatsUrl = `${assetUrl}/seats`;
@@ -4124,11 +4129,35 @@ try {
     assert(forty?.outcome === "cleared" && forty.grounds.length === 0, `the order of 40 was not cleared with no ground: ${JSON.stringify(forty)}`);
     log("60 units referred above 50 — first-time ticked and not holding, the investor's earlier orders — and 40 cleared, none held; each names v2 (R2a)");
 
-    // 5 · THEIR SETTLEMENTS, as the gateway's `settle` would write them: the referred pending with no verdict; the cleared
-    // carrying its order's verdict.
+    // 4b · THE ISSUER'S FLOOR (addendum 2, A, C — the founder's ruling at the walk): one order on W1's reviewed tranche,
+    // published as requiring a mediator, under v2 — 40 units, under the threshold, and not first-time (the investor
+    // bought on it in W1) — so no condition holds, and the floor alone refers it.
+    assert(w1Reviewed, "W1's reviewed tranche is not known to R2a's section");
+    const reviewedPage = await (await fetch(`${ORIGIN}${investAt}`, { headers: { cookie: inviteSession } })).text();
+    assertActionsUnbound(reviewedPage, investAt);
+    const onReviewed = await submitForm(reviewedPage, inviteSession, { tokens: "40" }, investAt, { near: `name="offeringId" value="${w1Reviewed}"` });
+    assert(onReviewed.location === `${investAt}?msg=order_accepted`, `the order of 40 on the reviewed tranche did not land on the accepted banner: ${onReviewed.location}`);
+    const [floored] = await sql(
+      `select o.id, o.tenant_id, r.outcome, r.grounds, r.policy_version
+         from orders o join referrals r on r.order_id = o.id
+        where o.offering_id = $1 and o.status = 'accepted' and r.policy_version = 2`,
+      [w1Reviewed],
+    );
+    assert(
+      floored?.outcome === "referred" && JSON.stringify(floored.grounds) === JSON.stringify(["offering"]),
+      `the order of 40 on the reviewed tranche was not referred by the offering's requirement alone: ${JSON.stringify(floored)}`,
+    );
+    log("40 units on the tranche that requires a mediator referred under v2 by the offering's requirement alone — no condition held: the issuer's floor (R2a, addendum 2)");
+
+    // 5 · THEIR SETTLEMENTS, as the gateway's `settle` would write them: the referred pending with no verdict (the floor's
+    // as the threshold's); the cleared carrying its order's verdict.
     const [referredSettlement] = await sql(
       `insert into chain_settlements (tenant_id, origin, order_id, domain_state, chain_asset_id) values ($1, 'platform', $2, 'pending', $3) returning id`,
       [sixty.tenant_id, sixty.id, smokeChainAsset.id],
+    );
+    const [flooredSettlement] = await sql(
+      `insert into chain_settlements (tenant_id, origin, order_id, domain_state, chain_asset_id) values ($1, 'platform', $2, 'pending', $3) returning id`,
+      [floored.tenant_id, floored.id, smokeChainAsset.id],
     );
     const [clearedSettlement] = await sql(
       `insert into chain_settlements (tenant_id, origin, order_id, domain_state, chain_asset_id, verdict_id, verdict_allowed)
@@ -4138,11 +4167,15 @@ try {
 
     // 6 · THE SETTLEMENTS TAB, THE CASE FILE AND THE DECISION CARD, in the row's own words.
     const referredWords = `referred: ${above50} · policy v2`;
+    const flooredWords = `referred: ${R2A.offeringRequires} · policy v2`;
     const clearedWords = `cleared: ${R2A.noneHeld} · policy v2`;
     const tab = await readPage(`${assetUrl}?tab=settlements`);
     assert(says(tab, referredWords), `the Settlements tab does not say ${referredWords}`);
+    assert(says(tab, flooredWords), `the Settlements tab does not say ${flooredWords}`);
     assert(says(tab, clearedWords), `the Settlements tab does not say ${clearedWords}`);
     assert(says(await readPage(`${assetUrl}/cases/${referredSettlement.id}`), referredWords), `the referred case's file does not say ${referredWords}`);
+    assert(says(await readPage(`${assetUrl}/cases/${flooredSettlement.id}`), flooredWords), `the floor's case file does not say ${flooredWords}`);
+    log(`the Settlements tab and the floor's case file say ${flooredWords} (R2a, addendum 2)`);
     const byTheRules = `${R2A.clearedByTheRules} — ${R2A.noneHeld} (policy v2)`;
     assert(says(await readPage(`${assetUrl}/cases/${clearedSettlement.id}`), byTheRules), `the cleared case's decision card does not lead with ${byTheRules}`);
     log(`the Settlements tab and the case file say ${referredWords} and ${clearedWords}; the cleared case's card leads with ${byTheRules} (R2a)`);
@@ -4158,23 +4191,26 @@ try {
     assert(says(await readPage(`${assetUrl}?tab=settlements`), decidedByTheRules), `the Settlements tab does not say ${decidedByTheRules} once the engine's affirmation landed`);
     log(`the engine's affirmation landed: the Settlements tab's last cell says ${decidedByTheRules} (R2a)`);
 
-    // 7 · THE REPORT: its sentence counting both; the referrals by ground; its file's header and two rows.
+    // 7 · THE REPORT: its sentence counting the three; the referrals by ground, the floor's among them; its file's header
+    // and three rows.
     const report = await readPage(reportUrl);
-    assert(says(report, "2 subscriptions under policy v2 in "), "the report's sentence does not count the two subscriptions under v2");
-    assert(says(report, ": 1 cleared by the rules, 1 referred to a person — 1 still open · no holds."), "the report's sentence does not say how the two stood");
+    assert(says(report, "3 subscriptions under policy v2 in "), "the report's sentence does not count the three subscriptions under v2");
+    assert(says(report, ": 1 cleared by the rules, 2 referred to a person — 2 still open · no holds."), "the report's sentence does not say how the three stood");
     // REACT MARKS ADJACENT TEXT with `<!-- -->` as it renders on the server: the word, then its count, either way.
-    const byGround = new RegExp(`${asMarkup(above50).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:<!-- -->)? <span class="font-semibold">1</span>`);
-    assert(byGround.test(markupOf(report)), `the report's card by ground does not count ${above50} once`);
+    const countedOnce = (word) => new RegExp(`${literally(asMarkup(word))}(?:<!-- -->)? <span class="font-semibold">1</span>`).test(markupOf(report));
+    assert(countedOnce(above50), `the report's card by ground does not count ${above50} once`);
+    assert(countedOnce(R2A.offeringRequires), `the report's card by ground does not count ${R2A.offeringRequires} once`);
     const csv = await fetch(`${ORIGIN}${policyUrl}/report.csv?version=2&period=all`, { headers: { cookie } });
     assert(csv.status === 200, `the report's file answered ${csv.status}`);
     const lines = (await csv.text()).trimEnd().split("\r\n");
     assert(lines[0] === R2A.reportHeader, `the report's file's header is ${lines[0]}`);
-    assert(lines.length === 3, `the report's file holds ${lines.length - 1} rows, not two`);
-    // A FILE READ AS ITS FIELDS, compared whole — never searched as text. No field of these two rows carries a comma.
+    assert(lines.length === 4, `the report's file holds ${lines.length - 1} rows, not three`);
+    // A FILE READ AS ITS FIELDS, compared whole — never searched as text. No field of these three rows carries a comma.
     const fields = lines.slice(1).map((line) => line.split(","));
     assert(fields.find((row) => row[0] === referredSettlement.id)?.[2] === above50, "the report's file has no row for the referred case with its ground");
+    assert(fields.find((row) => row[0] === flooredSettlement.id)?.[2] === R2A.offeringRequires, "the report's file has no row for the floor's case with the offering's requirement");
     assert(fields.find((row) => row[0] === clearedSettlement.id)?.[2] === R2A.noneHeld, "the report's file has no row for the cleared case");
-    log("the policy report: two subscriptions under v2 — one cleared by the rules, one referred and still open; above 50 units once; its file's header and two rows (R2a)");
+    log("the policy report: three subscriptions under v2 — one cleared by the rules, two referred and still open; above 50 units once, the offering's requirement once; its file's header and three rows (R2a)");
     assertNoServerErrors(r2aCursor, "the R2a dial section");
   }
 
