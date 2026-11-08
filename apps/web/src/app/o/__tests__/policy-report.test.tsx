@@ -19,7 +19,7 @@ import type { Pool } from "pg";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ownerPool } from "@/db/__tests__/helpers";
-import { type PolicyReportCase, type ReferralRecord, policyReport, policyReportFigures, resolveDesk } from "@/modules/platform";
+import { type PolicyReportCase, type ReferralRecord, holdStanding, policyReport, policyReportFigures, resolveDesk } from "@/modules/platform";
 import { UNDER_GATE } from "@/test/gate";
 import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { cardOf, tableOf } from "@/test/markup";
@@ -82,8 +82,8 @@ describe("R2a — the policy report's figures, sentence and file, pure (stop 5)"
     expect(policyReportFigures(PLAN)).toEqual({
       subscriptions: 6,
       cleared: { all: 3, byRules: 2, taken: 1 },
-      referred: { all: 3, affirmed: 1, refused: 1, byAgent: 0, open: 1 },
-      closed: { affirmed: 2, refused: 1, byAgent: 0, open: 1 },
+      referred: { all: 3, affirmed: 1, refused: 1, byAgent: 0, ended: 0, open: 1 },
+      closed: { affirmed: 2, refused: 1, byAgent: 0, ended: 0, open: 1 },
       byGround: [
         { cause: "first-time", count: 2 },
         { cause: "threshold", count: 2 },
@@ -108,6 +108,27 @@ describe("R2a — the policy report's figures, sentence and file, pure (stop 5)"
     );
   });
 
+  it("a referred case the chain ended with no decision — rejected by a party — is neither still open nor decided: its own count, its words, no clock to a decision (R2a's review, 3)", () => {
+    const ended = aCase("07", { closed: { by: "chain", state: "rejected" } });
+    const figures = policyReportFigures([...PLAN, ended]);
+    expect(figures.referred).toEqual({ all: 4, affirmed: 1, refused: 1, byAgent: 0, ended: 1, open: 1 });
+    expect(figures.closed).toEqual({ affirmed: 2, refused: 1, byAgent: 0, ended: 1, open: 1 });
+    expect(figures.queue?.closed, "no decision's clock: not in the time in queue").toBe(3);
+    expect(reportSentence(figures, 3, { kind: "month", year: 2026, month: 11 })).toContain("4 referred to a person — 1 affirmed, 1 refused, 1 ended on the chain, no decision, 1 still open");
+    expect(reportCsvOf([ended], new Date(T + 48 * HOUR)).split("\r\n")[1]).toBe(`${ended.settlementId},2026-11-05T10:00:00.000Z,first-time counterparty,no decision — rejected on the chain,—`);
+  });
+
+  it("a hold as it stands, the one derivation (R2a's review, 6) — renewed, ended by the decision inside its window, in force, expired — each with the instant its span ended", () => {
+    const hold = { createdAt: new Date(T), expiresAt: new Date(T + 2 * HOUR) };
+    const at = (hours: number) => new Date(T + hours * HOUR);
+    expect(holdStanding(hold, { createdAt: at(1) }, null, at(5)), "a later hold before it ran out").toEqual({ status: "renewed", end: at(1) });
+    expect(holdStanding(hold, { createdAt: at(3) }, null, at(5)), "a later hold after it ran out renews nothing").toEqual({ status: "expired", end: at(2) });
+    expect(holdStanding(hold, undefined, at(0.5), at(5)), "the decision inside its window").toEqual({ status: "ended", end: at(0.5) });
+    expect(holdStanding(hold, undefined, at(2.5), at(5)), "a decision after it ran out ends nothing").toEqual({ status: "expired", end: at(2) });
+    expect(holdStanding(hold, undefined, null, at(1.5)), "standing: its span to now").toEqual({ status: "in force", end: at(1.5) });
+    expect(holdStanding(hold, undefined, null, at(2)), "at its expiry exactly: expired").toEqual({ status: "expired", end: at(2) });
+  });
+
   it("a span in two units — under a minute, minutes, hours and minutes, days and hours", () => {
     expect([30_000, 35 * 60_000, 102 * 60_000, 120 * 60_000, 52 * HOUR, 48 * HOUR].map(spanWords)).toEqual(["under a minute", "35 m", "1 h 42 m", "2 h", "2 d 4 h", "2 d"]);
   });
@@ -118,7 +139,8 @@ describe("R2a — the policy report's figures, sentence and file, pure (stop 5)"
     expect(reportQueryOf({}, now, 3)).toEqual({ version: 3, period: november, page: 1 });
     expect(reportQueryOf({ version: "2", period: "2026-10", page: "3" }, now, 3)).toEqual({ version: 2, period: { kind: "month", year: 2026, month: 10 }, page: 3 });
     expect(reportQueryOf({ version: "all", period: "all" }, now, 3)).toEqual({ version: null, period: { kind: "all" }, page: 1 });
-    for (const [version, period] of [["0", "2026-13"], ["v2", "2026-1"], ["-1", "November"]]) {
+    // A YEAR OUTSIDE THE READ'S BOUNDS (R2a's review, 2): this month, never the read's fault.
+    for (const [version, period] of [["0", "2026-13"], ["v2", "2026-1"], ["-1", "November"], ["3", "1999-12"], ["3", "0000-01"]]) {
       expect(reportQueryOf({ version, period }, now, 3), `${version} ${period}`).toEqual({ version: 3, period: november, page: 1 });
     }
   });
@@ -188,7 +210,7 @@ describe.runIf(UNDER_GATE)("the policy report on W1's desk — the gate, the rea
     return reportCsv(new Request(`http://localhost${base}.csv?${query}`), { params: Promise.resolve({ slug, assetId: B }) });
   }
   const read = async (person: keyof typeof V.people, version: number | null, period: { kind: "all" } | { kind: "month"; year: number; month: number }) =>
-    policyReport(await resolveDesk(V.people[person].id, slug), B, { version, period });
+    policyReport(await resolveDesk(V.people[person].id, slug), B, V.people[person].id, { version, period });
 
   it("the gate — the three readers read it; an issuer seat, a stranger and a seat elsewhere are the one 404; nobody the sign-in page; the file 401, 404 and 200", async () => {
     expect(await refused("priya"), "the mediator seat").toBe("rendered");
@@ -259,7 +281,7 @@ describe.runIf(UNDER_GATE)("the policy report on W1's desk — the gate, the rea
       await owner.query(`update referrals set grounds = array['first-time']::text[], policy_asset_id = $2, policy_version = 2 where order_id = any($1::uuid[])`, [moved, B]);
       await owner.query(`update referrals set created_at = $2::timestamptz where order_id = $1`, [D.orders.oAffirmed.id, lastMonthEnd.toISOString()]);
 
-      const orders = async (version: number | null, period: typeof thisMonth | typeof lastMonth | { kind: "all" }) => (await read("ivy", version, period)).cases.map((c) => c.orderId).sort();
+      const orders = async (version: number | null, period: typeof thisMonth | typeof lastMonth | { kind: "all" }) => (await read("priya", version, period)).cases.map((c) => c.orderId).sort();
       expect(await orders(2, { kind: "all" })).toEqual([...moved].sort());
       const v1 = await orders(1, { kind: "all" });
       expect(v1.length).toBe(before.length - 2);
@@ -268,13 +290,93 @@ describe.runIf(UNDER_GATE)("the policy report on W1's desk — the gate, the rea
       expect(await orders(2, thisMonth), "and not this month's").toEqual([D.orders.oRefused.id]);
       expect((await orders(null, thisMonth)).length, "every version this month: all but the one").toBe(before.length - 1);
       // THE CASE RECORDS ITS VERSION'S GROUNDS — v2's, as the row says.
-      const affirmed = (await read("ivy", 2, lastMonth)).cases[0];
+      const affirmed = (await read("priya", 2, lastMonth)).cases[0];
       expect(affirmed?.record).toMatchObject({ version: 2, setting: "grounds", grounds: ["first-time"] });
       expect(affirmed?.closed).toMatchObject({ by: "person", act: "affirm", name: "Priya P." });
     } finally {
       await owner.query(`update referrals set grounds = '{}', policy_asset_id = null, policy_version = null where order_id = any($1::uuid[])`, [moved]);
       for (const row of before) await owner.query(`update referrals set created_at = $2 where order_id = $1`, [row.order_id, row.created_at]);
       await owner.query(`delete from asset_policies where tenant_id = $1 and asset_id = $2 and version = 2`, [H, B]);
+    }
+  });
+
+  it("as Tom — a mediator on B who is the investor behind cases there (I-6; rule 19): none of his own cases in the read, its figures, the page or the file, and the page says so; Priya, no party, reads every case and no such line", async () => {
+    const { rows: his } = await owner.query<{ order_id: string; settlement_id: string | null }>(
+      `select o.id as order_id, s.id as settlement_id
+         from orders o join participations p on p.id = o.participation_id
+         join referrals r on r.order_id = o.id join offerings f on f.id = r.offering_id
+         left join chain_settlements s on s.order_id = o.id
+        where o.tenant_id = $1 and f.asset_id = $2 and p.user_id = $3`,
+      [H, B, V.people.tom.id],
+    );
+    expect(his.length, "Tom is the investor behind cases on B").toBeGreaterThan(1);
+    const asTom = await read("tom", null, { kind: "all" });
+    const asPriya = await read("priya", null, { kind: "all" });
+    expect(asPriya.ownLeftOut, "Priya is no party").toBe(false);
+    expect(asTom.ownLeftOut).toBe(true);
+    expect(asTom.cases.filter((c) => his.some((h) => h.order_id === c.orderId)), "none of his own in the read").toEqual([]);
+    expect(asTom.cases.length, "and every other case").toBe(asPriya.cases.length - his.length);
+    // THE PAGE AND THE FILE: a NEGATIVE sweep — no settlement of his, by its full id (the href and the file carry it).
+    const html = await page("tom", { version: "all", period: "all" });
+    const text = await (await file("tom")).text();
+    const settled = his.flatMap((h) => (h.settlement_id ? [h.settlement_id] : []));
+    expect(settled.length, "his cases became settlements").toBeGreaterThan(0);
+    for (const id of settled) {
+      expect(html, `the page names his settlement ${id}`).not.toContain(id);
+      expect(text, `the file names his settlement ${id}`).not.toContain(id);
+    }
+    expect(html).toContain(POLICY_REPORT_WORDS.ownLeftOut);
+    expect(await page("priya", { version: "all", period: "all" }), "no such line for one who is no party").not.toContain(POLICY_REPORT_WORDS.ownLeftOut);
+  });
+
+  it("the holds, case by case, against the clocks planted (R2a's review, 6): one in force to now, one expired after its three hours, one the decision ended after thirty minutes", async () => {
+    const decidedAt = D.decisions.sAffirmed.decidedAt;
+    const { rows: seat } = await owner.query<{ id: string }>(`select id from seats where tenant_id = $1 and asset_id = $2 and user_id = $3 and role = 'mediator' and revoked_at is null`, [
+      H,
+      B,
+      V.people.priya.id,
+    ]);
+    const ended = "a2a0f001-0014-4000-8000-0000000000e1";
+    await owner.query(
+      `insert into holds (id, tenant_id, settlement_id, seat_id, user_id, reason_code, note, expires_at, created_at)
+       values ($1, $2, $3, $4, $5, 'HOLD_AWAITING_DOCUMENTS', 'an R2a report test''s hold', $6, $7)`,
+      [ended, H, D.settlements.sAffirmed.id, seat[0]?.id, V.people.priya.id, new Date(decidedAt.getTime() + HOUR), new Date(decidedAt.getTime() - 30 * 60_000)],
+    );
+    try {
+      const now = new Date();
+      const report = await policyReport(await resolveDesk(V.people.priya.id, slug), B, V.people.priya.id, { version: null, period: { kind: "all" } }, now);
+      const holdsOf = (settlementId: string) => report.cases.find((c) => c.settlementId === settlementId)?.holds;
+      expect(holdsOf(D.settlements.sHeld.id)).toEqual([{ by: "Priya P.", from: D.holds.live.createdAt, heldMs: now.getTime() - D.holds.live.createdAt.getTime(), inForce: true, expiredUnrenewed: false }]);
+      expect(holdsOf(D.settlements.sHoldExpired.id)).toEqual([{ by: "Priya P.", from: D.holds.expired.createdAt, heldMs: 3 * HOUR, inForce: false, expiredUnrenewed: true }]);
+      expect(holdsOf(D.settlements.sAffirmed.id), "ended by the decision inside its window").toEqual([
+        { by: "Priya P.", from: new Date(decidedAt.getTime() - 30 * 60_000), heldMs: 30 * 60_000, inForce: false, expiredUnrenewed: false },
+      ]);
+    } finally {
+      await owner.query(`delete from holds where id = $1`, [ended]);
+    }
+  });
+
+  it("a referred case whose settlement the chain rejected with no decision (R2a's review, 3): closed by the chain — not still open — and its words on the page; a cleared case nobody took stays the engine's when its settlement settles", async () => {
+    const lapsed = D.settlements.sLapsed.id;
+    const cleared = D.settlements.sCleared.id;
+    const { rows: was } = await owner.query<{ id: string; domain_state: string }>(`select id, domain_state from chain_settlements where id = any($1::uuid[])`, [[lapsed, cleared]]);
+    expect(was.map((row) => row.domain_state), "both pending, undecided, before").toEqual(["pending", "pending"]);
+    const before = policyReportFigures((await read("priya", null, { kind: "all" })).cases);
+    expect(before.cleared.byRules, "the cleared case is nobody's").toBeGreaterThan(0);
+    await owner.query(`update chain_settlements set domain_state = 'rejected' where id = $1`, [lapsed]);
+    await owner.query(`update chain_settlements set domain_state = 'settled' where id = $1`, [cleared]);
+    try {
+      const report = await read("priya", null, { kind: "all" });
+      expect(report.cases.find((c) => c.settlementId === lapsed)?.closed).toEqual({ by: "chain", state: "rejected" });
+      // THE ENGINE'S, NOT THE CHAIN'S: no person had it, and its landing is not planted — it stays as it read.
+      expect(report.cases.find((c) => c.settlementId === cleared)?.closed, "a cleared case nobody took").toBeNull();
+      const after = policyReportFigures(report.cases);
+      expect(after.referred.open, "one fewer still open").toBe(before.referred.open - 1);
+      expect(after.referred.ended).toBe(1);
+      expect(after.closed.ended, "the cleared one is no case a person had").toBe(1);
+      expect(await page("priya", { version: "all", period: "all" })).toContain(`${POLICY_REPORT_WORDS.noDecision} rejected ${POLICY_REPORT_WORDS.onTheChain}`);
+    } finally {
+      await owner.query(`update chain_settlements set domain_state = 'pending' where id = any($1::uuid[])`, [[lapsed, cleared]]);
     }
   });
 

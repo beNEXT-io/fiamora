@@ -26,7 +26,8 @@ export async function GET(request: Request, context: { params: Promise<{ slug: s
     const now = new Date();
     const current = await policyOf(desk.tenantId, asset.assetId);
     const query = reportQueryOf({ version: search.get("version") ?? undefined, period: search.get("period") ?? undefined }, now, current.version);
-    const report = await policyReport(desk, asset.assetId, { version: query.version, period: query.period }, now);
+    // THE VIEWER NAMED (rule 19): the file leaves out their own cases, as the page does.
+    const report = await policyReport(desk, asset.assetId, session.userId, { version: query.version, period: query.period }, now);
     return new Response(reportCsvOf(report.cases, now), {
       status: 200,
       headers: {

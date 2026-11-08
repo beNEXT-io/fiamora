@@ -477,6 +477,8 @@ export async function recordAssetPolicy(formData: FormData): Promise<void> {
   const boxes = REFERRAL_GROUNDS.filter((ground) => formData.get(groundField(ground)) !== null);
   const grounds = setting.data === "grounds" || setting.data === "agent" ? boxes : [];
   const typed: DraftValues = { assetId, duties, referral, grounds: boxes.join(" "), threshold: thresholdTyped, sample: sampleTyped, reason };
+  // THE EXPONENT AT RECORD TIME, 0 where the asset has no chain row: safe while `chain_assets_decimals_zero` holds — a
+  // chain row's decimals are 0 today, so a threshold read with either exponent names the same minor units (F7).
   const exponent = await tokenExponentOf(desk.tenantId, assetId);
   const threshold = grounds.includes("threshold") ? parseTokenAmount(thresholdTyped, exponent) : null;
   const sample = grounds.includes("sample") ? sampleOf(sampleTyped) : null;

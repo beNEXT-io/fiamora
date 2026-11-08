@@ -50,7 +50,7 @@ export function parseTokenAmount(text: string, decimals: number): bigint | null 
   // A BOUND BEFORE THE BIGINT: a crafted thousand digits names nothing a column holds, and is refused unread.
   if (typed.length > 32 || !WHOLE_UNITS.test(typed)) return null;
   // THE POINT TAKEN OUT AS THE FORMATTER PUT IT IN — by digits: whole units are their digits with `places` zeros after.
-  const minor = BigInt(`${typed.replaceAll(",", "")}${"0".repeat(places)}`);
+  const minor = BigInt(`${typed}${"0".repeat(places)}`);
   return minor > TOKEN_AMOUNT_MAX ? null : minor;
 }
 

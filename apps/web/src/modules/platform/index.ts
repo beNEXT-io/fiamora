@@ -535,7 +535,7 @@ export function deskSentence(desk: Desk): string | null {
 /* The desk's cards, a person's standing, the landing (SPEC-0005 C1b) */
 /* ------------------------------------------------------------------ */
 
-import { formatTokenAmount, parseTokenAmount, typedTokenAmount } from "./token-amount";
+import { TOKEN_AMOUNT_MAX, formatTokenAmount, parseTokenAmount, typedTokenAmount } from "./token-amount";
 
 export { formatTokenAmount, parseTokenAmount, typedTokenAmount };
 
@@ -2192,6 +2192,24 @@ function reasonsDiffer(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
+ * ONE HOLD AS IT STANDS — THE ONE DERIVATION (W2 §4.12; R2a's review, 6: the case file's and the report's, once — rule
+ * 9), judged in this order: RENEWED by a later hold taken up before it ran out; ENDED by the decision that fell inside
+ * its window; IN FORCE until it runs out; EXPIRED. With the instant its span ended: the later hold's start, the
+ * decision, its own expiry, or now while it stands. Pure.
+ */
+export function holdStanding(
+  hold: { createdAt: Date; expiresAt: Date },
+  /** The next hold taken on the same case, if any — the holds are read newest first. */
+  later: { createdAt: Date } | undefined,
+  decidedAt: Date | null,
+  now: Date,
+): { status: CaseHold["status"]; end: Date } {
+  if (later !== undefined && later.createdAt < hold.expiresAt) return { status: "renewed", end: later.createdAt };
+  if (decidedAt !== null && decidedAt < hold.expiresAt && decidedAt > hold.createdAt) return { status: "ended", end: decidedAt };
+  return hold.expiresAt > now ? { status: "in force", end: now } : { status: "expired", end: hold.expiresAt };
+}
+
+/**
  * ONE SETTLEMENT'S CASE FILE — the charter's M-2 (SPEC-0005 C2), composed at
  * read time from records that exist, for the settlements' three readers on
  * its asset (`settlementsReaderOn`; desk chore 8c, §0.1) — and its ACT for the
@@ -2290,9 +2308,7 @@ export async function readCaseFile(
   const now = new Date();
   const holdRows = facts.holdsOf(settlement.id);
   const caseHolds = holdRows.map((row, i): CaseHold => {
-    const later = i > 0 ? holdRows[i - 1] : undefined;
-    const ended = decidedAt !== null && decidedAt < row.expiresAt && decidedAt > row.createdAt;
-    const status = later && later.createdAt < row.expiresAt ? "renewed" : ended ? "ended" : row.expiresAt > now ? "in force" : "expired";
+    const { status } = holdStanding(row, i > 0 ? holdRows[i - 1] : undefined, decidedAt, now);
     return {
       by: facts.named(row.userId),
       reasonCode: party ? null : row.reasonCode,
@@ -10087,11 +10103,16 @@ export async function tokenExponentOf(tenantId: string, assetId: string): Promis
 /** The report's period (stop 5; the reading's §3): a calendar month in UTC — its first instant to the next month's, the last second within — or all. */
 export type ReportPeriod = { kind: "month"; year: number; month: number } | { kind: "all" };
 
-/** How a case on the report closed: a person's decision, an agent's (R2b — none yet), the rules' (a cleared case nobody took, the engine's affirmation landed), or not yet. */
+/**
+ * How a case on the report closed: a person's decision, an agent's (R2b — none yet), the rules' (a cleared case nobody
+ * took, the engine's affirmation landed), the chain's (a case a person had, whose settlement left `pending` with no
+ * decision of ours — any party may reject an instruction, and the gateway records it; R2a's review, 3), or not yet.
+ */
 export type ReportClosed =
   | { by: "person"; act: "affirm" | "refuse"; name: string; at: Date }
   | { by: "agent"; act: "affirm" | "refuse"; at: Date }
   | { by: "rules" }
+  | { by: "chain"; state: Exclude<SettlementState, "pending"> }
   | null;
 
 /** One hold on a case, as the report counts it — the case file's derivation (W2 §4.12): its span held, and whether it lapsed unrenewed. */
@@ -10127,6 +10148,8 @@ export interface PolicyReport {
   period: ReportPeriod;
   exponent: number;
   cases: readonly PolicyReportCase[];
+  /** The viewer's own cases were left out — a party reads no grounds of their own (rule 19; R2a's review, 1). */
+  ownLeftOut: boolean;
 }
 
 /** A period's two instants, in UTC: from its first, to the next month's first — null for all. */
@@ -10135,9 +10158,15 @@ function periodBounds(period: ReportPeriod): { from: Date; to: Date } | null {
   return { from: new Date(Date.UTC(period.year, period.month - 1, 1)), to: new Date(Date.UTC(period.year, period.month, 1)) };
 }
 
+/** The years a period may name — the read's bounds, and the address's (`reportQueryOf`), from this one place (R2a's review, 2). */
+export const REPORT_YEARS = { from: 2000, to: 9999 } as const;
+
 const reportRequestSchema = z.object({
   version: z.number().int().min(1).nullable(),
-  period: z.union([z.object({ kind: z.literal("month"), year: z.number().int().min(2000).max(9999), month: z.number().int().min(1).max(12) }), z.object({ kind: z.literal("all") })]),
+  period: z.union([
+    z.object({ kind: z.literal("month"), year: z.number().int().min(REPORT_YEARS.from).max(REPORT_YEARS.to), month: z.number().int().min(1).max(12) }),
+    z.object({ kind: z.literal("all") }),
+  ]),
 });
 
 /**
@@ -10148,8 +10177,21 @@ const reportRequestSchema = z.object({
  * first; the settlement each became, through `chain`'s seam by the asset; its decision (`decisions`, by its author's
  * kind), or the engine's affirmation for a cleared case nobody took (`mediationsLanded`, one read); its holds, each as
  * the case file derives it. NOTHING IS STORED: every figure is `policyReportFigures` over these rows, at read time.
+ *
+ * NONE OF THE VIEWER'S OWN CASES (rule 19; R2a's review, 1): a mediator or an auditor may be the investor behind a
+ * case — the queue's own comparison, the order's user, or the viewer's account on its legs — and a case's grounds are
+ * about its investor. So their own are left out of the rows, the figures and the file alike, as the tab's exception
+ * count leaves them out (W2's addendum 1, ruling 13): the numbers are true for their reader and say nothing about
+ * their own case; the page says that some were left out.
  */
-export async function policyReport(desk: Desk, assetId: string, request: { version: number | null; period: ReportPeriod }, now = new Date()): Promise<PolicyReport> {
+export async function policyReport(
+  desk: Desk,
+  assetId: string,
+  /** The person viewing. REQUIRED, as the queue's is — null names nobody, said on purpose. */
+  viewerUserId: string | null,
+  request: { version: number | null; period: ReportPeriod },
+  now = new Date(),
+): Promise<PolicyReport> {
   const scope = settlementsReaderOn(desk, assetId);
   const asked = parse(reportRequestSchema, request);
   const bounds = periodBounds(asked.period);
@@ -10171,22 +10213,39 @@ export async function policyReport(desk: Desk, assetId: string, request: { versi
     if (asked.version !== null) conditions.push(sql`coalesce(${referrals.policyVersion}, 1) = ${asked.version}`);
     if (bounds) conditions.push(sql`${referrals.createdAt} >= ${bounds.from.toISOString()}::timestamptz and ${referrals.createdAt} < ${bounds.to.toISOString()}::timestamptz`);
     const rows = await tx
-      .select({ orderId: referrals.orderId, outcome: referrals.outcome, grounds: referrals.grounds, policyVersion: referrals.policyVersion, referredAt: referrals.createdAt, id: referrals.id })
+      .select({
+        orderId: referrals.orderId,
+        outcome: referrals.outcome,
+        grounds: referrals.grounds,
+        policyVersion: referrals.policyVersion,
+        referredAt: referrals.createdAt,
+        id: referrals.id,
+        investorUserId: participations.userId,
+      })
       .from(referrals)
       .innerJoin(offerings, and(eq(offerings.tenantId, referrals.tenantId), eq(offerings.id, referrals.offeringId)))
+      .innerJoin(orders, and(eq(orders.tenantId, referrals.tenantId), eq(orders.id, referrals.orderId)))
+      .innerJoin(participations, and(eq(participations.tenantId, orders.tenantId), eq(participations.id, orders.participationId)))
       .where(and(...conditions))
       .orderBy(desc(referrals.createdAt), desc(referrals.id));
     return { versions, rows };
   });
 
-  const exponent = await tokenExponentOf(scope.tenantId, scope.assetId);
+  const [exponent, mine] = await Promise.all([tokenExponentOf(scope.tenantId, scope.assetId), viewerParticipations(scope.tenantId, viewerUserId)]);
   const versionsRead = read.versions.map((row) => ({ version: row.version, recordedAt: row.recordedAt, referral: referralOfRow(row) }));
   const referralOfVersion = new Map(versionsRead.map((row) => [row.version, row.referral]));
 
   // THE SETTLEMENT EACH BECAME, by its order — through `chain`'s seam, by the asset (iron rule 5).
   const settlements = await new ChainSeam().settlementsOfAsset(scope);
   const settlementOf = new Map(settlements.flatMap((settlement) => (settlement.orderId ? [[settlement.orderId, settlement] as const] : [])));
-  const ids = read.rows.flatMap((row) => {
+  // THE VIEWER'S OWN, LEFT OUT (rule 19): the queue's comparison — the investor behind the order, or their account on its legs.
+  const ownCase = (row: { orderId: string; investorUserId: string }): boolean => {
+    if (viewerUserId === null) return false;
+    const settlement = settlementOf.get(row.orderId);
+    return row.investorUserId === viewerUserId || (settlement !== undefined && onTheirLegs(settlement, mine));
+  };
+  const kept = read.rows.filter((row) => !ownCase(row));
+  const ids = kept.flatMap((row) => {
     const settlement = settlementOf.get(row.orderId);
     return settlement ? [settlement.id] : [];
   });
@@ -10213,13 +10272,13 @@ export async function policyReport(desk: Desk, assetId: string, request: { versi
   // THE ENGINE'S LANDINGS, ONE READ (F11): every cleared case's birth verdict.
   const landed = await new ChainSeam().mediationsLanded(
     scope.tenantId,
-    read.rows.flatMap((row) => {
+    kept.flatMap((row) => {
       const settlement = settlementOf.get(row.orderId);
       return row.outcome === "cleared" && settlement?.verdictId ? [{ settlementId: settlement.id, verdictId: settlement.verdictId }] : [];
     }),
   );
 
-  const cases = read.rows.map((row): PolicyReportCase => {
+  const cases = kept.map((row): PolicyReportCase => {
     const settlement = settlementOf.get(row.orderId) ?? null;
     const version = row.policyVersion ?? 1;
     const referral = referralOfVersion.get(version);
@@ -10229,41 +10288,59 @@ export async function policyReport(desk: Desk, assetId: string, request: { versi
     const record: ReferralRecord = { setting: row.policyVersion === null ? "offering" : referral.setting, grounds, version, threshold: referral.threshold, sample: referral.sample, exponent };
     const decided = settlement ? decisionOf.get(settlement.id) : undefined;
     const holdRows = settlement ? facts.holds.filter((hold) => hold.settlementId === settlement.id) : [];
-    // EACH HOLD AS THE CASE FILE JUDGES IT (W2 §4.12): renewed by a later one taken before it ran out; ended by the
-    // decision inside its window; expired; in force — and the span it held, to whichever came first.
+    // EACH HOLD AS THE CASE FILE JUDGES IT — the one derivation, `holdStanding` (W2 §4.12) — and the span it held.
     const caseHolds = holdRows.map((hold, i): ReportHold => {
-      const later = i > 0 ? holdRows[i - 1] : undefined;
-      const renewed = later !== undefined && later.createdAt < hold.expiresAt;
-      const ended = decided !== undefined && decided.decidedAt < hold.expiresAt && decided.decidedAt > hold.createdAt;
-      const end = renewed && later ? later.createdAt : ended && decided ? decided.decidedAt : hold.expiresAt < now ? hold.expiresAt : now;
+      const standing = holdStanding(hold, i > 0 ? holdRows[i - 1] : undefined, decided?.decidedAt ?? null, now);
       return {
         by: named(hold.userId),
         from: hold.createdAt,
-        heldMs: Math.max(0, end.getTime() - hold.createdAt.getTime()),
-        inForce: !renewed && !ended && hold.expiresAt > now,
-        expiredUnrenewed: !renewed && !ended && hold.expiresAt <= now,
+        heldMs: Math.max(0, standing.end.getTime() - hold.createdAt.getTime()),
+        inForce: standing.status === "in force",
+        expiredUnrenewed: standing.status === "expired",
       };
     });
     const taken = decided !== undefined || holdRows.length > 0;
     const closed: ReportClosed = decided
-      ? decided.authorKind === "agent"
-        ? { by: "agent", act: decided.act, at: decided.decidedAt }
-        : { by: "person", act: decided.act, name: named(decided.userId), at: decided.decidedAt }
+      ? decidedBy(decided, named)
       : row.outcome === "cleared" && !taken && settlement !== null && landed.has(settlement.id)
         ? { by: "rules" }
-        : null;
+        : // A CASE A PERSON HAD — referred, or cleared and taken — whose settlement the chain ended with none of ours.
+          // A cleared case nobody took stays the engine's: it is in no queue and on no count of what is still open.
+          (row.outcome === "referred" || taken) && settlement !== null && settlement.domainState !== "pending"
+          ? { by: "chain", state: settlement.domainState }
+          : null;
     return { orderId: row.orderId, settlementId: settlement?.id ?? null, referredAt: row.referredAt, outcome: row.outcome, record, closed, taken, holds: caseHolds };
   });
-  return { versions: versionsRead, version: asked.version, period: asked.period, exponent, cases };
+  return { versions: versionsRead, version: asked.version, period: asked.period, exponent, cases, ownLeftOut: kept.length < read.rows.length };
+}
+
+/**
+ * A DECISION ROW ON THE REPORT, BY ITS AUTHOR'S KIND — exhaustive (R2a's review): a person's, an agent's. The rule
+ * engine's is a kind the table allows and nothing writes; the report has no words for it, so it throws rather than
+ * reading as a person with no name — the slice that first writes one words it.
+ */
+function decidedBy(
+  decided: { authorKind: "person" | "rule_engine" | "agent"; act: "affirm" | "refuse"; userId: string | null; decidedAt: Date },
+  named: (userId: string | null) => string,
+): Exclude<ReportClosed, null> {
+  switch (decided.authorKind) {
+    case "person":
+      return { by: "person", act: decided.act, name: named(decided.userId), at: decided.decidedAt };
+    case "agent":
+      return { by: "agent", act: decided.act, at: decided.decidedAt };
+    case "rule_engine":
+      throw new Error("a decision row by the rule engine, which nothing writes and the report cannot word");
+  }
 }
 
 /** THE REPORT'S FIGURES (stop 5 (a); addendum 1, D) — derived from the cases, never stored. */
 export interface PolicyReportFigures {
   subscriptions: number;
   cleared: { all: number; byRules: number; taken: number };
-  referred: { all: number; affirmed: number; refused: number; byAgent: number; open: number };
+  /** `ended`: the chain ended it with no decision of ours — neither still open nor decided (R2a's review, 3). */
+  referred: { all: number; affirmed: number; refused: number; byAgent: number; ended: number; open: number };
   /** How the cases a person had — referred, or cleared and taken — closed (addendum 1, D). */
-  closed: { affirmed: number; refused: number; byAgent: number; open: number };
+  closed: { affirmed: number; refused: number; byAgent: number; ended: number; open: number };
   /** Referrals by ground: a case counts once per ground it holds, in the causes' order — the grounds that appear. */
   byGround: readonly { cause: ReferralCause; count: number }[];
   /** Time in queue over the closed ones — from the referral's clock to the decision — or null where none closed. */
@@ -10288,6 +10365,7 @@ export function policyReportFigures(cases: readonly PolicyReportCase[]): PolicyR
     affirmed: list.filter((c) => c.closed?.by === "person" && c.closed.act === "affirm").length,
     refused: list.filter((c) => c.closed?.by === "person" && c.closed.act === "refuse").length,
     byAgent: list.filter((c) => c.closed?.by === "agent").length,
+    ended: list.filter((c) => c.closed?.by === "chain").length,
     open: list.filter((c) => c.closed === null).length,
   });
   const byGround = CAUSE_ORDER.map((cause) => ({ cause, count: referred.filter((c) => c.record.grounds.includes(cause)).length })).filter((g) => g.count > 0);
@@ -10354,7 +10432,10 @@ function validReferral(posted: { setting: ReferralSetting; grounds: readonly str
   const grounds = REFERRAL_GROUNDS.filter((ground) => posted.grounds.includes(ground));
   if ((posted.setting === "grounds") !== grounds.length > 0) throw new PolicyActRefusal("referral");
   const ticked = (ground: ReferralGround) => grounds.includes(ground);
-  if (ticked("threshold") !== (posted.threshold !== null) || (posted.threshold !== null && posted.threshold <= 0n)) throw new PolicyActRefusal("referral");
+  // THE COLUMN'S BOUND HERE TOO, not only in the page's parser (R2a's review): a direct caller is judged the same.
+  if (ticked("threshold") !== (posted.threshold !== null) || (posted.threshold !== null && (posted.threshold <= 0n || posted.threshold > TOKEN_AMOUNT_MAX))) {
+    throw new PolicyActRefusal("referral");
+  }
   if (ticked("sample") !== (posted.sample !== null) || (posted.sample !== null && (posted.sample < 2 || posted.sample > REFERRAL_SAMPLE_MAX))) {
     throw new PolicyActRefusal("referral");
   }

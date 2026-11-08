@@ -1,4 +1,4 @@
-import type { PolicyReportCase, ReportPeriod } from "@/modules/platform";
+import { type PolicyReportCase, REPORT_YEARS, type ReportPeriod } from "@/modules/platform";
 import { csvField, pageNumberOf } from "./register";
 import { POLICY_REPORT_WORDS, reportCaseCells } from "./words";
 
@@ -29,14 +29,16 @@ export function monthBefore(period: ReportMonth): ReportMonth {
 }
 
 /**
- * `?period=` as a period: `YYYY-MM`, a month in UTC; `all`; anything else — absent, malformed, a thirteenth month —
- * this month. `?version=`: `all` every version; a whole number from 1 that version; anything else the one in force.
+ * `?period=` as a period: `YYYY-MM`, a month in UTC; `all`; anything else — absent, malformed, a thirteenth month, a
+ * year before 2000 (R2a's review, 2) — this month. `?version=`: `all` every version; a whole number from 1 that
+ * version; anything else the one in force.
  */
 export function reportQueryOf(query: { version?: string; period?: string; page?: string }, now: Date, inForce: number): ReportQuery {
   const month = query.period ? /^(\d{4})-(\d{2})$/.exec(query.period) : null;
   const m = month ? Number.parseInt(month[2] ?? "", 10) : 0;
+  const y = month ? Number.parseInt(month[1] ?? "", 10) : 0;
   const period: ReportPeriod =
-    query.period === "all" ? { kind: "all" } : month && m >= 1 && m <= 12 ? { kind: "month", year: Number.parseInt(month[1] ?? "", 10), month: m } : thisMonth(now);
+    query.period === "all" ? { kind: "all" } : month && m >= 1 && m <= 12 && y >= REPORT_YEARS.from && y <= REPORT_YEARS.to ? { kind: "month", year: y, month: m } : thisMonth(now);
   const version = query.version === "all" ? null : query.version && /^[1-9]\d{0,5}$/.test(query.version) ? Number.parseInt(query.version, 10) : inForce;
   return { version, period, page: pageNumberOf(query.page) };
 }
@@ -57,7 +59,7 @@ export function reportHref(base: string, version: number | null, period: ReportP
 export function reportCsvOf(cases: readonly PolicyReportCase[], now: Date): string {
   const iso = (c: PolicyReportCase) => {
     const cells = reportCaseCells(c, null, now);
-    const closed = c.closed === null || c.closed.by === "rules" ? cells.closed : `${cells.closed.slice(0, cells.closed.lastIndexOf(" · "))} · ${c.closed.at.toISOString()}`;
+    const closed = c.closed === null || c.closed.by === "rules" || c.closed.by === "chain" ? cells.closed : `${cells.closed.slice(0, cells.closed.lastIndexOf(" · "))} · ${c.closed.at.toISOString()}`;
     return [c.settlementId ?? POLICY_REPORT_WORDS.notRaised, c.referredAt.toISOString(), cells.grounds, closed, cells.inQueue];
   };
   return [POLICY_REPORT_WORDS.columns.join(","), ...cases.map((c) => iso(c).map(csvField).join(","))].join("\r\n") + "\r\n";

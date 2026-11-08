@@ -1166,6 +1166,8 @@ describe("R2a — the second key on the record: recordPolicy judges the referral
       ["a threshold without its ground", grounds(["first-time"], 10n, null)],
       ["a threshold of nothing", grounds(["threshold"], 0n, null)],
       ["a threshold below nothing", grounds(["threshold"], -5n, null)],
+      // R2a's REVIEW: one past the column's bound, judged by the module and not only by the page's parser.
+      ["a threshold past the column", grounds(["threshold"], 9_223_372_036_854_775_808n, null)],
       ["a sample of one in one", grounds(["sample"], null, 1)],
       ["the sample's ground with no number", grounds(["sample"], null, null)],
       ["a sample without its ground", grounds(["first-time"], null, 20)],

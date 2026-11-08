@@ -665,7 +665,13 @@ export const POLICY_REPORT_WORDS = {
   affirmedByPerson: "affirmed by a person",
   refusedByPerson: "refused by a person",
   decidedByAgent: "decided by an agent",
+  // R2a's REVIEW, 3: A SETTLEMENT THE CHAIN ENDED with no decision of ours — any party may reject an instruction.
+  endedOnChain: "ended on the chain, no decision",
+  noDecision: "no decision —",
+  onTheChain: "on the chain",
   stillOpen: "still open",
+  // R2a's REVIEW, 1 (rule 19): THE VIEWER'S OWN CASES left out — a party reads no grounds of their own.
+  ownLeftOut: "Your own cases are not on this report: a party reads no grounds of their own.",
   median: "median",
   longest: "longest",
   withinADay: "within a day",
@@ -725,6 +731,7 @@ export function reportSentence(figures: PolicyReportFigures, version: number | n
     r.affirmed > 0 ? `${num(r.affirmed)} affirmed` : null,
     r.refused > 0 ? `${num(r.refused)} refused` : null,
     r.byAgent > 0 ? `${num(r.byAgent)} decided by an agent` : null,
+    r.ended > 0 ? `${num(r.ended)} ${POLICY_REPORT_WORDS.endedOnChain}` : null,
     r.open > 0 ? `${num(r.open)} still open` : null,
   ].filter((part): part is string => part !== null);
   const referred = r.all === 0 ? "none referred to a person" : `${num(r.all)} referred to a person — ${how.join(", ")}`;
@@ -768,9 +775,12 @@ export function reportCaseCells(c: PolicyReportCase, caseHref: string | null, no
           : POLICY_REPORT_WORDS.openNobody
       : c.closed.by === "rules"
         ? REFERRAL_WORDS.clearedByTheRules
-        : `${c.closed.act === "affirm" ? "affirmed" : "refused"} by ${c.closed.by === "person" ? c.closed.name : "an agent"} · ${clock(c.closed.at)}`;
-  const until = c.closed !== null && c.closed.by !== "rules" ? c.closed.at : now;
-  const inQueue = engines ? POLICY_REPORT_WORDS.notInQueue : spanWords(until.getTime() - c.referredAt.getTime());
+        : c.closed.by === "chain"
+          ? `${POLICY_REPORT_WORDS.noDecision} ${c.closed.state} ${POLICY_REPORT_WORDS.onTheChain}`
+          : `${c.closed.act === "affirm" ? "affirmed" : "refused"} by ${c.closed.by === "person" ? c.closed.name : "an agent"} · ${clock(c.closed.at)}`;
+  // THE CLOCK TO THE DECISION, or to now while open; a case the chain ended has no decision's clock to stop at.
+  const until = c.closed === null ? now : c.closed.by === "person" || c.closed.by === "agent" ? c.closed.at : null;
+  const inQueue = engines || until === null ? POLICY_REPORT_WORDS.notInQueue : spanWords(until.getTime() - c.referredAt.getTime());
   return { settlement, referred: clock(c.referredAt), grounds, closed, inQueue };
 }
 

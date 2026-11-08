@@ -307,6 +307,7 @@ const R2A = (() => {
     units: sentenceFrom(words, /^ {2}units: "([^"]+)",$/m),
     noneHeld: sentenceFrom(words, /^ {2}noneHeld: "([^"]+)",$/m),
     clearedByTheRules: sentenceFrom(words, /^ {2}clearedByTheRules: "([^"]+)",$/m),
+    byTheRules: sentenceFrom(words, /^ {2}byTheRules: "([^"]+)",$/m),
     refused: sentenceFrom(words, /^ {2}policy_referral:\s*\n\s*"([^"]+)",$/m),
     reportHeader: JSON.parse(sentenceFrom(words, /columns: (\["Settlement"[^\]]*\]) as readonly string\[\]/)).join(","),
   };
@@ -3317,6 +3318,8 @@ try {
   // planted, as the stranger's settlement above is: the platform settlement the
   // gateway's `settle` would write (no gateway runs in a deterministic smoke),
   // and the mediator seat (no form grants one yet).
+  /** W1's planted settlement, BY ITS ID — chain chore 5 plants its stopped jobs on it; a newest-first pick reached R2a's (rule 16; R2a's review). */
+  let w1Settlement = null;
   if (smokeChainAsset) {
     const w1Cursor = output.length;
     const reviewedName = `${offeringName} reviewed tranche`;
@@ -3427,6 +3430,7 @@ try {
        returning id`,
       [referred.tenant_id, referred.id, smokeChainAsset.id],
     );
+    w1Settlement = planted.id;
     // DESK CHORE 8c (§0.1, §0.2): THE OWNER READS THE CASE BEFORE HE HOLDS THE SEAT — the settlements' reader is the
     // operator's owner too, so the case opens for him; and it offers no act, its last row the gate's own sentence: the
     // acts are the mediator seat's, which the next statement plants.
@@ -4142,6 +4146,17 @@ try {
     const byTheRules = `${R2A.clearedByTheRules} — ${R2A.noneHeld} (policy v2)`;
     assert(says(await readPage(`${assetUrl}/cases/${clearedSettlement.id}`), byTheRules), `the cleared case's decision card does not lead with ${byTheRules}`);
     log(`the Settlements tab and the case file say ${referredWords} and ${clearedWords}; the cleared case's card leads with ${byTheRules} (R2a)`);
+    // 6b · THE ENGINE AFFIRMS THE CLEARED ONE (stop 7 (a); addendum 1, C): its `mediate` done under the settlement and its
+    // birth verdict, planted as the gateway would write it — and the tab's last cell names the rules (stop 4 (c)).
+    const decidedByTheRules = `decided: ${R2A.byTheRules}`;
+    assert(!says(tab, decidedByTheRules), `the Settlements tab says ${decidedByTheRules} before the engine's affirmation landed`);
+    await sql(
+      `insert into chain_jobs (tenant_id, kind, domain_ref, params, state, attempts, last_attempt_at, settlement_id)
+       values ($1, 'mediate', $2, $3::jsonb, 'done', 1, now(), $4)`,
+      [forty.tenant_id, `${clearedSettlement.id}:${forty.verdict_id}`, JSON.stringify({ verdictId: forty.verdict_id, outcome: "approved" }), clearedSettlement.id],
+    );
+    assert(says(await readPage(`${assetUrl}?tab=settlements`), decidedByTheRules), `the Settlements tab does not say ${decidedByTheRules} once the engine's affirmation landed`);
+    log(`the engine's affirmation landed: the Settlements tab's last cell says ${decidedByTheRules} (R2a)`);
 
     // 7 · THE REPORT: its sentence counting both; the referrals by ground; its file's header and two rows.
     const report = await readPage(reportUrl);
@@ -4369,11 +4384,8 @@ try {
   // the copy and the acts by the run's tenant (`chain_job_acts` before `chain_jobs`).
   if (smokeChainAsset) {
     const cc5Cursor = output.length;
-    const [settlement] = await sql(
-      `select id from chain_settlements where tenant_id = $1 and origin = 'platform' order by created_at desc limit 1`,
-      [smokeChainAsset.tenant_id],
-    );
-    assert(settlement, "the run has no platform settlement to plant a stopped job on");
+    const [settlement] = await sql(`select id from chain_settlements where id = $1 and tenant_id = $2 and origin = 'platform'`, [w1Settlement, smokeChainAsset.tenant_id]);
+    assert(settlement, "the run has no W1 settlement to plant a stopped job on");
     const stoppedLine = `stopped after ${ACTS.cap} attempts: NodeUnreachable`;
     /** What the cap leaves, planted: failed, no retry, the cap's count, its line — one party's affirm on the settlement. */
     const plantStopped = async (party) =>

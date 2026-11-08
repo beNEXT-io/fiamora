@@ -36,6 +36,11 @@ const SLUG = "orders-venue";
 const INVESTOR_2 = "7777c2c2-7777-4777-8777-777777777777";
 const INVITATION_2 = "7777e2e2-7777-4777-8777-777777777777";
 const PARTICIPATION_2 = "7777f2f2-7777-4777-8777-777777777777";
+/** R2a's review, 5: a second venue on the same asset, and the FIRST investor's participation there — the same person, another participation. */
+const MARKET_3 = "7777d3d3-7777-4777-8777-777777777777";
+const SLUG_3 = "orders-venue-second";
+const INVITATION_3 = "7777e3e3-7777-4777-8777-777777777777";
+const PARTICIPATION_3 = "7777f3f3-7777-4777-8777-777777777777";
 
 /** The issuer's mediator requirement, as the publish form sends it (W1): a switch, and the regime in the issuer's words either way. */
 type Requirement = { mediatorRequired: boolean; mediatorRequirementReason: string };
@@ -1260,6 +1265,43 @@ describe.runIf(UNDER_GATE)("submitOrder — under the gate only: its offerings p
       expect(await rowOf(another.orderId), "another participation's first").toMatchObject({ outcome: "referred", grounds: ["first-time"] });
     });
 
+    it("a first-time counterparty is a PARTICIPATION's first, not a person's: the same investor's first through a second venue on the same asset is first-time", async () => {
+      // THE DECOY THE READING NAMED (R2a's review, 5): the same person, through a participation of their own at a
+      // second venue that lists the same asset — a predicate keyed on the person would read this one second.
+      const offeringId = await aLiveOffering(1000n, await aRuleset(), NOT_REQUIRED);
+      const assetId = await assetOf(offeringId);
+      await aVersion(assetId, 2, "grounds", ["first-time"]);
+      await aParticipant();
+      await owner.query(`insert into marketplaces (id, tenant_id, name, slug) values ($1, $2, 'Orders Second Venue', $3)`, [MARKET_3, TENANT, SLUG_3]);
+      await owner.query(
+        `insert into invitations (id, tenant_id, marketplace_id, email, token_hash, invited_by, expires_at)
+         values ($1, $2, $3, 'orders-investor@example.com', 'hash-orders-3', $4, now() + interval '7 days')`,
+        [INVITATION_3, TENANT, MARKET_3, ACTOR],
+      );
+      await owner.query(
+        `insert into participations (id, tenant_id, marketplace_id, user_id, invitation_id, investor_category, jurisdiction, verified_at)
+         values ($1, $2, $3, $4, $5, 'professional', 'GB', now())`,
+        [PARTICIPATION_3, TENANT, MARKET_3, INVESTOR, INVITATION_3],
+      );
+      const { offeringId: atSecond } = await createOffering({
+        tenantId: TENANT,
+        actorUserId: ACTOR,
+        marketplaceId: MARKET_3,
+        assetId,
+        name: "Tranche at the second venue",
+        tokensOffered: 1000n,
+        pricePerToken: "1.00",
+      });
+      await publishOffering({ tenantId: TENANT, actorUserId: ACTOR, offeringId: atSecond, rulesetVersion: await aRuleset(), ...NOT_REQUIRED });
+
+      const first = await invest(offeringId, "10", "r2a-first-venue-1");
+      const throughSecond = await submitOrder({ userId: INVESTOR, marketplaceSlug: SLUG_3, offeringId: atSecond, tokens: "10", clientRef: "r2a-first-venue-2" });
+      expect(throughSecond.status).toBe("accepted");
+      expect((await rowsOf<{ participation_id: string }>(`select participation_id from orders where id = $1`, [throughSecond.orderId]))[0]?.participation_id, "through the second participation").toBe(PARTICIPATION_3);
+      expect(await rowOf(first.orderId)).toMatchObject({ outcome: "referred", grounds: ["first-time"] });
+      expect(await rowOf(throughSecond.orderId), "the same person's first through another participation").toMatchObject({ outcome: "referred", grounds: ["first-time"] });
+    });
+
     it("a first-time counterparty is not undone by an order that never stood — one unfilled before it — nor by one on another asset", async () => {
       const ruleset = await aRuleset();
       const elsewhere = await aLiveOffering(1000n, ruleset, NOT_REQUIRED, "ORD-ELSEWHERE");
@@ -1281,11 +1323,15 @@ describe.runIf(UNDER_GATE)("submitOrder — under the gate only: its offerings p
       await aVersion(await assetOf(offeringId), 2, "grounds", ["sample"], null, 2);
       await aParticipant();
 
-      for (const n of [1, 2, 3, 4]) {
+      // UNTIL BOTH SIDES OF THE PICK ARE MET (R2a's review): four random ids missed one side one run in eight.
+      const met = new Set<boolean>();
+      for (let n = 1; n <= 24 && met.size < 2; n++) {
         const order = await invest(offeringId, "10", `r2a-sample-${n}`);
         const picked = sampled(order.orderId, 2);
+        met.add(picked);
         expect(await rowOf(order.orderId), order.orderId).toMatchObject(picked ? { outcome: "referred", grounds: ["sample"] } : { outcome: "cleared", grounds: [] });
       }
+      expect([...met].sort(), "the sampled and the unsampled both met").toEqual([false, true]);
     });
 
     it("an open finding on the asset refers; one explained or closed refers nothing; one re-opened refers again — another asset's finding and an open supply exception never", async () => {

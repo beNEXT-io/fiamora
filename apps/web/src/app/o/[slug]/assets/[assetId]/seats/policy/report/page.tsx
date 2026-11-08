@@ -56,8 +56,8 @@ export default async function PolicyReportPage({
   const parsed = reportSearchParams.safeParse(await searchParams);
   const current = await policyOf(desk.tenantId, asset.assetId);
   const query = reportQueryOf(parsed.success ? parsed.data : {}, now, current.version);
-  // THE REPORT'S READERS: anyone else the one refusal.
-  const report = await policyReport(desk, asset.assetId, { version: query.version, period: query.period }, now).catch(refusalToNull);
+  // THE REPORT'S READERS: anyone else the one refusal. The viewer named: their own cases are left out (rule 19).
+  const report = await policyReport(desk, asset.assetId, session.userId, { version: query.version, period: query.period }, now).catch(refusalToNull);
   if (!report) notFound();
 
   const operator = await readDeskOperator(desk);
@@ -86,6 +86,7 @@ export default async function PolicyReportPage({
   return (
     <main className="flex flex-col gap-4">
       <PageHeader crumb={crumb} title={POLICY_REPORT_WORDS.title} facts={reportSentence(figures, report.version, report.period)} />
+      {report.ownLeftOut ? <p className="text-sm text-neutral-600">{POLICY_REPORT_WORDS.ownLeftOut}</p> : null}
 
       {/* THE FILTERS, AS LINKS — the chosen one bold, never a link to itself; the CSV of what is read. */}
       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
@@ -152,6 +153,12 @@ export default async function PolicyReportPage({
             <li>
               {POLICY_REPORT_WORDS.decidedByAgent} <span className="font-semibold">{num(figures.closed.byAgent)}</span>
             </li>
+            {/* A SETTLEMENT THE CHAIN ENDED with no decision: its own row, drawn only where one stands. */}
+            {figures.closed.ended > 0 ? (
+              <li>
+                {POLICY_REPORT_WORDS.endedOnChain} <span className="font-semibold">{num(figures.closed.ended)}</span>
+              </li>
+            ) : null}
             <li>
               {POLICY_REPORT_WORDS.stillOpen} <span className="font-semibold">{num(figures.closed.open)}</span>
             </li>
