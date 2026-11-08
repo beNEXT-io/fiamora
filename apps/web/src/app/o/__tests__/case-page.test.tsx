@@ -512,7 +512,7 @@ describe.runIf(UNDER_GATE)("desk chore 8a — the case, a page of its own: the g
   it("R2a (stop 4 (b), (c); F4): a cleared case nobody took leads its decision card with the rules; the case file's referral line the row's own words, the issuer's pin kept under the offering — and none of it for its party, markup or payload", async () => {
     const B = K.assets.b.id;
     const halford = K.tenants.halford.id;
-    // THE ROWS AS R2a WRITES THEM: B's v2 (the policy's grounds), the cleared case judged under it; the referred case under v1 (the offering decides).
+    // THE ROWS AS R2a WRITES THEM: B's v2 (conditions decide), the cleared case judged under it; the referred case under v1 (the offering decides).
     await owner.query(
       `insert into asset_policies (tenant_id, asset_id, version, duties, referral, referral_grounds, reason)
        values ($1, $2, 2, 'permit', 'grounds', array['first-time']::text[], 'an R2a case-page test''s version')`,
@@ -525,9 +525,9 @@ describe.runIf(UNDER_GATE)("desk chore 8a — the case, a page of its own: the g
       const cleared = await open("priya", H, B, DS.sCleared.id);
       const decision = recordOf(cardOf(cleared, "The decision"))[0];
       expect(decision?.[0]).toBe("decision");
-      expect(decision?.[1][0], "who, then why — the rules first").toBe("cleared by the rules — none of the grounds held (policy v2)");
+      expect(decision?.[1][0], "who, then why — the rules first").toBe("cleared by the rules — none of the conditions held (policy v2)");
       expect(decision?.[1].length, "the lines that were there follow").toBeGreaterThan(1);
-      expect(recordOf(cardOf(cleared, "The case")).find(([key]) => key === "referral")).toEqual(["referral", ["cleared: none of the grounds held · policy v2"]]);
+      expect(recordOf(cardOf(cleared, "The case")).find(([key]) => key === "referral")).toEqual(["referral", ["cleared: none of the conditions held · policy v2"]]);
 
       const referred = await open("priya", H, B, DS.sReferred.id);
       expect(recordOf(cardOf(referred, "The case")).find(([key]) => key === "referral")).toEqual([
@@ -538,7 +538,7 @@ describe.runIf(UNDER_GATE)("desk chore 8a — the case, a page of its own: the g
       // TOM IS THE PARTY behind both (I-6): neither the rules' line nor the grounds — in the markup or anywhere in the page (rule 19).
       for (const key of ["sCleared", "sReferred"] as const) {
         const party = await open("tom", H, B, DS[key].id);
-        for (const word of ["by the rules", "none of the grounds held", "policy v2", "policy v1", "the offering requires a mediator ·"]) {
+        for (const word of ["by the rules", "none of the conditions held", "policy v2", "policy v1", "the offering requires a mediator ·"]) {
           expect(party, `${key}: ${word}`).not.toContain(word);
         }
       }

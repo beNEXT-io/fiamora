@@ -31,7 +31,6 @@ import {
   SEAT_WORDS,
   dutiesWarningLines,
   policyCells,
-  policyHead,
   policyRecordedBanner,
   grantedCell,
   invitationStateCell,
@@ -205,14 +204,14 @@ export default async function SeatsPage({
       </Card>
 
       {/* W4 (ruling 6.4): THE FIFTH CARD, *POLICY* since R2a — both keys — for the owner or an admin, between the seats
-          it governs and the form that grants them. Its head the policy in force and the way to change it; its body every
-          version, newest first, the referral stacked over its grounds (drawing 1). */}
+          it governs and the form that grants them. Its head the way to change it and the report — what the table cannot
+          say (R2a addendum 3: the facts would repeat the top row); its body every version, newest first, the referral
+          stacked over its conditions (drawing 1), and the version in force saying so beneath its number. */}
       {holdsOperator ? (
         <Card
           title={POLICY_WORDS.card}
           aside={
             <>
-              <span>{policyHead(current, exponent)}</span> ·{" "}
               <a href={policyPath(operator.slug, asset.assetId)} className="text-neutral-900 underline underline-offset-4">
                 {POLICY_WORDS.change}
               </a>{" "}
@@ -228,7 +227,8 @@ export default async function SeatsPage({
             cols={POLICY}
             rows={history.map((policy) => ({
               key: String(policy.version),
-              cells: policyCells(policy, exponent).map((cell) => (typeof cell === "string" ? cell : stackedCell(cell))),
+              // THE ROW IN FORCE by its version, the policy the page read — the top one, the history newest first.
+              cells: policyCells(policy, exponent, policy.version === current.version).map((cell) => (typeof cell === "string" ? cell : stackedCell(cell))),
             }))}
           />
         </Card>

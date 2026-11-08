@@ -350,8 +350,8 @@ const CC5_RUN = process.env.SHOTS_SET === "chain-chore-5";
 if (CC5_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=chain-chore-5 is the plain fixture's: unset SHOTS_CHAIN — the console's pictures plant their own chain rows");
 /**
  * R2a — A SET OF ITS OWN (the order's stop 7 (b)): `SHOTS_SET=r2a` on the PLAIN fixture takes five, as Martin H. — the
- * Policy card with both keys and its history (r2a-01); the policy page, the dial at the policy's grounds (r2a-02); the
- * Settlements tab with the grounds that held and the version (r2a-03); the cleared case's decision card naming the rules
+ * Policy card's history, the top row in force (r2a-01); the policy page, the dial at conditions decide (r2a-02); the
+ * Settlements tab with the conditions that held and the version (r2a-03); the cleared case's decision card naming the rules
  * (r2a-04); and the policy report (r2a-05). Its world planted on B in the namespace's unused group `0a2a` before the
  * first and taken back after the last, at the run's start and in its finally, into `docs/gates/r2a/`.
  */
@@ -3741,7 +3741,7 @@ const W4_PEOPLE = [
         name: "w4-01-martin-asset-a-seats-duties-card-v1",
         path: () => `${W4_A}/seats`,
         status: 200,
-        contains: ["Policy", "duties: permit with warning · referral: the offering decides · v1 · the default", "Change the policy", '"the default, written by the fixture"'],
+        contains: ["Policy", "in force", "Change the policy", '"the default, written by the fixture"'],
         anchorsInclude: [[`${W4_A}/seats/policy`, "Change the policy"]],
         never: ABC_ONLY,
       },
@@ -3752,8 +3752,8 @@ const W4_PEOPLE = [
         contains: [
           "Change the policy",
           "In force: duties: permit with warning · referral: the offering decides · v1 · the default",
-          "permit with warning: one person may hold the issuer and mediator seats on this asset; the desk says so wherever it matters",
-          "forbid: no person may hold both; an invitation or acceptance that would make it so is refused",
+          "permit with warning: one person may hold the issuer and mediator seats on this asset",
+          "forbid: no person may hold both the issuer and mediator seats on this asset",
           "Record policy",
         ],
         htmlIncludes: ['name="duties"'],
@@ -3774,7 +3774,7 @@ const W4_PEOPLE = [
         path: () => `${W4_A}/seats/policy`,
         status: 200,
         submit: { fields: { reason: "the pictures' forbid" }, check: { duties: "forbid" }, button: "Record policy", lands: "policy_recorded" },
-        contains: ["Policy recorded — v2: forbid · the offering decides.", W4_FORBID_YOU, "duties: forbid · referral: the offering decides · v2 · Martin H."],
+        contains: ["Policy recorded — v2: forbid · the offering decides.", W4_FORBID_YOU, "in force"],
         never: ABC_ONLY,
       },
       {
@@ -5094,7 +5094,7 @@ const r2aId = (n) => `de5cf1a7-0a2a-4000-8000-${n.padStart(12, "0")}`;
  * THE SET'S WORLD ON HALFORD DEMO'S B (stop 7 (b)): B's chain row, for a settlement to name; v2 of B's policy — the
  * policy's grounds, a first-time counterparty and above 250 units, recorded by Martin a day ago; a draft tranche for two
  * orders to stand on; Tom's two orders, each with its INVEST verdict — 300, referred above 250 units, and 50, cleared,
- * none of the grounds held — and their referral rows judged under v2; their settlements, the referred pending with no
+ * none of the conditions held — and their referral rows judged under v2; their settlements, the referred pending with no
  * verdict and the cleared carrying its order's; and the cleared case's `mediate`, done — the engine's affirmation landed.
  */
 const R2A_SET = {
@@ -5174,7 +5174,7 @@ async function plantR2a() {
       [R2A_SET.mediate, tenant, `${R2A_SET.clearedSettlement}:${R2A_SET.clearedVerdict}`, JSON.stringify({ verdictId: R2A_SET.clearedVerdict, outcome: "approved" }), R2A_SET.clearedSettlement],
     );
   });
-  log(`planted r2a's world on halford-demo — ${B}'s v2 (the policy's grounds), two of Tom's orders judged under it, their settlements, the engine's landing`);
+  log(`planted r2a's world on halford-demo — ${B}'s v2 (conditions decide), two of Tom's orders judged under it, their settlements, the engine's landing`);
 }
 /** Every row the set made, the dependants first, then counted again by the group's own ids — a check broader than the deletes. */
 async function removeR2a() {
@@ -5224,7 +5224,8 @@ const R2A_PEOPLE = [
         status: 200,
         contains: [
           "Policy",
-          "duties: permit with warning · referral: the policy's grounds — first-time counterparty · above 250 units · v2 · Martin H.",
+          "in force",
+          "conditions decide",
           "Change the policy",
           "the report",
           "first-time counterparty · above 250 units",
@@ -5244,11 +5245,11 @@ const R2A_PEOPLE = [
         status: 200,
         contains: [
           "Change the policy",
-          "In force: duties: permit with warning · referral: the policy's grounds · v2 · Martin H.",
+          "In force: duties: permit with warning · referral: conditions decide · v2 · Martin H.",
           "Referral — who decides a subscription",
-          "the policy's grounds: a subscription goes to a person when any ground you tick holds; the rules clear the rest",
+          "Level 2 · Conditions decide — those, and any subscription where a ticked condition holds:",
           "a first-time counterparty — the investor's first subscription on this asset",
-          "an open finding on the asset (recorded by an auditor)",
+          "an open finding on this asset by an auditor",
           "Record policy",
         ],
         htmlIncludes: ['name="ground-threshold"', 'value="250"'],
@@ -5258,14 +5259,14 @@ const R2A_PEOPLE = [
         name: "r2a-03-martin-asset-b-settlements-grounds",
         path: () => `${R2A_B}?tab=settlements`,
         status: 200,
-        contains: ["referred: above 250 units · policy v2", "cleared: none of the grounds held · policy v2 — decided: affirmed by the rules"],
+        contains: ["referred: above 250 units · policy v2", "cleared: none of the conditions held · policy v2 — decided: affirmed by the rules"],
         never: ABC_ONLY,
       },
       {
         name: "r2a-04-martin-asset-b-case-cleared-by-the-rules",
         path: () => `${R2A_B}/cases/${R2A_SET.clearedSettlement}`,
         status: 200,
-        contains: ["cleared by the rules — none of the grounds held (policy v2)", "cleared: none of the grounds held · policy v2"],
+        contains: ["cleared by the rules — none of the conditions held (policy v2)", "cleared: none of the conditions held · policy v2"],
         never: ABC_ONLY,
       },
       {
@@ -5275,7 +5276,7 @@ const R2A_PEOPLE = [
         contains: [
           "Policy report",
           "2 subscriptions under policy v2 in all: 1 cleared by the rules, 1 referred to a person — 1 still open · no holds.",
-          "Referrals by ground",
+          "Why cases were referred",
           "above 250 units",
           "How the referred cases closed",
           "Time in queue",

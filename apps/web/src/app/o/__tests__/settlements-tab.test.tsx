@@ -556,7 +556,7 @@ describe.runIf(UNDER_GATE)("the Settlements table on W1's desk — amber where t
       await desk.query(`update referrals set grounds = '{}', policy_asset_id = $2, policy_version = 2 where order_id = $1`, [D.orders.oCleared.id, B]);
       ({ rows } = await table("priya"));
       expect(verdictOf(rowOf(rows, tomCase, "100"))).toEqual({ text: "referred: first-time counterparty · above 50 units · policy v2 — awaiting your decision", amber: true });
-      expect(verdictOf(rowOf(rows, tomCase, "10"))).toEqual({ text: "cleared: none of the grounds held · policy v2 — decided: affirmed by the rules", amber: false });
+      expect(verdictOf(rowOf(rows, tomCase, "10"))).toEqual({ text: "cleared: none of the conditions held · policy v2 — decided: affirmed by the rules", amber: false });
 
       // TOM, THE PARTY (I-6): his rows read as they did — no grounds, no version, no author kind — and nothing of them is in the page.
       const tom = await table("tom");

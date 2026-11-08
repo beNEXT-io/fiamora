@@ -34,14 +34,18 @@ import { recordAssetPolicy } from "../../actions";
  * outside any `try`.
  *
  * THE HEAD: the crumb *Legal entities › ⟨entity⟩ › ⟨asset⟩ › Seats*; the heading; the facts line, the policy in force
- * — *In force: duties: permit with warning · referral: the offering decides · v1 · the default · ⟨clock⟩*.
+ * — *In force: duties: permit with warning · referral: the offering decides · v1 · the default · ⟨clock⟩* — which
+ * stays: nothing stands beneath it to say the same (addendum 3).
  *
- * THE FORM, TWO COLUMNS (drawing 2): on the left the duties' two words, each with its sentence; on the right *Referral
- * — who decides a subscription*: *every subscription to a person*, *the offering decides*, *the policy's grounds* with
- * its four boxes beneath — a first-time counterparty; above ⟨N⟩ units; a sample, one in ⟨N⟩; an open finding — and
- * *an agent decides* shown, which the act refuses until R2b. What is in force checked and filled; beneath, one reason,
- * *Record policy*, and *Cancel* back to the seats page. No script: a number beside an unticked box is the act's to
- * ignore, a ticked box without its number the act's to refuse.
+ * THE FORM, TWO COLUMNS (drawing 2; addendum 2, B — the founder's words): on the left the duties' two words, each bold
+ * before its sentence; on the right *Referral — who decides a subscription*, four levels numbered as the charter
+ * counts them, each *Level ⟨n⟩ · ⟨name⟩* bold before its meaning: *A person decides*, *The offering decides* (the
+ * default), *Conditions decide* with its four boxes beneath — a first-time counterparty; above ⟨N⟩ units; a sample,
+ * one in every ⟨N⟩ subscriptions; an open finding by an auditor — and *An agent decides* shown, which the act refuses
+ * until R2b. Whatever the level, an offering that requires a mediator refers every subscription (the issuer's floor,
+ * addendum 2, A). What is in force checked and filled; beneath, one reason, *Record policy*, and *Cancel* back to the
+ * seats page. No script: a number beside an unticked box is the act's to ignore, a ticked box without its number the
+ * act's to refuse.
  *
  * POSTED: `recordAssetPolicy`, unbound, the form's hidden fields its own — never closed over (the bound-action trap).
  * A refusal comes back HERE with its sentence and, after the reason's floor, the agent, the grounds or a fault, the
@@ -97,11 +101,19 @@ export default async function PolicyPage({
   const threshold = draft ? (draft.threshold ?? "") : current.referral.threshold === null ? "" : (typedTokenAmount(current.referral.threshold, exponent) ?? "");
   const sample = draft ? (draft.sample ?? "") : current.referral.sample === null ? "" : String(current.referral.sample);
 
+  /** A radio's sentence: its lead bold, then what it means (addendum 2, B; the console's act pages, commit 5) — in the label's own colour, so the agent's stays muted. */
+  const led = (sentence: { strong: string; rest: string }) => (
+    <span>
+      <strong className="font-semibold">{sentence.strong}</strong>
+      {sentence.rest}
+    </span>
+  );
+
   /** One setting's radio, its sentence beside it — the one chosen checked. */
   const settingRadio = (value: ReferralSetting, muted = false) => (
     <label key={value} className={`flex items-start gap-2${muted ? " text-neutral-600" : ""}`}>
       <input type="radio" name="referral" value={value} required defaultChecked={value === setting} className="mt-1" />
-      <span>{REFERRAL_WORDS.sentence[value]}</span>
+      {led(REFERRAL_WORDS.sentence[value])}
     </label>
   );
 
@@ -135,7 +147,7 @@ export default async function PolicyPage({
             {DUTIES.map((word) => (
               <label key={word} className="flex items-start gap-2">
                 <input type="radio" name="duties" value={word} required defaultChecked={word === duties} className="mt-1" />
-                <span>{word === "permit" ? POLICY_WORDS.permitSentence : POLICY_WORDS.forbidSentence}</span>
+                {led(word === "permit" ? POLICY_WORDS.permitSentence : POLICY_WORDS.forbidSentence)}
               </label>
             ))}
           </fieldset>

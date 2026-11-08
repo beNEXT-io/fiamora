@@ -96,12 +96,10 @@ import {
   dutiesWarningLines,
   policyCells,
   policyFacts,
-  policyHead,
   policyMessageOf,
   policyRecordedBanner,
   referralCell,
   referralGroundWords,
-  referralPhrase,
   referralRecordWords,
   clearedByTheRulesLine,
   groundsWords,
@@ -2963,8 +2961,11 @@ describe("W4 — the duties policy's words, by name: the card, the page, the ban
       inForce: "In force",
       dutiesLegend: "Duties",
       reasonHelper: "Required. Shown in the Policy card's history with your name and the clock.",
-      permitSentence: "permit with warning: one person may hold the issuer and mediator seats on this asset; the desk says so wherever it matters",
-      forbidSentence: "forbid: no person may hold both; an invitation or acceptance that would make it so is refused",
+      // R2a addendum 2, B (the founder's words): the word and its colon bold, then what it means.
+      permitSentence: { strong: "permit with warning:", rest: " one person may hold the issuer and mediator seats on this asset" },
+      forbidSentence: { strong: "forbid:", rest: " no person may hold both the issuer and mediator seats on this asset" },
+      // R2a addendum 3: the card's top row says *in force* beneath its version; the card has no head of facts.
+      inForceRow: "in force",
       reason: "Reason",
       button: "Record policy",
       cancel: "Cancel",
@@ -2981,7 +2982,7 @@ describe("W4 — the duties policy's words, by name: the card, the page, the ban
       // R2a (stop 2 (b)): the agent's setting, which arrives with R2b, and grounds the act could not read — word for word the order's.
       policy_agent: "the agent decides arrives with R2b — choose another setting; nothing was recorded",
       policy_referral:
-        "the grounds were not understood — tick at least one ground, give the threshold a whole number of units above zero and the sample a whole number of two or more; nothing was recorded",
+        "the conditions were not understood — tick at least one condition, give the threshold a whole number of units above zero and the sample a whole number of two or more; nothing was recorded",
       // W4's review: never "nothing was recorded" — the event follows the commit, and a fault there leaves the version.
       policy_failed: "the act did not finish — the policy in force is the one above; if it is not your choice, try again",
     });
@@ -3000,10 +3001,16 @@ describe("W4 — the duties policy's words, by name: the card, the page, the ban
     expect(policyMessageOf("constructor"), "an own key, never the prototype").toBeNull();
   });
 
-  it("the Policy card's head and history: both keys; *the default* for v1, the recorder after it; the referral stacked; the reason in quotes; the clock the seats' tables'", () => {
-    expect(policyHead(v1, 0)).toBe("duties: permit with warning · referral: the offering decides · v1 · the default");
-    expect(policyHead(v2, 0)).toBe("duties: forbid · referral: the offering decides · v2 · Martin H.");
-    expect(policyCells(v1, 0)).toEqual([
+  it("the Policy card's history (addendum 3: no head of facts): the row in force says so beneath its version, no other row does; both keys; the referral stacked; the reason in quotes; the clock the seats' tables'", () => {
+    expect(policyCells(v2, 0, true)).toEqual([
+      { lines: ["v2"], beneath: ["in force"] },
+      "forbid",
+      { lines: ["the offering decides"], beneath: ["level 1"] },
+      "Martin H.",
+      '"two firms now share this asset"',
+      "27 Oct 2026, 09:12 UTC",
+    ]);
+    expect(policyCells(v1, 0, false)).toEqual([
       "v1",
       "permit with warning",
       { lines: ["the offering decides"], beneath: ["level 1"] },
@@ -3011,12 +3018,12 @@ describe("W4 — the duties policy's words, by name: the card, the page, the ban
       '"the default, written by migration 0064"',
       clock(v1.recordedAt),
     ]);
-    expect(policyCells(v2, 0)).toEqual(["v2", "forbid", { lines: ["the offering decides"], beneath: ["level 1"] }, "Martin H.", '"two firms now share this asset"', "27 Oct 2026, 09:12 UTC"]);
+    expect(policyCells(v1, 0, true)[0], "v1 in force, when it is").toEqual({ lines: ["v1"], beneath: ["in force"] });
   });
 
   it("the banner after the act, from the version the history holds — both keys — and the Seats card's aside", () => {
     expect(policyRecordedBanner(v2)).toBe("Policy recorded — v2: forbid · the offering decides.");
-    expect(policyRecordedBanner({ ...v1, version: 3, referral: grounds })).toBe("Policy recorded — v3: permit with warning · the policy's grounds.");
+    expect(policyRecordedBanner({ ...v1, version: 3, referral: grounds })).toBe("Policy recorded — v3: permit with warning · conditions decide.");
     expect(seatsCardDuties("permit")).toBe("duties: permit with warning");
     expect(seatsCardDuties("forbid")).toBe("duties: forbid");
   });
@@ -3077,40 +3084,43 @@ describe("R2a — the referral's words, by name: the four settings, the grounds,
     recordedAt: utc(2026, 11, 7, 17, 40),
   };
 
-  it("each setting's word, level and sentence — the order's words, the agent's R2b's", () => {
+  it("each setting's word, level and sentence — the founder's words (addendum 2, B): the levels numbered 0 to 3, the charter's count; each radio its level and name bold, then its meaning", () => {
     expect(REFERRAL_WORDS.legend).toBe("Referral — who decides a subscription");
     expect(REFERRAL_WORDS.setting).toEqual({
-      every: "every subscription to a person",
+      every: "a person decides",
       offering: "the offering decides",
-      grounds: "the policy's grounds",
+      grounds: "conditions decide",
       agent: "an agent decides",
     });
-    expect(REFERRAL_WORDS.level).toEqual({ every: "level 0", offering: "level 1" });
+    expect(REFERRAL_WORDS.level).toEqual({ every: "level 0", offering: "level 1", grounds: "level 2", agent: "level 3" });
     expect(REFERRAL_WORDS.sentence).toEqual({
-      every: "every subscription to a person: the rules clear nothing; a mediator decides each one (level 0)",
-      offering: "the offering decides: each offering's own requirement, pinned at publication — a mediator reviews every subscription, or none (level 1, the default)",
-      grounds: "the policy's grounds: a subscription goes to a person when any ground you tick holds; the rules clear the rest",
-      agent:
-        "an agent decides what the grounds refer: the grounds above still send a subscription to a person; the agent takes those first, stricter than the rules and never looser, and leaves what it will not decide to a mediator (R2b)",
+      every: { strong: "Level 0 · A person decides", rest: " — every subscription is decided by a mediator" },
+      offering: { strong: "Level 1 · The offering decides", rest: " — a subscription goes to a mediator only where its offering requires one · the default" },
+      grounds: { strong: "Level 2 · Conditions decide", rest: " — those, and any subscription where a ticked condition holds:" },
+      agent: {
+        strong: "Level 3 · An agent decides",
+        rest: " — level 2's subscriptions, decided first by an agent; what it will not decide goes to a mediator (arrives with R2b)",
+      },
     });
   });
 
-  it("the grounds' words and the page's boxes — the finding named as addendum 1, B names it", () => {
+  it("the conditions' words and the page's boxes — the finding named as addendum 2, B names it; the sample's mechanism off its label", () => {
     expect(REFERRAL_WORDS).toMatchObject({
       firstTime: "first-time counterparty",
-      exception: "an open finding on the asset (recorded by an auditor)",
+      exception: "an open finding on this asset by an auditor",
       above: "above",
       units: "units",
       sampleOf: "a sample of one in",
       firstTimeBox: "a first-time counterparty — the investor's first subscription on this asset",
-      sampleBox: "a sample — one in",
-      sampleBoxTail: ", chosen by the order's own id",
+      sampleBox: "a sample — one in every",
+      sampleBoxTail: " subscriptions",
+      noneHeld: "none of the conditions held",
     });
   });
 
   it("the grounds in words, in REFERRAL_GROUNDS' order — the threshold through the one formatter at the asset's exponent, the sample grouped", () => {
     const all = { setting: "grounds" as const, grounds: ["first-time", "threshold", "sample", "exception"] as const, threshold: 25_000n, sample: 1_000 };
-    expect(referralGroundWords(all, 0)).toEqual(["first-time counterparty", "above 25,000 units", "a sample of one in 1,000", "an open finding on the asset (recorded by an auditor)"]);
+    expect(referralGroundWords(all, 0)).toEqual(["first-time counterparty", "above 25,000 units", "a sample of one in 1,000", "an open finding on this asset by an auditor"]);
     // THE EXPONENT IS READ, NEVER ASSUMED (I-13): the same minor units at two places print two places.
     expect(referralGroundWords({ ...all, grounds: ["threshold"] }, 2)).toEqual(["above 250.00 units"]);
     expect(referralGroundWords({ setting: "every", grounds: [], threshold: null, sample: null }, 0)).toEqual([]);
@@ -3118,13 +3128,12 @@ describe("R2a — the referral's words, by name: the four settings, the grounds,
     expect(() => referralGroundWords({ ...all, grounds: ["threshold"], threshold: null }, 0)).toThrow(/0070's CHECK/);
   });
 
-  it("the card's head, the history's cell, the facts line and the banner — drawing 1's v3 and drawing 2's facts", () => {
-    expect(referralPhrase(v3.referral, 0)).toBe("the policy's grounds — first-time counterparty · above 25,000 units");
-    expect(policyHead(v3, 0)).toBe("duties: permit with warning · referral: the policy's grounds — first-time counterparty · above 25,000 units · v3 · Martin H.");
-    expect(referralCell(v3.referral, 0)).toEqual({ lines: ["the policy's grounds"], beneath: ["first-time counterparty · above 25,000 units"] });
-    expect(referralCell({ setting: "every", grounds: [], threshold: null, sample: null }, 0)).toEqual({ lines: ["every subscription to a person"], beneath: ["level 0"] });
-    expect(policyFacts(v3)).toBe("In force: duties: permit with warning · referral: the policy's grounds · v3 · Martin H. · 7 Nov 2026, 17:40 UTC");
-    expect(policyRecordedBanner(v3)).toBe("Policy recorded — v3: permit with warning · the policy's grounds.");
+  it("the history's cell, the facts line and the banner — drawing 1's v3 and drawing 2's facts; the level beneath a setting without conditions alone, as built", () => {
+    expect(referralCell(v3.referral, 0)).toEqual({ lines: ["conditions decide"], beneath: ["first-time counterparty · above 25,000 units"] });
+    expect(referralCell({ setting: "every", grounds: [], threshold: null, sample: null }, 0)).toEqual({ lines: ["a person decides"], beneath: ["level 0"] });
+    expect(referralCell({ setting: "agent", grounds: ["first-time"], threshold: null, sample: null }, 0)).toEqual({ lines: ["an agent decides"], beneath: ["first-time counterparty"] });
+    expect(policyFacts(v3)).toBe("In force: duties: permit with warning · referral: conditions decide · v3 · Martin H. · 7 Nov 2026, 17:40 UTC");
+    expect(policyRecordedBanner(v3)).toBe("Policy recorded — v3: permit with warning · conditions decide.");
   });
 });
 
@@ -3141,12 +3150,12 @@ describe("R2a — the words on the queue and the case, by name: what held and th
 
   it("the record's words — the order's five forms, word for word; the sample and the finding beside them", () => {
     expect(referralRecordWords("referred", grounds)).toBe("referred: first-time counterparty · above 25,000 units · policy v3");
-    expect(referralRecordWords("cleared", noneHeld)).toBe("cleared: none of the grounds held · policy v3");
+    expect(referralRecordWords("cleared", noneHeld)).toBe("cleared: none of the conditions held · policy v3");
     expect(referralRecordWords("referred", offering)).toBe("referred: the offering requires a mediator · policy v1");
     expect(referralRecordWords("cleared", { ...offering, grounds: [] })).toBe("cleared: the offering does not require a mediator · policy v1");
-    expect(referralRecordWords("referred", every)).toBe("referred: every subscription to a person · policy v2");
+    expect(referralRecordWords("referred", every)).toBe("referred: a person decides · policy v2");
     expect(referralRecordWords("referred", { ...grounds, grounds: ["sample", "exception"], sample: 20 })).toBe(
-      "referred: a sample of one in 20 · an open finding on the asset (recorded by an auditor) · policy v3",
+      "referred: a sample of one in 20 · an open finding on this asset by an auditor · policy v3",
     );
   });
 
@@ -3157,13 +3166,13 @@ describe("R2a — the words on the queue and the case, by name: what held and th
   });
 
   it("the decision card's first line for a case the rules decided — who, then why (addendum 1, F's offering line)", () => {
-    expect(clearedByTheRulesLine(noneHeld)).toBe("cleared by the rules — none of the grounds held (policy v3)");
+    expect(clearedByTheRulesLine(noneHeld)).toBe("cleared by the rules — none of the conditions held (policy v3)");
     expect(clearedByTheRulesLine({ ...offering, grounds: [] })).toBe("cleared by the rules — the offering does not require a mediator (policy v1)");
   });
 
   it("the Inbox's grounds and holder: the row's own words where it records them, today's where it does not; the rules as the author", () => {
     expect(groundsWords(queueRow({ record: grounds }))).toBe("referred: first-time counterparty · above 25,000 units · policy v3");
-    expect(groundsWords(clearedRow({ record: noneHeld }))).toBe("cleared: none of the grounds held · policy v3");
+    expect(groundsWords(clearedRow({ record: noneHeld }))).toBe("cleared: none of the conditions held · policy v3");
     expect(groundsWords(queueRow()), "a row from before R2a").toBe("referred: the offering requires a mediator");
     expect(holderWords({ kind: "rules" })).toBe("decided: affirmed by the rules");
   });
@@ -3172,11 +3181,11 @@ describe("R2a — the words on the queue and the case, by name: what held and th
     ["referred, nobody has it, to its mediator — amber, led by what held", queueRow({ record: grounds }), MEDIATOR, "referred: first-time counterparty · above 25,000 units · policy v3 — awaiting your decision", "amber"],
     ["referred, its hold lapsed — the lead kept, where the row records it", queueRow({ record: grounds, holder: { kind: "hold-expired", by: "Priya S.", expiredAt: AT_14 } }), MEDIATOR, "referred: first-time counterparty · above 25,000 units · policy v3 — hold expired 14:00 UTC — Priya S. · awaiting your decision", "amber"],
     ["referred, its hold lapsed, from before R2a — the hold leads, as 8a wrote it", queueRow({ holder: { kind: "hold-expired", by: "Priya S.", expiredAt: AT_14 } }), MEDIATOR, "hold expired 14:00 UTC — Priya S. · awaiting your decision", "amber"],
-    ["cleared, nobody took it, the engine not landed", clearedRow({ record: noneHeld }), MEDIATOR, "cleared: none of the grounds held · policy v3", "plain"],
-    ["cleared, the engine's affirmation landed — the rules named", clearedRow({ record: noneHeld, holder: { kind: "rules" } }), MEDIATOR, "cleared: none of the grounds held · policy v3 — decided: affirmed by the rules", "plain"],
+    ["cleared, nobody took it, the engine not landed", clearedRow({ record: noneHeld }), MEDIATOR, "cleared: none of the conditions held · policy v3", "plain"],
+    ["cleared, the engine's affirmation landed — the rules named", clearedRow({ record: noneHeld, holder: { kind: "rules" } }), MEDIATOR, "cleared: none of the conditions held · policy v3 — decided: affirmed by the rules", "plain"],
     ["cleared under the offering, landed", clearedRow({ record: { ...offering, grounds: [] }, holder: { kind: "rules" } }), AUDITOR, "cleared: the offering does not require a mediator · policy v1 — decided: affirmed by the rules", "plain"],
     ["cleared from before R2a, landed — today's words, the author after", clearedRow({ holder: { kind: "rules" } }), MEDIATOR, "cleared — the offering does not require a mediator — decided: affirmed by the rules", "plain"],
-    ["cleared and taken by a person — the person's, under the row's lead", clearedRow({ record: noneHeld, holder: { kind: "held", by: "Priya S.", until: AT_14, reasonCode: "HOLD_AWAITING_DOCUMENTS" } }), MEDIATOR, "cleared: none of the grounds held · policy v3 — held by Priya S. until 14:00 UTC — awaiting documents", "plain"],
+    ["cleared and taken by a person — the person's, under the row's lead", clearedRow({ record: noneHeld, holder: { kind: "held", by: "Priya S.", until: AT_14, reasonCode: "HOLD_AWAITING_DOCUMENTS" } }), MEDIATOR, "cleared: none of the conditions held · policy v3 — held by Priya S. until 14:00 UTC — awaiting documents", "plain"],
   ] as const)("the Settlements tab's Verdict cell: %s", (_, row, reader, text, tone) => {
     expect(verdictCell(row, reader)).toEqual({ text, tone });
   });
@@ -3195,7 +3204,7 @@ describe("R2a — the words on the queue and the case, by name: what held and th
       ).find((row) => row.key === "referral")?.lines;
     expect(referral(offering)).toEqual(["referred: the offering requires a mediator · policy v1 — pinned at publication by Martin H. (issuer), 29 Sep 2026, 10:39 UTC"]);
     expect(referral(grounds)).toEqual(["referred: first-time counterparty · above 25,000 units · policy v3"]);
-    expect(referral(noneHeld, "cleared")).toEqual(["cleared: none of the grounds held · policy v3"]);
+    expect(referral(noneHeld, "cleared")).toEqual(["cleared: none of the conditions held · policy v3"]);
   });
 
   it("the decision card leads with the rules only for a cleared case nobody took that records what held — never with a hold, a person's decision, or a row from before R2a (F4)", () => {
@@ -3206,7 +3215,7 @@ describe("R2a — the words on the queue and the case, by name: what held and th
         ...over,
       });
     const first = (file: CaseFile) => { const line = decisionCardRows(file)[0]?.lines[0]; return typeof line === "string" ? line : line?.text; };
-    expect(first(cleared())).toBe("cleared by the rules — none of the grounds held (policy v3)");
+    expect(first(cleared())).toBe("cleared by the rules — none of the conditions held (policy v3)");
     expect(decisionCardRows(cleared())[0]?.lines.length, "the lines that were there follow").toBeGreaterThan(1);
     const hold = { by: "Priya S.", reasonCode: "HOLD_AWAITING_DOCUMENTS", note: null, from: AT_14, until: AT_14, status: "expired" as const, endedAt: null };
     expect(first(cleared({ holds: [hold] })), "a person took it by a hold").not.toMatch(/by the rules/);

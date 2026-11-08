@@ -1140,22 +1140,25 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
     ]);
     expect(html).toMatch(/<h1[^>]*>Change the policy<\/h1>/);
     expect(words(html).join("\n")).toMatch(/^In force: duties: permit with warning · referral: the offering decides · v1 · the default · \d+ \w+ \d+, \d+:\d+ UTC$/m);
+    // R2a ADDENDUM 2, B — THE FOUNDER'S WORDS: each radio's lead bold, then what it means, read as one sentence.
+    const said = (sentence: { strong: string; rest: string }) => `${sentence.strong}${sentence.rest}`;
     expect(radiosOf(html)).toEqual([
-      {
-        value: "permit",
-        checked: true,
-        sentence: "permit with warning: one person may hold the issuer and mediator seats on this asset; the desk says so wherever it matters",
-      },
-      { value: "forbid", checked: false, sentence: "forbid: no person may hold both; an invitation or acceptance that would make it so is refused" },
-      // R2a: THE REFERRAL'S COLUMN — the four settings, *the offering decides* in force, the agent's drawn last and refused by the act.
-      { value: "every", checked: false, sentence: REFERRAL_WORDS.sentence.every },
-      { value: "offering", checked: true, sentence: REFERRAL_WORDS.sentence.offering },
-      {
-        value: "grounds",
-        checked: false,
-        sentence: REFERRAL_WORDS.sentence.grounds,
-      },
-      { value: "agent", checked: false, sentence: REFERRAL_WORDS.sentence.agent },
+      { value: "permit", checked: true, sentence: "permit with warning: one person may hold the issuer and mediator seats on this asset" },
+      { value: "forbid", checked: false, sentence: "forbid: no person may hold both the issuer and mediator seats on this asset" },
+      // R2a: THE REFERRAL'S COLUMN — the four levels, *the offering decides* in force, the agent's drawn last and refused by the act.
+      { value: "every", checked: false, sentence: "Level 0 · A person decides — every subscription is decided by a mediator" },
+      { value: "offering", checked: true, sentence: said(REFERRAL_WORDS.sentence.offering) },
+      { value: "grounds", checked: false, sentence: said(REFERRAL_WORDS.sentence.grounds) },
+      { value: "agent", checked: false, sentence: said(REFERRAL_WORDS.sentence.agent) },
+    ]);
+    // THE LEADS BOLD, each its own element — the six, in the page's order.
+    expect([...html.matchAll(/<strong class="font-semibold">([^<]*)<\/strong>/g)].map((m) => m[1])).toEqual([
+      "permit with warning:",
+      "forbid:",
+      "Level 0 · A person decides",
+      "Level 1 · The offering decides",
+      "Level 2 · Conditions decide",
+      "Level 3 · An agent decides",
     ]);
     // THE GROUNDS' BOXES, each by its own name, none ticked under the offering; their numbers empty.
     expect(boxesOf(html)).toEqual(["first-time", "threshold", "sample", "exception"].map((ground) => ({ name: `ground-${ground}`, checked: false })));
@@ -1232,7 +1235,7 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
     }
   });
 
-  it("R2a: the policy's grounds recorded through the form — first-time and above 25,000 units — both keys in one version; the page reads them back ticked and filled", async () => {
+  it("R2a: conditions decide (level 2), recorded through the form — first-time and above 25,000 units — both keys in one version; the page reads them back ticked and filled", async () => {
     const carried = formOf(await openPolicy("martin"));
     try {
       expect(
@@ -1257,7 +1260,7 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
       expect(radiosOf(html).find((radio) => radio.value === "grounds")?.checked).toBe(true);
       expect(boxesOf(html).filter((box) => box.checked).map((box) => box.name)).toEqual(["ground-first-time", "ground-threshold"]);
       expect([valueOf(html, "threshold"), valueOf(html, "sample")]).toEqual(["25000", ""]);
-      expect(words(html).join(" ")).toContain("In force: duties: permit with warning · referral: the policy's grounds · v2 · ");
+      expect(words(html).join(" ")).toContain("In force: duties: permit with warning · referral: conditions decide · v2 · ");
     } finally {
       await resetPolicies(w4owner, W);
     }
@@ -1300,7 +1303,7 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
       const sampled = Object.fromEntries(Object.entries(typed).filter(([name]) => name !== "ground-threshold"));
       expect(await postPolicy("martin", { ...sampled, "ground-sample": "on", sample: "1" }), "a sample of one in one").toBe(`${policyUrl}?msg=policy_referral`);
       const none = Object.fromEntries(Object.entries(typed).filter(([name]) => !name.startsWith("ground-")));
-      expect(await postPolicy("martin", none), "the policy's grounds with none ticked").toBe(`${policyUrl}?msg=policy_referral`);
+      expect(await postPolicy("martin", none), "conditions decide with none ticked").toBe(`${policyUrl}?msg=policy_referral`);
       expect(await versions()).toEqual([{ version: 1, duties: "permit", reason: "the default, written by a test" }]);
     } finally {
       await resetPolicies(w4owner, W);

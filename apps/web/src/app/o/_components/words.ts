@@ -475,7 +475,8 @@ export const DUTIES_WORDS: Record<Duties, string> = { permit: "permit with warni
 
 /**
  * THE POLICY CARD'S AND THE POLICY PAGE'S WORDS (W4, the brief §3.2; ruling 6.4 — R2a, stop 2 (b), (c); drawings 1
- * and 2): the card's title and link, the head's two phrases, the page's heading, its facts line's lead, the duties'
+ * and 2): the card's title and its two links, the top row's *in force* (addendum 3: the card has no head of facts),
+ * the facts line's two phrases for who recorded a version, the page's heading, its facts line's lead, the duties'
  * column and its two radios' sentences, its reason, its button — and every `?msg=` sentence the policy page answers
  * with, keyed as the banner guard reads a map. The referral's own words are `REFERRAL_WORDS`.
  */
@@ -486,7 +487,7 @@ export const POLICY_WORDS = {
   change: "Change the policy",
   /** R2a (stop 5 (d)): the card's link to the policy report, beside *Change the policy* — drawn for the report's readers. */
   report: "the report",
-  /** v1's head, whoever wrote it: the migration, a fixture or `createAsset` — it is the default. */
+  /** v1's By on the policy page's facts line, whoever wrote it: the migration, a fixture or `createAsset` — it is the default. */
   theDefault: "the default",
   /** The By cell of a version nobody signed: the migration's v1, a fixture's. */
   thePlatform: "the platform",
@@ -495,9 +496,14 @@ export const POLICY_WORDS = {
   inForce: "In force",
   /** The left column's heading (drawing 2). */
   dutiesLegend: "Duties",
-  /** The two radios' sentences (the brief §3.2), each the word, a colon, what it means. */
-  permitSentence: "permit with warning: one person may hold the issuer and mediator seats on this asset; the desk says so wherever it matters",
-  forbidSentence: "forbid: no person may hold both; an invitation or acceptance that would make it so is refused",
+  /**
+   * The two radios' sentences (the brief §3.2; R2a addendum 2, B — the founder's words), each the word and a colon
+   * drawn bold, then what it means — as the console's act pages lead (commit 5).
+   */
+  permitSentence: { strong: "permit with warning:", rest: " one person may hold the issuer and mediator seats on this asset" },
+  forbidSentence: { strong: "forbid:", rest: " no person may hold both the issuer and mediator seats on this asset" },
+  /** The Policy card's top row, beneath its version (R2a addendum 3): the policy in force — the card's head says it no longer. */
+  inForceRow: "in force",
   reason: "Reason",
   reasonPlaceholder: "Why the policy changes — one sentence is enough.",
   reasonHelper: "Required. Shown in the Policy card's history with your name and the clock.",
@@ -512,7 +518,7 @@ export const POLICY_WORDS = {
   // could not read. Each refused before anything is written, so nothing was recorded is true here too.
   policy_agent: "the agent decides arrives with R2b — choose another setting; nothing was recorded",
   policy_referral:
-    "the grounds were not understood — tick at least one ground, give the threshold a whole number of units above zero and the sample a whole number of two or more; nothing was recorded",
+    "the conditions were not understood — tick at least one condition, give the threshold a whole number of units above zero and the sample a whole number of two or more; nothing was recorded",
   // NEVER "NOTHING WAS RECORDED" (W4's review): the event is written after the version commits, so a fault there
   // leaves the version standing — the facts line above says what is in force, whichever way it went.
   policy_failed: "the act did not finish — the policy in force is the one above; if it is not your choice, try again",
@@ -521,42 +527,46 @@ export const POLICY_WORDS = {
 } as const;
 
 /**
- * THE REFERRAL'S WORDS (R2a, stop 2 (b), (c); drawings 1 and 2; addendum 1, B) — every setting's and ground's word
- * once, for the card's head and cell, the facts line, the banner and the page: the right column's heading; each
- * setting's word, its level where it has one, and its sentence on the page; each ground's word, and the page's
- * checkboxes around their numbers. *exception* is an open finding on the asset — one an auditor recorded and has
- * not explained or closed (the reading's F2 (a)) — and its word says so.
+ * THE REFERRAL'S WORDS (R2a, stop 2 (b), (c); drawings 1 and 2; addendum 1, B; addendum 2, B — the founder's words at
+ * the walk) — every setting's and condition's word once, for the card's cell, the facts line, the banner and the page:
+ * the right column's heading; each setting's word, its level — numbered 0 to 3, the charter's count — and its radio on
+ * the page, *Level ⟨n⟩ · ⟨name⟩* bold, then a dash and what it means; each condition's word, and the page's checkboxes
+ * around their numbers. *exception* is an open finding on the asset — one an auditor recorded and has not explained or
+ * closed (the reading's F2 (a)) — and its word says so. *Conditions* is the page's word for the four boxes and the
+ * rows' word for what held; *grounds* stays the desk's word for a decision's reasons (addendum 2, B's boundary).
  */
 export const REFERRAL_WORDS = {
   legend: "Referral — who decides a subscription",
   setting: {
-    every: "every subscription to a person",
+    every: "a person decides",
     offering: "the offering decides",
-    grounds: "the policy's grounds",
+    grounds: "conditions decide",
     agent: "an agent decides",
   } satisfies Record<ReferralSetting, string>,
-  /** The history's Referral cell beneath a setting that has no grounds (drawing 1). */
-  level: { every: "level 0", offering: "level 1" },
-  /** The page's four radios (drawing 2), each the setting, a colon, what it means. */
+  /** Each setting's level, the charter's count; the history's Referral cell says it beneath a setting without conditions (drawing 1). */
+  level: { every: "level 0", offering: "level 1", grounds: "level 2", agent: "level 3" } satisfies Record<ReferralSetting, string>,
+  /** The page's four radios (drawing 2; addendum 2, B): *Level ⟨n⟩ · ⟨name⟩* bold, then a dash and what it means. */
   sentence: {
-    every: "every subscription to a person: the rules clear nothing; a mediator decides each one (level 0)",
-    offering: "the offering decides: each offering's own requirement, pinned at publication — a mediator reviews every subscription, or none (level 1, the default)",
-    grounds: "the policy's grounds: a subscription goes to a person when any ground you tick holds; the rules clear the rest",
-    agent:
-      "an agent decides what the grounds refer: the grounds above still send a subscription to a person; the agent takes those first, stricter than the rules and never looser, and leaves what it will not decide to a mediator (R2b)",
-  } satisfies Record<ReferralSetting, string>,
-  /** The grounds that carry no number, as the head, the cell and the queue name them. */
+    every: { strong: "Level 0 · A person decides", rest: " — every subscription is decided by a mediator" },
+    offering: { strong: "Level 1 · The offering decides", rest: " — a subscription goes to a mediator only where its offering requires one · the default" },
+    grounds: { strong: "Level 2 · Conditions decide", rest: " — those, and any subscription where a ticked condition holds:" },
+    agent: {
+      strong: "Level 3 · An agent decides",
+      rest: " — level 2's subscriptions, decided first by an agent; what it will not decide goes to a mediator (arrives with R2b)",
+    },
+  } satisfies Record<ReferralSetting, { strong: string; rest: string }>,
+  /** The conditions that carry no number, as the head, the cell and the queue name them. */
   firstTime: "first-time counterparty",
-  exception: "an open finding on the asset (recorded by an auditor)",
-  /** *above ⟨N⟩ units* — the threshold's ground, its number between. */
+  exception: "an open finding on this asset by an auditor",
+  /** *above ⟨N⟩ units* — the threshold's condition, its number between. */
   above: "above",
   units: "units",
-  /** *a sample of one in ⟨N⟩* — the sample's ground, its number after. */
+  /** *a sample of one in ⟨N⟩* — the sample's condition, its number after. */
   sampleOf: "a sample of one in",
-  /** The page's checkboxes: the first-time ground in full; the sample's around its field. The threshold's and the finding's read as their words. */
+  /** The page's checkboxes: the first-time condition in full; the sample's around its field. The threshold's and the finding's read as their words. */
   firstTimeBox: "a first-time counterparty — the investor's first subscription on this asset",
-  sampleBox: "a sample — one in",
-  sampleBoxTail: ", chosen by the order's own id",
+  sampleBox: "a sample — one in every",
+  sampleBoxTail: " subscriptions",
   /** The two number fields' names for a reader that cannot see the box they sit in. */
   thresholdField: "the threshold, in whole units of the asset",
   sampleField: "the sample's size — one subscription in this many",
@@ -564,7 +574,7 @@ export const REFERRAL_WORDS = {
   // and the rules named as the author of a cleared case nobody took.
   offeringRequires: "the offering requires a mediator",
   offeringClears: "the offering does not require a mediator",
-  noneHeld: "none of the grounds held",
+  noneHeld: "none of the conditions held",
   byTheRules: "affirmed by the rules",
   clearedByTheRules: "cleared by the rules",
 } as const;
@@ -607,14 +617,7 @@ export function referralGroundWords(referral: AssetReferral, exponent: number): 
   });
 }
 
-/** The referral as the card's head says it (stop 2 (c)): the setting, and its grounds after a dash where there are any. */
-export function referralPhrase(referral: AssetReferral, exponent: number): string {
-  const grounds = referralGroundWords(referral, exponent);
-  const setting = REFERRAL_WORDS.setting[referral.setting];
-  return grounds.length === 0 ? setting : `${setting} — ${grounds.join(" · ")}`;
-}
-
-/** One cause in words (R2a, stop 4 (a)): *every*, the offering's requirement, or one of the policy's grounds with its number as the version held it. */
+/** One cause in words (R2a, stop 4 (a)): *every*, the offering's requirement, or one of the conditions with its number as the version held it. */
 function causeWords(cause: ReferralCause, record: ReferralRecord): string {
   if (cause === "every") return REFERRAL_WORDS.setting.every;
   if (cause === "offering") return REFERRAL_WORDS.offeringRequires;
@@ -626,9 +629,11 @@ function causeWords(cause: ReferralCause, record: ReferralRecord): string {
 /**
  * WHAT HELD AND THE VERSION, AS THE ROW RECORDS THEM (R2a, stop 4 (a), (b)) — the Inbox's grounds, the Settlements
  * tab's lead and the case file's line: *referred: first-time counterparty · above 25,000 units · policy v3*;
- * *cleared: none of the grounds held · policy v3*; under the offering *referred: the offering requires a mediator ·
- * policy v1* or *cleared: the offering does not require a mediator · policy v1*; under every *referred: every
- * subscription to a person · policy v2*. Never recomputed: a later version cannot rewrite why.
+ * *cleared: none of the conditions held · policy v3*; under conditions on an offering that requires a mediator — the
+ * issuer's floor (addendum 2, A) — *referred: the offering requires a mediator · above 50 units · policy v2*; under the
+ * offering *referred: the offering requires a mediator · policy v1* or *cleared: the offering does not require a
+ * mediator · policy v1*; under level 0 *referred: a person decides · policy v2*. Never recomputed: a later version
+ * cannot rewrite why.
  */
 export function referralRecordWords(outcome: "referred" | "cleared", record: ReferralRecord): string {
   const policy = `policy v${record.version}`;
@@ -638,7 +643,7 @@ export function referralRecordWords(outcome: "referred" | "cleared", record: Ref
 
 /**
  * THE DECISION CARD'S FIRST LINE FOR A CASE THE RULES DECIDED (R2a, stop 4 (c); addendum 1, F): who, then why —
- * *cleared by the rules — none of the grounds held (policy v3)*; under the offering *cleared by the rules — the
+ * *cleared by the rules — none of the conditions held (policy v3)*; under the offering *cleared by the rules — the
  * offering does not require a mediator (policy v1)*.
  */
 export function clearedByTheRulesLine(record: ReferralRecord): string {
@@ -657,8 +662,8 @@ export const POLICY_REPORT_WORDS = {
   allVersions: "every version",
   allTime: "all",
   csv: "CSV",
-  cards: { byGround: "Referrals by ground", closed: "How the referred cases closed", queue: "Time in queue", holds: "Holds", cases: "The cases" },
-  byGroundNote: "(a case can hold two)",
+  cards: { byGround: "Why cases were referred", closed: "How the referred cases closed", queue: "Time in queue", holds: "Holds", cases: "The cases" },
+  byGroundNote: "(a case can have more than one)",
   noGround: "no case referred",
   // ADDENDUM 1, D: THE CARD COUNTS EVERY CASE A PERSON HAD — a cleared one taken among them — and says so.
   closedNote: "and every cleared case a person took",
@@ -790,14 +795,6 @@ function policyBy(policy: AssetPolicy): string {
 }
 
 /**
- * THE POLICY CARD'S HEAD (W4 §3.2; R2a, stop 2 (c)): *duties: ⟨word⟩ · referral: ⟨setting⟩ — ⟨grounds⟩ · v⟨n⟩ ·
- * ⟨by⟩* — both keys, the version, and who recorded it.
- */
-export function policyHead(policy: AssetPolicy, exponent: number): string {
-  return `duties: ${DUTIES_WORDS[policy.duties]} · referral: ${referralPhrase(policy.referral, exponent)} · v${policy.version} · ${policyBy(policy)}`;
-}
-
-/**
  * THE POLICY PAGE'S FACTS LINE (R2a, stop 2 (b); drawing 2): *In force: duties: ⟨word⟩ · referral: ⟨setting⟩ ·
  * v⟨n⟩ · ⟨by⟩ · ⟨clock⟩* — the setting in words, its grounds ticked on the form beneath.
  */
@@ -816,10 +813,14 @@ export function referralCell(referral: AssetReferral, exponent: number): Stacked
   return { lines: [REFERRAL_WORDS.setting[setting]], beneath };
 }
 
-/** One row of the Policy card's history (§3.2; R2a): Version · Duties · Referral, stacked · By · Reason in quotes · Recorded, the seats' tables' clock. */
-export function policyCells(policy: AssetPolicy, exponent: number): readonly [string, string, StackedCell, string, string, string] {
+/**
+ * One row of the Policy card's history (§3.2; R2a): Version · Duties · Referral, stacked · By · Reason in quotes ·
+ * Recorded, the seats' tables' clock. THE ROW IN FORCE (R2a addendum 3) — the top one, the history newest first —
+ * says so beneath its version, in the muted second line the Referral cell uses: *v2* / *in force*; no other row does.
+ */
+export function policyCells(policy: AssetPolicy, exponent: number, inForce: boolean): readonly [string | StackedCell, string, StackedCell, string, string, string] {
   return [
-    `v${policy.version}`,
+    inForce ? { lines: [`v${policy.version}`], beneath: [POLICY_WORDS.inForceRow] } : `v${policy.version}`,
     DUTIES_WORDS[policy.duties],
     referralCell(policy.referral, exponent),
     policy.author ?? POLICY_WORDS.thePlatform,
@@ -828,7 +829,7 @@ export function policyCells(policy: AssetPolicy, exponent: number): readonly [st
   ];
 }
 
-/** The seats page's banner after a recorded policy (R2a, stop 2 (c)): *Policy recorded — v3: permit with warning · the policy's grounds.* — as the history holds it. */
+/** The seats page's banner after a recorded policy (R2a, stop 2 (c)): *Policy recorded — v3: permit with warning · conditions decide.* — as the history holds it. */
 export function policyRecordedBanner(policy: AssetPolicy): string {
   return `${POLICY_WORDS.policy_recorded} — v${policy.version}: ${DUTIES_WORDS[policy.duties]} · ${REFERRAL_WORDS.setting[policy.referral.setting]}.`;
 }

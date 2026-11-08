@@ -170,7 +170,7 @@ describe("R2a — the policy report's figures, sentence and file, pure (stop 5)"
     expect(end).toBe("");
     // A CLEARED CASE NOBODY TOOK: the engine's, in no queue — then the rules', once its affirmation landed.
     const engines = reportCsvOf([PLAN[4] as PolicyReportCase], new Date(T + 48 * HOUR)).split("\r\n")[1];
-    expect(engines).toBe(`${PLAN[4]?.settlementId},2026-11-05T10:00:00.000Z,none of the grounds held,cleared — the engine affirms it,—`);
+    expect(engines).toBe(`${PLAN[4]?.settlementId},2026-11-05T10:00:00.000Z,none of the conditions held,cleared — the engine affirms it,—`);
     expect(reportCsvOf([PLAN[3] as PolicyReportCase], new Date(T)).split("\r\n")[1]).toMatch(/,cleared by the rules,—$/);
   });
 });

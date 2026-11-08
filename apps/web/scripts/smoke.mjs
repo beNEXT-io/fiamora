@@ -282,12 +282,11 @@ const DUTIES = (() => {
     forbid,
     card: sentenceFrom(words, /^ {2}card: "([^"]+)",$/m),
     change: sentenceFrom(words, /^ {2}change: "([^"]+)",$/m),
-    theDefault: sentenceFrom(words, /^ {2}theDefault: "([^"]+)",$/m),
     recorded: sentenceFrom(words, /^ {2}policy_recorded: "([^"]+)",$/m),
-    // R2a: THE POLICY CARD'S HEAD AND BANNER, both keys — the pieces the words file composes them from.
-    headDuties: sentenceFrom(words, /return `(duties: )\$\{DUTIES_WORDS\[policy\.duties\]\} · referral: \$\{referralPhrase/),
-    headReferral: sentenceFrom(words, /return `duties: \$\{DUTIES_WORDS\[policy\.duties\]\}( · referral: )\$\{referralPhrase/),
+    // R2a ADDENDUM 3: THE POLICY CARD'S TOP ROW says *in force* beneath its version — the card's head is its two links.
+    inForceRow: sentenceFrom(words, /^ {2}inForceRow: "([^"]+)",$/m),
     offering: sentenceFrom(words, /setting: \{\n\s+every: "[^"]+",\n\s+offering: "([^"]+)",/),
+    levelOne: sentenceFrom(words, /level: \{ every: "[^"]+", offering: "([^"]+)",/),
     refusal: sentenceFrom(words, /^ {2}seat_duties: "([^"]+)",$/m),
     aside: `${sentenceFrom(words, /return `(duties: )\$\{DUTIES_WORDS\[duties\]\}`;/)}${permit}`,
     warningYou: `you hold${overlap}${permitTail}`,
@@ -4052,7 +4051,7 @@ try {
   //
   // ON THIS RUN'S ASSET, BEFORE W4 RECORDS ITS DUTIES — so the dial's version is v2, as the order and its addendum read
   // it (addendum 1, C): the Policy card at v1; a threshold ticked with no number refused by the grounds' sentence, the
-  // form holding what was typed; the dial turned to the policy's grounds — first-time and above 50 units — through the
+  // form holding what was typed; the dial turned to conditions decide — first-time and above 50 units — through the
   // page's own form, its banner and head; two orders on the run's first tranche, which requires no mediator: 60
   // referred above 50 units — first-time ticked and NOT holding, the investor's earlier orders its decoy — and 40
   // cleared, none of the grounds held; then the issuer's floor (addendum 2): 40 on W1's reviewed tranche, which requires
@@ -4073,11 +4072,22 @@ try {
       return html;
     };
 
-    // 1 · THE POLICY CARD AT v1 (W4's first line, moved here, before the dial turns): the offering decides, the default.
-    const atV1 = await readPage(seatsUrl);
-    const headAtV1 = `${DUTIES.headDuties}${DUTIES.permit}${DUTIES.headReferral}${DUTIES.offering} · v1 · ${DUTIES.theDefault}`;
-    assert(says(atV1, headAtV1), `the Policy card's head does not say the policy in force at v1 — ${headAtV1}`);
-    log(`the seats page's Policy card at v1: ${headAtV1} (W4; R2a)`);
+    // THE POLICY CARD'S ROWS, newest first, each as its markup — and a stacked cell's two lines as the table draws them
+    // (`stackedCell`): the card's head is its two links alone, and the row in force says so beneath its version
+    // (R2a addendum 3).
+    const policyRowsOf = (html) => {
+      const page = markupOf(html);
+      const card = page.slice(page.indexOf(`<section aria-label="${DUTIES.card}"`));
+      return card.slice(card.indexOf("<tbody"), card.indexOf("</tbody>")).split(/<tr\b/).slice(1);
+    };
+    const stacked = (line, beneath) => `<span>${asMarkup(line)}</span><span class="text-neutral-600">${asMarkup(beneath)}</span>`;
+
+    // 1 · THE POLICY CARD AT v1 (W4's first line, moved here, before the dial turns): its one row the offering decides, in force.
+    const v1Rows = policyRowsOf(await readPage(seatsUrl));
+    assert(v1Rows.length === 1, `the Policy card draws ${v1Rows.length} rows at v1`);
+    assert(v1Rows[0].includes(stacked("v1", DUTIES.inForceRow)), `the Policy card's row does not say v1 / ${DUTIES.inForceRow}`);
+    assert(v1Rows[0].includes(stacked(DUTIES.offering, DUTIES.levelOne)), `the Policy card's row does not say ${DUTIES.offering} / ${DUTIES.levelOne}`);
+    log(`the seats page's Policy card at v1: its row v1 / ${DUTIES.inForceRow}, ${DUTIES.permit}, ${DUTIES.offering} / ${DUTIES.levelOne} (W4; R2a, addendum 3)`);
 
     // 2 · THE GROUNDS REFUSED — the threshold's box ticked with no number: the sentence, and the form holding what was typed.
     const dial = await readPage(policyUrl);
@@ -4089,23 +4099,27 @@ try {
     assert(draftJar !== "", "the refused policy set no draft cookie — the form cannot keep what was typed");
     const held = markupOf(await pageWith(`${policyUrl}?msg=policy_referral`, `${cookie}; ${draftJar}`));
     assert(held.includes(asMarkup(R2A.refused)), "the policy page does not say the grounds' refusal");
-    assert(/<input(?=[^>]*type="radio")(?=[^>]*name="referral")(?=[^>]*value="grounds")(?=[^>]*checked="")[^>]*>/.test(held), "the refused form does not hold the policy's grounds");
+    assert(/<input(?=[^>]*type="radio")(?=[^>]*name="referral")(?=[^>]*value="grounds")(?=[^>]*checked="")[^>]*>/.test(held), "the refused form does not hold conditions decide");
     assert(/<input(?=[^>]*type="checkbox")(?=[^>]*name="ground-threshold")(?=[^>]*checked="")[^>]*>/.test(held), "the refused form does not hold the threshold's box");
     assert(held.includes(`>${dialReason}</textarea>`), "the refused form does not hold the reason typed");
     const [{ n: versionsRefused }] = await sql(`select count(*)::int as n from asset_policies where asset_id = $1`, [assetId]);
     assert(versionsRefused === 1, `a refused dial recorded a policy: ${versionsRefused} versions`);
     log("a threshold ticked with no number is refused by the grounds' sentence, the form holding what was typed — nothing recorded (R2a)");
 
-    // 3 · RECORDED through the page's own form: the policy's grounds, first-time and above 50 units — v2, its banner and head.
+    // 3 · RECORDED through the page's own form: conditions decide, first-time and above 50 units — v2, its banner, and the
+    // card's top row v2 / in force over the dial's cell; the second row, v1, no longer in force (addendum 3).
     const recordedDial = await submitForm(await readPage(policyUrl), cookie, { ...typed, threshold: "50" }, policyUrl);
     assert(recordedDial.location === `${seatsUrl}?msg=policy_recorded&version=2`, `turning the dial redirected to ${recordedDial.location}`);
     const atDialV2 = await readPage(recordedDial.location);
     const dialBanner = `${DUTIES.recorded} — v2: ${DUTIES.permit} · ${R2A.grounds}.`;
     assert(says(atDialV2, dialBanner), `the seats page does not say ${dialBanner}`);
     const above50 = `${R2A.above} 50 ${R2A.units}`;
-    const dialHead = `${DUTIES.headReferral.trimStart()}${R2A.grounds} — ${R2A.firstTime} · ${above50} · v2`;
-    assert(says(atDialV2, dialHead), `the Policy card's head does not say the dial — ${dialHead}`);
-    log(`the dial turned through the policy page: ${dialBanner} — ${dialHead} (R2a)`);
+    const dialCell = `${R2A.firstTime} · ${above50}`;
+    const [topRow, secondRow] = policyRowsOf(atDialV2);
+    assert(topRow?.includes(stacked("v2", DUTIES.inForceRow)), `the Policy card's top row does not say v2 / ${DUTIES.inForceRow}`);
+    assert(topRow.includes(stacked(R2A.grounds, dialCell)), `the Policy card's top row does not say ${R2A.grounds} / ${dialCell}`);
+    assert(secondRow !== undefined && !secondRow.includes(`<span class="text-neutral-600">${asMarkup(DUTIES.inForceRow)}</span>`), `the Policy card's second row says ${DUTIES.inForceRow}`);
+    log(`the dial turned through the policy page: ${dialBanner} — the top row v2 / ${DUTIES.inForceRow}, ${R2A.grounds} / ${dialCell}; v1 beneath, not in force (R2a; addendum 3)`);
 
     // 4 · TWO ORDERS on the run's first tranche, which requires no mediator — 60, then 40 — through the real form.
     const [tranche] = await sql(`select id from offerings where name = $1`, [offeringName]);
@@ -4219,7 +4233,7 @@ try {
   // ON THIS RUN'S ASSET, its owner the operator and — since W1 above — its mediator (the order §0.9; addendum 1, C, L):
   // the Policy card at v1 (`createAsset`'s, the owner's default — R2a: both keys); forbid recorded through the policy page's form, its
   // banner read back; the owner, A's mediator, invited to the issuer seat under forbid and refused by the policy's
-  // sentence; permit again (v3), the same invitation admitted and accepted through the link; the warning on the seats
+  // sentence; permit again (v4), the same invitation admitted and accepted through the link; the warning on the seats
   // page and the Overview's Seats card. Then THE ISSUER SEAT'S OWN WRITES: a per-run person invited to the issuer seat
   // and nothing else, through the real link — the fixture's Nadia's part — who drafts an offering on the asset and
   // publishes it with a mediator required, a crafted *not required* refused by R-55's code (addendum 2, E), and is
@@ -4276,7 +4290,7 @@ try {
       const policyForm = await readPage(policyUrl);
       // ORDER-FREE: React writes `checked=""` before `value="…"` on an input.
       assert(/<input(?=[^>]*type="radio")(?=[^>]*value="permit")(?=[^>]*checked="")[^>]*>/.test(markupOf(policyForm)), "the policy page does not check the word in force");
-      // R2a: AND THE REFERRAL IN FORCE, checked — R2a's dial, the policy's grounds. The harness carries hidden fields
+      // R2a: AND THE REFERRAL IN FORCE, checked — R2a's dial, conditions decide. The harness carries hidden fields
       // only, so the post below chooses its setting as a person does: the offering again, as it records forbid.
       assert(
         /<input(?=[^>]*type="radio")(?=[^>]*name="referral")(?=[^>]*value="grounds")(?=[^>]*checked="")[^>]*>/.test(markupOf(policyForm)),
@@ -4298,7 +4312,7 @@ try {
       assert(forbiddenRows === 0, "a forbidden invitation wrote a row");
       log("under forbid, the mediator invited to the issuer seat is refused by the policy's sentence — nothing written (W4)");
 
-      // 4 · PERMIT AGAIN (v3) — and the same invitation admitted, and accepted through the link by the owner's session.
+      // 4 · PERMIT AGAIN (v4) — and the same invitation admitted, and accepted through the link by the owner's session.
       const permitDone = await submitForm(await readPage(policyUrl), cookie, { duties: "permit", referral: "offering", reason: "back to the demo's posture" }, policyUrl);
       assert(permitDone.location === `${seatsUrl}?msg=policy_recorded&version=4`, `recording permit again redirected to ${permitDone.location}`);
       const admitted = await submitForm(await readPage(seatsUrl), cookie, { email, role: "issuer" }, seatsUrl, { near: 'name="email"' });
@@ -4306,7 +4320,7 @@ try {
       const ownerToken = tokenOf((cookieNamed(admitted.cookies, "fiamora_seat_link") ?? "").split(";")[0]);
       const accepted = await fetch(`${ORIGIN}/o/join/redeem`, { headers: { cookie: `${cookie}; ${await hopFor(ownerToken)}` }, redirect: "manual" });
       assert((accepted.headers.get("location") ?? "").endsWith(assetUrl), `the owner's acceptance under permit redirected to ${accepted.headers.get("location")}`);
-      log("permit again (v3): the same invitation admitted and accepted — the owner holds the issuer and mediator seats (W4)");
+      log("permit again (v4): the same invitation admitted and accepted — the owner holds the issuer and mediator seats (W4)");
 
       // 5 · THE WARNING, where the overlap is read: beneath the live seats, and on the Overview's Seats card with its aside.
       assert(amber(await readPage(seatsUrl), DUTIES.warningYou), "the seats page does not say the overlap, amber, to the person who holds both");
