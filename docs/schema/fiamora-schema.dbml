@@ -1,13 +1,13 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0069 (70 files), run/chain-chore-5 commit 1, snapshot 0069_snapshot.json sha256 b5e84039ca89bc924e82e3e1a0e4981cbc1926e92e64d875aa651ae3e7adffbd
-// Snapshot id 039e1d3f-699b-447e-829a-03d75ce81ad0 (prev 4479c271-1953-4382-8119-233416a0e409); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0070 (71 files), run/r2a, commit 0, snapshot 0070_snapshot.json sha256 d86a6be5fc21fe56ffee08572b244d550df102f59258fd6ce4ff4bb37e49cf93
+// Snapshot id db43c00a-e8e9-4b74-bc2d-d1d11653101a (prev 039e1d3f-699b-447e-829a-03d75ce81ad0); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0069 (70 files), run/chain-chore-5 commit 1, snapshot 0069_snapshot.json sha256 b5e84039ca89bc924e82e3e1a0e4981cbc1926e92e64d875aa651ae3e7adffbd.
+  Fiamora schema as built — migrations 0000–0070 (71 files), run/r2a, commit 0, snapshot 0070_snapshot.json sha256 d86a6be5fc21fe56ffee08572b244d550df102f59258fd6ce4ff4bb37e49cf93.
   41 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
@@ -24,6 +24,10 @@ Table asset_policies {
   author_user_id uuid
   reason text [not null]
   created_at "timestamp with time zone" [not null, default: `now()`]
+  referral text [not null, default: 'offering']
+  referral_grounds text[] [not null, default: `'{}'::text[]`]
+  referral_threshold bigint
+  referral_sample integer
 
   Indexes {
     (tenant_id, asset_id, version) [unique, name: 'asset_policies_version_key']
@@ -35,6 +39,11 @@ Table asset_policies {
   CHECK constraints:
     - asset_policies_duties_check: "asset_policies"."duties" in ('permit', 'forbid')
     - asset_policies_version_positive: "asset_policies"."version" >= 1
+    - asset_policies_referral_check: "asset_policies"."referral" in ('every', 'offering', 'grounds', 'agent')
+    - asset_policies_referral_grounds_known: "asset_policies"."referral_grounds" <@ array['first-time', 'threshold', 'sample', 'exception']::text[]
+    - asset_policies_referral_grounds_with_setting: ("asset_policies"."referral" in ('grounds', 'agent')) = (cardinality("asset_policies"."referral_grounds") > 0)
+    - asset_policies_referral_threshold_with_ground: ('threshold' = any("asset_policies"."referral_grounds")) = ("asset_policies"."referral_threshold" is not null) and ("asset_policies"."referral_threshold" is null or "asset_policies"."referral_threshold" > 0)
+    - asset_policies_referral_sample_with_ground: ('sample' = any("asset_policies"."referral_grounds")) = ("asset_policies"."referral_sample" is not null) and ("asset_policies"."referral_sample" is null or "asset_policies"."referral_sample" >= 2)
   RLS: E+F (0064).
   Policies: asset_policies_tenant_isolation.
   Grants — fiamora_app: S I (0064) — append-only by grant: every version kept, none edited (I-16); the current policy the highest version; v1 for every asset written by 0064; fiamora_chain: — (the gateway reads no table of the desk's).
@@ -569,6 +578,9 @@ Table referrals {
   outcome text [not null]
   detail jsonb [not null]
   created_at "timestamp with time zone" [not null, default: `now()`]
+  grounds text[] [not null, default: `'{}'::text[]`]
+  policy_asset_id uuid
+  policy_version integer
 
   Indexes {
     (tenant_id, order_id) [unique, name: 'referrals_tenant_order_key']
@@ -578,6 +590,9 @@ Table referrals {
   Note: '''
   Created: migration 0058.
   CHECK constraints:
+    - referrals_grounds_known: "referrals"."grounds" <@ array['every', 'offering', 'first-time', 'threshold', 'sample', 'exception']::text[]
+    - referrals_policy_both_or_neither: ("referrals"."policy_asset_id" is null) = ("referrals"."policy_version" is null)
+    - referrals_grounds_with_outcome: ("referrals"."policy_version" is null and cardinality("referrals"."grounds") = 0) or ("referrals"."policy_version" is not null and ("referrals"."outcome" = 'referred') = (cardinality("referrals"."grounds") > 0))
     - referrals_outcome_check: "referrals"."outcome" in ('cleared', 'referred')
   RLS: E+F (0058).
   Policies: referrals_tenant_isolation.
@@ -1238,6 +1253,7 @@ Ref platform_seats_user_id_users_id_fk: platform_seats.user_id > users.id
 Ref platform_seats_granted_by_users_id_fk: platform_seats.granted_by > users.id
 Ref platform_seats_revoked_by_users_id_fk: platform_seats.revoked_by > users.id
 Ref referrals_tenant_id_tenants_id_fk: referrals.tenant_id > tenants.id
+Ref referrals_tenant_policy_fk: referrals.(tenant_id, policy_asset_id, policy_version) > asset_policies.(tenant_id, asset_id, version)
 Ref referrals_tenant_order_fk: referrals.(tenant_id, order_id) > orders.(tenant_id, id)
 Ref referrals_tenant_offering_fk: referrals.(tenant_id, offering_id) > offerings.(tenant_id, id)
 Ref rulesets_tenant_id_tenants_id_fk: rulesets.tenant_id > tenants.id

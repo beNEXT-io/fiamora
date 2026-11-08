@@ -996,6 +996,23 @@ export const assetPolicies = pgTable(
     /** Why, in the recorder's words; required by the act, trimmed, never blank. */
     reason: text("reason").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * THE SECOND KEY — WHO DECIDES A SUBSCRIPTION (SPEC-0005 R2a, rulings 3.1, 3.2; migration 0070): *every*
+     * subscription to a person (level 0); the *offering* decides by its own requirement, pinned at publication
+     * (level 1 — W1's, the default, so 0070 reads every version already written as what every asset did); the
+     * policy's *grounds* refer what any ticked ground holds for and the rules clear the rest; an *agent* decides what
+     * the grounds refer (R2b — refused by the act until it lands).
+     */
+    referral: text("referral", { enum: ["every", "offering", "grounds", "agent"] }).notNull().default("offering"),
+    /** The ticked grounds, in no particular order — non-empty exactly under *grounds* and *agent*, by CHECK. */
+    referralGrounds: text("referral_grounds").array().notNull().default(sql`'{}'::text[]`),
+    /**
+     * *Above ⟨N⟩ units*: in the asset's minor units, as `orders.tokens` holds a count (I-13) — present exactly when
+     * its ground is ticked, then above zero.
+     */
+    referralThreshold: bigint("referral_threshold", { mode: "bigint" }),
+    /** *One in ⟨N⟩*, chosen by the order's own id — present exactly when its ground is ticked, then two or more. */
+    referralSample: integer("referral_sample"),
   },
   (t) => [
     index("asset_policies_tenant_idx").on(t.tenantId),
@@ -1013,6 +1030,25 @@ export const assetPolicies = pgTable(
     }),
     check("asset_policies_duties_check", sql`${t.duties} in ('permit', 'forbid')`),
     check("asset_policies_version_positive", sql`${t.version} >= 1`),
+    // R2a (0070): THE SECOND KEY'S SHAPE, each a CHECK the record cannot get round — the act validates the same before
+    // it writes, so a refusal here is a fault, never the first word.
+    check("asset_policies_referral_check", sql`${t.referral} in ('every', 'offering', 'grounds', 'agent')`),
+    check("asset_policies_referral_grounds_known", sql`${t.referralGrounds} <@ array['first-time', 'threshold', 'sample', 'exception']::text[]`),
+    /** Grounds under *grounds* and *agent*, and under nothing else. */
+    check(
+      "asset_policies_referral_grounds_with_setting",
+      sql`(${t.referral} in ('grounds', 'agent')) = (cardinality(${t.referralGrounds}) > 0)`,
+    ),
+    /** A threshold exactly when its ground is ticked, and then above zero. */
+    check(
+      "asset_policies_referral_threshold_with_ground",
+      sql`('threshold' = any(${t.referralGrounds})) = (${t.referralThreshold} is not null) and (${t.referralThreshold} is null or ${t.referralThreshold} > 0)`,
+    ),
+    /** A sample exactly when its ground is ticked, and then one in two or more. */
+    check(
+      "asset_policies_referral_sample_with_ground",
+      sql`('sample' = any(${t.referralGrounds})) = (${t.referralSample} is not null) and (${t.referralSample} is null or ${t.referralSample} >= 2)`,
+    ),
     /** One row per version per asset — the referee of two people recording at once. */
     unique("asset_policies_version_key").on(t.tenantId, t.assetId, t.version),
   ],
@@ -3079,11 +3115,43 @@ export const referrals = pgTable(
     /** What the requirement read — the switch, the reason (null before W1) and the order's verdict. */
     detail: jsonb("detail").$type<Record<string, unknown>>().notNull(),
     createdAt: createdAt(),
+    /**
+     * THE GROUNDS THAT HELD (SPEC-0005 R2a, ruling 3.3; migration 0070) — the database's word for why, read by every
+     * surface and never recomputed, so a later version cannot rewrite why an older case was referred: `every`,
+     * `offering`, or the policy's grounds in `REFERRAL_GROUNDS`' order. Empty when cleared.
+     */
+    grounds: text("grounds").array().notNull().default(sql`'{}'::text[]`),
+    /**
+     * THE POLICY VERSION IT WAS EVALUATED UNDER — the asset and the version, both or neither, a composite key into
+     * `asset_policies`. Neither is a row from before R2a, read as W1's *level 1*.
+     */
+    policyAssetId: uuid("policy_asset_id"),
+    policyVersion: integer("policy_version"),
   },
   (t) => [
     index("referrals_tenant_idx").on(t.tenantId),
     /** One evaluation per order: a heal reads the row, it never writes a second. */
     unique("referrals_tenant_order_key").on(t.tenantId, t.orderId),
+    /**
+     * THE VERSION THE ROW NAMES IS ONE THE ASSET HAD (R2a): `asset_policies_version_key`'s three columns, same-tenant
+     * (ADR-0015). MATCH SIMPLE, so a row from before R2a — no version — checks nothing, which is what it is.
+     */
+    foreignKey({
+      columns: [t.tenantId, t.policyAssetId, t.policyVersion],
+      foreignColumns: [assetPolicies.tenantId, assetPolicies.assetId, assetPolicies.version],
+      name: "referrals_tenant_policy_fk",
+    }),
+    check("referrals_grounds_known", sql`${t.grounds} <@ array['every', 'offering', 'first-time', 'threshold', 'sample', 'exception']::text[]`),
+    check("referrals_policy_both_or_neither", sql`(${t.policyAssetId} is null) = (${t.policyVersion} is null)`),
+    /**
+     * THE GROUNDS AGREE WITH THE OUTCOME — FOR A ROW THAT NAMES ITS VERSION (the reading's F1): referred with grounds,
+     * cleared with none. A row from before R2a names no version and carries no grounds; W1's referred rows are such
+     * rows, so 0070 adds this over them and writes nothing.
+     */
+    check(
+      "referrals_grounds_with_outcome",
+      sql`(${t.policyVersion} is null and cardinality(${t.grounds}) = 0) or (${t.policyVersion} is not null and (${t.outcome} = 'referred') = (cardinality(${t.grounds}) > 0))`,
+    ),
     foreignKey({
       columns: [t.tenantId, t.orderId],
       foreignColumns: [orders.tenantId, orders.id],

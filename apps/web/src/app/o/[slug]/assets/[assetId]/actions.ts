@@ -29,6 +29,7 @@ import {
   decide,
   inviteToSeat,
   listAssets,
+  policyHistory,
   publishOffering,
   readOffering,
   recordFinding,
@@ -445,12 +446,18 @@ export async function recordAssetPolicy(formData: FormData): Promise<void> {
 
   // LITERAL REDIRECTS, NOT AN INTERPOLATED CODE: `banner-codes` reads codes only as literal text, so each is written
   // out where it is emitted — each a key of `POLICY_WORDS`, read back on the page it lands on.
+  // THE SECOND KEY AS IT STANDS (R2a, commit 0): this form draws the duties alone until the page draws the referral, so
+  // the version recorded carries the referral in force; another operator's asset reads none here and is refused below.
+  const [standing] = await policyHistory(desk.tenantId, assetId);
+  const referral = standing?.referral ?? { setting: "offering" as const, grounds: [], threshold: null, sample: null };
+
   let recorded: { version: number } | undefined;
   try {
-    recorded = await recordPolicy(desk, assetId, { duties: word.data, reason, actorUserId: session.userId, basedOn: basedOn.data });
+    recorded = await recordPolicy(desk, assetId, { duties: word.data, referral, reason, actorUserId: session.userId, basedOn: basedOn.data });
   } catch (cause) {
     if (cause instanceof PolicyActRefusal && cause.reason === "reason") redirect(`${formPage}?msg=policy_reason`);
-    if (cause instanceof PolicyActRefusal) redirect(`${formPage}?msg=policy_version`);
+    if (cause instanceof PolicyActRefusal && cause.reason === "version") redirect(`${formPage}?msg=policy_version`);
+    if (cause instanceof PolicyActRefusal) redirect(`${formPage}?msg=policy_invalid`);
     // ANOTHER OPERATOR'S ASSET, under this one's slug: nothing there — the seats page says so in its own way.
     if (cause instanceof DeskRefusal) redirect(seats);
     if (cause instanceof InvalidRequestError) redirect(`${formPage}?msg=policy_invalid`);

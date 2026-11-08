@@ -9710,16 +9710,63 @@ export async function redeemSeatInvitation(request: { token: string; userId: str
 export const DUTIES = ["permit", "forbid"] as const;
 export type Duties = (typeof DUTIES)[number];
 
-/** One version of an asset's duties policy, as the desk reads it. */
+/**
+ * THE SECOND KEY'S FOUR SETTINGS (SPEC-0005 R2a, ruling 3.2) — who decides a subscription: *every* one to a person
+ * (level 0); the *offering* decides by its own requirement (level 1, W1's, the default); the policy's *grounds*; an
+ * *agent* decides what the grounds refer (R2b — `recordPolicy` refuses it until then). `asset_policies_referral_check`
+ * says the same.
+ */
+export const REFERRAL_SETTINGS = ["every", "offering", "grounds", "agent"] as const;
+export type ReferralSetting = (typeof REFERRAL_SETTINGS)[number];
+
+/**
+ * THE POLICY'S FOUR GROUNDS, IN THEIR ORDER (ruling 3.2) — the order a referral row records the ones that held in.
+ * `exception` is an open finding on the asset: one an auditor recorded, or re-opened, and has not explained or closed
+ * (the reading's F2). `asset_policies_referral_grounds_known` says the same.
+ */
+export const REFERRAL_GROUNDS = ["first-time", "threshold", "sample", "exception"] as const;
+export type ReferralGround = (typeof REFERRAL_GROUNDS)[number];
+
+/**
+ * THE SECOND KEY, AS ONE VERSION HOLDS IT: the setting; the grounds ticked, in `REFERRAL_GROUNDS`' order; the
+ * threshold in the asset's minor units (I-13) where its ground is ticked; the sample's N where its ground is.
+ */
+export interface AssetReferral {
+  setting: ReferralSetting;
+  grounds: readonly ReferralGround[];
+  threshold: bigint | null;
+  sample: number | null;
+}
+
+/** One version of an asset's policy — both keys — as the desk reads it. */
 export interface AssetPolicy {
   version: number;
   duties: Duties;
   /** The first version of the run the current word belongs to — *forbids it since v2* stays v2 after a v3 that forbids again. */
   since: number;
+  /** The second key (R2a). */
+  referral: AssetReferral;
+  /** The first version of the run the current referral belongs to — the duties' `since`, for the second key. */
+  referralSince: number;
   /** Who recorded it, by display name else address; null is the platform (the migration's v1, a fixture's). */
   author: string | null;
   reason: string;
   recordedAt: Date;
+}
+
+/** Whether two versions carry the same referral — the setting, the grounds, the threshold and the sample, all four. */
+function sameReferral(a: AssetReferral, b: AssetReferral): boolean {
+  return a.setting === b.setting && a.grounds.join() === b.grounds.join() && a.threshold === b.threshold && a.sample === b.sample;
+}
+
+/** A version's referral from its row: the grounds in `REFERRAL_GROUNDS`' order, whatever order the array holds. */
+function referralOfRow(row: { referral: ReferralSetting; referralGrounds: string[]; referralThreshold: bigint | null; referralSample: number | null }): AssetReferral {
+  return {
+    setting: row.referral,
+    grounds: REFERRAL_GROUNDS.filter((ground) => row.referralGrounds.includes(ground)),
+    threshold: row.referralThreshold,
+    sample: row.referralSample,
+  };
 }
 
 /**
@@ -9735,8 +9782,12 @@ export class AssetPolicyMissing extends Error {
   }
 }
 
-/** Why the policy page's act refused (W4) — each the key of its `?msg=` sentence. */
-export type PolicyActRefusalReason = "reason" | "version";
+/**
+ * Why the policy page's act refused (W4) — each the key of its `?msg=` sentence. R2a: `agent`, the setting that arrives
+ * with R2b; `referral`, the second key not understood — no ground under *grounds*, a ground under another setting, a
+ * threshold or a sample missing, out of range or given where its ground is not ticked.
+ */
+export type PolicyActRefusalReason = "reason" | "version" | "agent" | "referral";
 
 /** The policy act's refusal: typed, with its reason, so the action maps it to a sentence and never to a fault. */
 export class PolicyActRefusal extends Error {
@@ -9781,6 +9832,10 @@ export async function policyHistory(tenantId: string, assetId: string): Promise<
       .select({
         version: assetPolicies.version,
         duties: assetPolicies.duties,
+        referral: assetPolicies.referral,
+        referralGrounds: assetPolicies.referralGrounds,
+        referralThreshold: assetPolicies.referralThreshold,
+        referralSample: assetPolicies.referralSample,
         authorUserId: assetPolicies.authorUserId,
         reason: assetPolicies.reason,
         recordedAt: assetPolicies.createdAt,
@@ -9793,10 +9848,13 @@ export async function policyHistory(tenantId: string, assetId: string): Promise<
   const read: AssetPolicy[] = [];
   for (const row of rows) {
     const previous = read.at(-1);
+    const referral = referralOfRow(row);
     read.push({
       version: row.version,
       duties: row.duties,
       since: previous && previous.duties === row.duties ? previous.since : row.version,
+      referral,
+      referralSince: previous && sameReferral(previous.referral, referral) ? previous.referralSince : row.version,
       author: row.authorUserId === null ? null : (named.get(row.authorUserId)?.name ?? null),
       reason: row.reason,
       recordedAt: row.recordedAt,
@@ -9818,11 +9876,42 @@ export async function policyOf(tenantId: string, assetId: string): Promise<Asset
 
 const policyRecordSchema = z.object({
   duties: z.enum(DUTIES),
+  /** The second key as posted — its setting a known word; its grounds, threshold and sample judged by `validReferral`. */
+  referral: z.object({
+    setting: z.enum(REFERRAL_SETTINGS),
+    grounds: z.array(z.string()).max(REFERRAL_GROUNDS.length * 2),
+    threshold: z.bigint().nullable(),
+    sample: z.number().int().nullable(),
+  }),
   reason: z.string().max(1000),
   actorUserId: z.string().uuid(),
   /** The version the form showed — a version is never below 1. */
   basedOn: z.number().int().min(1),
 });
+
+/** The sample's ceiling — `referral_sample` is an `integer`; one in two thousand million is past any use. */
+const SAMPLE_MAX = 2_147_483_647;
+
+/**
+ * THE SECOND KEY, JUDGED BEFORE ANYTHING IS WRITTEN (R2a, stop 2 (a)) — the database's CHECKs say the same, so a
+ * refusal here is the first word and a refusal there a fault. *agent* arrives with R2b: refused by name. Otherwise:
+ * every ground a known one, at most once, kept in `REFERRAL_GROUNDS`' order; at least one under *grounds*, none under
+ * *every* or *offering*; a threshold — the asset's minor units, I-13 — exactly when its ground is ticked, and then
+ * above zero; a sample exactly when its ground is ticked, and then a whole number of two or more.
+ */
+function validReferral(posted: { setting: ReferralSetting; grounds: readonly string[]; threshold: bigint | null; sample: number | null }): AssetReferral {
+  if (posted.setting === "agent") throw new PolicyActRefusal("agent");
+  const known = new Set<string>(REFERRAL_GROUNDS);
+  if (posted.grounds.some((ground) => !known.has(ground)) || new Set(posted.grounds).size !== posted.grounds.length) throw new PolicyActRefusal("referral");
+  const grounds = REFERRAL_GROUNDS.filter((ground) => posted.grounds.includes(ground));
+  if ((posted.setting === "grounds") !== grounds.length > 0) throw new PolicyActRefusal("referral");
+  const ticked = (ground: ReferralGround) => grounds.includes(ground);
+  if (ticked("threshold") !== (posted.threshold !== null) || (posted.threshold !== null && posted.threshold <= 0n)) throw new PolicyActRefusal("referral");
+  if (ticked("sample") !== (posted.sample !== null) || (posted.sample !== null && (posted.sample < 2 || posted.sample > SAMPLE_MAX))) {
+    throw new PolicyActRefusal("referral");
+  }
+  return { setting: posted.setting, grounds, threshold: posted.threshold, sample: posted.sample };
+}
 
 /**
  * RECORDS THE NEXT VERSION OF AN ASSET'S POLICY (W4, stop 2; ruling 6.1) — the
@@ -9843,17 +9932,23 @@ const policyRecordSchema = z.object({
  *
  * THE EVENT AFTER THE TRANSACTION, as the seats' acts write theirs
  * (`recordEvent` commits on its own; addendum 1, J): `AssetPolicyRecorded` on
- * `asset:<id>`, carrying the version, the word, the author and the reason.
+ * `asset:<id>`, carrying the version, the word, the referral (R2a), the author
+ * and the reason.
+ *
+ * BOTH KEYS, ONE VERSION (R2a, ruling 3.1): the duties and the referral are
+ * recorded together, whatever changed — one page, one reason, one version.
+ * The referral is judged before anything is written (`validReferral`).
  */
 export async function recordPolicy(
   desk: Desk,
   assetId: string,
-  request: { duties: Duties; reason: string; actorUserId: string; basedOn: number },
-): Promise<{ version: number; duties: Duties }> {
+  request: { duties: Duties; referral: { setting: ReferralSetting; grounds: readonly string[]; threshold: bigint | null; sample: number | null }; reason: string; actorUserId: string; basedOn: number },
+): Promise<{ version: number; duties: Duties; referral: AssetReferral }> {
   const tenantId = ownerOrAdminTenant(desk);
   const wanted = z.string().uuid().safeParse(assetId);
   if (!wanted.success) throw new DeskRefusal();
-  const input = parse(policyRecordSchema, request);
+  const input = parse(policyRecordSchema, { ...request, referral: { ...request.referral, grounds: [...request.referral.grounds] } });
+  const referral = validReferral(input.referral);
   // THE REASON'S FLOOR (desk chore 10, ruling 3.4): ten characters after trimming, as the seats' acts.
   const reason = pastTheFloor(input.reason);
   if (reason === null) throw new PolicyActRefusal("reason");
@@ -9878,6 +9973,10 @@ export async function recordPolicy(
         assetId: wanted.data,
         version: next,
         duties: input.duties,
+        referral: referral.setting,
+        referralGrounds: [...referral.grounds],
+        referralThreshold: referral.threshold,
+        referralSample: referral.sample,
         authorUserId: input.actorUserId,
         reason,
       });
@@ -9892,11 +9991,18 @@ export async function recordPolicy(
     tenantId,
     stream: `asset:${wanted.data}`,
     type: "AssetPolicyRecorded",
-    payload: { version, duties: input.duties, authorUserId: input.actorUserId, reason },
+    payload: {
+      version,
+      duties: input.duties,
+      // THE THRESHOLD AS ITS DIGITS: a count in minor units is a bigint, and JSON has none.
+      referral: { setting: referral.setting, grounds: referral.grounds, threshold: referral.threshold?.toString() ?? null, sample: referral.sample },
+      authorUserId: input.actorUserId,
+      reason,
+    },
     actorUserId: input.actorUserId,
     reference: `asset.policy.recorded:${wanted.data}:${version}`,
   });
-  return { version, duties: input.duties };
+  return { version, duties: input.duties, referral };
 }
 
 /**

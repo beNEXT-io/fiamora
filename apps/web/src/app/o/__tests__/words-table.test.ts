@@ -2933,8 +2933,8 @@ describe("chain chore 4 — the refusals, the cleared case's sentence, the Verdi
  * rulings 6.2, 6.4; addendum 1, E, F, G, I). Spelled here, the contract.
  * ══════════════════════════════════════════════════════════════════════════ */
 describe("W4 — the duties policy's words, by name: the card, the page, the banner, the warning on three surfaces, the two refusals", () => {
-  const v1 = { version: 1, duties: "permit" as const, since: 1, author: null, reason: "the default, written by migration 0064", recordedAt: utc(2026, 11, 1, 22, 0) };
-  const v2 = { version: 2, duties: "forbid" as const, since: 2, author: "Martin H.", reason: "two firms now share this asset", recordedAt: utc(2026, 10, 27, 9, 12) };
+  const v1 = { version: 1, duties: "permit" as const, since: 1, referral: { setting: "offering" as const, grounds: [], threshold: null, sample: null }, referralSince: 1, author: null, reason: "the default, written by migration 0064", recordedAt: utc(2026, 11, 1, 22, 0) };
+  const v2 = { version: 2, duties: "forbid" as const, since: 2, referral: { setting: "offering" as const, grounds: [], threshold: null, sample: null }, referralSince: 1, author: "Martin H.", reason: "two firms now share this asset", recordedAt: utc(2026, 10, 27, 9, 12) };
 
   it("the one key's two words, and the card's and the page's words", () => {
     expect(DUTIES_WORDS).toEqual({ permit: "permit with warning", forbid: "forbid" });
