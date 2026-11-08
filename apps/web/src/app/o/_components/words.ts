@@ -673,12 +673,17 @@ export const POLICY_REPORT_WORDS = {
   holds: "holds",
   onCases: "on",
   heldInAll: "held in all",
+  /** No hold, no span: the card says so rather than *under a minute*. */
+  nothingHeld: "none",
   expiredUnrenewed: "expired unrenewed",
   columns: ["Settlement", "Referred", "Grounds", "Closed", "In queue"] as readonly string[],
   notRaised: "not yet raised",
   openNobody: "open — nobody has it",
   openHeld: "open — held by",
-  noCases: "No case a person had in this view.",
+  noCases: "No subscription in this view.",
+  // A CLEARED CASE NOBODY TOOK: the engine's until its affirmation lands, then the rules' — and in no queue.
+  clearedEngine: "cleared — the engine affirms it",
+  notInQueue: "—",
   // STOP 5 (d): THE AUDIT TAB'S LINE above its cards, and its link's words.
   auditLine: "The policy report: how the referral policy is working out —",
   link: "the report",
@@ -745,21 +750,28 @@ export function reportGroundWords(cause: ReferralCause, version: { referral: Ass
   return cause === "threshold" ? "above the threshold" : "the sample";
 }
 
-/** One case's five cells (stop 5 (b)): Settlement · Referred · Grounds · Closed · In queue — the clock to the decision, or to now while open. */
+/**
+ * One case's five cells (stop 5 (b)): Settlement · Referred · Grounds · Closed · In queue — the clock to the decision,
+ * or to now while open. A cleared case nobody took is in no queue: the engine's, or the rules' once it landed.
+ */
 export function reportCaseCells(c: PolicyReportCase, caseHref: string | null, now: Date): { settlement: string | { text: string; href: string }; referred: string; grounds: string; closed: string; inQueue: string } {
   const settlement = c.settlementId === null ? POLICY_REPORT_WORDS.notRaised : { text: `${c.settlementId.slice(0, 8)}…`, href: caseHref ?? "" };
   const grounds = c.record.grounds.length === 0 ? REFERRAL_WORDS.noneHeld : c.record.grounds.map((cause) => causeWords(cause, c.record)).join(" · ");
   const inForce = c.holds.find((hold) => hold.inForce);
+  const engines = c.outcome === "cleared" && !c.taken;
   const closed =
     c.closed === null
-      ? inForce
-        ? `${POLICY_REPORT_WORDS.openHeld} ${inForce.by}`
-        : POLICY_REPORT_WORDS.openNobody
+      ? engines
+        ? POLICY_REPORT_WORDS.clearedEngine
+        : inForce
+          ? `${POLICY_REPORT_WORDS.openHeld} ${inForce.by}`
+          : POLICY_REPORT_WORDS.openNobody
       : c.closed.by === "rules"
         ? REFERRAL_WORDS.clearedByTheRules
         : `${c.closed.act === "affirm" ? "affirmed" : "refused"} by ${c.closed.by === "person" ? c.closed.name : "an agent"} · ${clock(c.closed.at)}`;
   const until = c.closed !== null && c.closed.by !== "rules" ? c.closed.at : now;
-  return { settlement, referred: clock(c.referredAt), grounds, closed, inQueue: spanWords(until.getTime() - c.referredAt.getTime()) };
+  const inQueue = engines ? POLICY_REPORT_WORDS.notInQueue : spanWords(until.getTime() - c.referredAt.getTime());
+  return { settlement, referred: clock(c.referredAt), grounds, closed, inQueue };
 }
 
 /** Who a version is by: *the default* for v1 — whoever wrote it — the recorder by name after it, *the platform* for a later version nobody signed (none does). */

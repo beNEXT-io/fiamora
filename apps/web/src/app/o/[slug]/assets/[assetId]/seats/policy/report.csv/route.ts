@@ -3,7 +3,7 @@ import { DeskRefusal, policyOf, policyReport, resolveAsset, resolveDesk } from "
 import { reportCsvFilename, reportCsvOf, reportQueryOf } from "../../../../../../_components/policy-report";
 
 /**
- * THE POLICY REPORT AS A FILE (SPEC-0005 R2a, stop 5 (c)) — the report's cases, every one a person had, unpaged:
+ * THE POLICY REPORT AS A FILE (SPEC-0005 R2a, stop 5 (c)) — the report's cases, every one, unpaged:
  * the same read (`policyReport`) under the same readers and the same `?version=` and `?period=`, through the same
  * parse (`reportQueryOf`); the cases table's five columns, every clock ISO, the grounds `·`-joined.
  *
@@ -27,8 +27,7 @@ export async function GET(request: Request, context: { params: Promise<{ slug: s
     const current = await policyOf(desk.tenantId, asset.assetId);
     const query = reportQueryOf({ version: search.get("version") ?? undefined, period: search.get("period") ?? undefined }, now, current.version);
     const report = await policyReport(desk, asset.assetId, { version: query.version, period: query.period }, now);
-    const cases = report.cases.filter((c) => c.outcome === "referred" || c.taken);
-    return new Response(reportCsvOf(cases, now), {
+    return new Response(reportCsvOf(report.cases, now), {
       status: 200,
       headers: {
         "Content-Type": "text/csv; charset=utf-8",

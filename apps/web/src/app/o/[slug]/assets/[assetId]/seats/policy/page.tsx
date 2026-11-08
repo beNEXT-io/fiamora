@@ -145,8 +145,14 @@ export default async function PolicyPage({
             {/* THE GROUNDS' BOXES, each by its own name (`groundField`) — the act reads them under the grounds' settings alone. */}
             <div className="ml-6 flex flex-col gap-2">
               {REFERRAL_GROUNDS.map((ground) => (
-                <label key={ground} className="flex flex-wrap items-center gap-2">
-                  <input type="checkbox" name={groundField(ground)} defaultChecked={ticked.includes(ground)} />
+                // A GROUND WITH A NUMBER wraps around its field; one without keeps its words beside its box, as a radio's do.
+                <label key={ground} className={ground === "threshold" || ground === "sample" ? "flex flex-wrap items-center gap-2" : "flex items-start gap-2"}>
+                  <input
+                    type="checkbox"
+                    name={groundField(ground)}
+                    defaultChecked={ticked.includes(ground)}
+                    className={ground === "threshold" || ground === "sample" ? undefined : "mt-1"}
+                  />
                   {ground === "first-time" ? <span>{REFERRAL_WORDS.firstTimeBox}</span> : null}
                   {ground === "threshold" ? (
                     <>

@@ -23,8 +23,8 @@ import { ISSUER_WORDS, POLICY_REPORT_WORDS, SEAT_WORDS, clock, num, periodWords,
  *
  * THE PAGE: the crumb for a holder of the operator; the sentence first; the filters as links — *Policy: v3 · v2 · v1 ·
  * every version* and *Period: this month · last month · all* — and the CSV; four cards (referrals by ground; how the
- * referred cases closed, a cleared case a person took among them; time in queue; holds); the cases a person had,
- * newest first, cut at the register's size.
+ * referred cases closed, a cleared case a person took among them; time in queue; holds); every case, newest first,
+ * cut at the register's size.
  *
  * Rendered on demand, never prerendered: one person's view of one tenant's data.
  */
@@ -76,11 +76,8 @@ export default async function PolicyReportPage({
   const figures = policyReportFigures(report.cases);
   const chosen = report.version === null ? null : report.versions.find((v) => v.version === report.version);
   const groundVersion = chosen ? { referral: chosen.referral, exponent: report.exponent } : null;
-  // THE CASES A PERSON HAD — the referred, and a cleared case a person took — newest first, a page of them.
-  const cut = pageOf(
-    report.cases.filter((c) => c.outcome === "referred" || c.taken),
-    query.page,
-  );
+  // EVERY CASE — the referred and the cleared, as the order's file holds them — newest first, a page of them.
+  const cut = pageOf(report.cases, query.page);
   const month = query.period.kind === "month" ? query.period : thisMonth(now);
   const periods: readonly ReportPeriod[] = [thisMonth(now), monthBefore(thisMonth(now)), { kind: "all" }];
   const link = "text-neutral-900 underline underline-offset-4";
@@ -197,7 +194,8 @@ export default async function PolicyReportPage({
               <span className="font-semibold">{num(figures.holds.cases)}</span> {figures.holds.cases === 1 ? "case" : "cases"}
             </li>
             <li>
-              {POLICY_REPORT_WORDS.heldInAll} <span className="font-semibold">{spanWords(figures.holds.heldMs)}</span>
+              {POLICY_REPORT_WORDS.heldInAll}{" "}
+              <span className="font-semibold">{figures.holds.count === 0 ? POLICY_REPORT_WORDS.nothingHeld : spanWords(figures.holds.heldMs)}</span>
             </li>
             <li>
               {POLICY_REPORT_WORDS.expiredUnrenewed} <span className="font-semibold">{num(figures.holds.expiredUnrenewed)}</span>

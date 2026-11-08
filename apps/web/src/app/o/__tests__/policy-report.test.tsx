@@ -128,6 +128,10 @@ describe("R2a — the policy report's figures, sentence and file, pure (stop 5)"
     expect(header).toBe("Settlement,Referred,Grounds,Closed,In queue");
     expect(row).toBe(`${PLAN[0]?.settlementId},2026-11-05T10:00:00.000Z,"first-time counterparty · above 25,000 units",affirmed by Priya D. · 2026-11-05T12:00:00.000Z,2 h`);
     expect(end).toBe("");
+    // A CLEARED CASE NOBODY TOOK: the engine's, in no queue — then the rules', once its affirmation landed.
+    const engines = reportCsvOf([PLAN[4] as PolicyReportCase], new Date(T + 48 * HOUR)).split("\r\n")[1];
+    expect(engines).toBe(`${PLAN[4]?.settlementId},2026-11-05T10:00:00.000Z,none of the grounds held,cleared — the engine affirms it,—`);
+    expect(reportCsvOf([PLAN[3] as PolicyReportCase], new Date(T)).split("\r\n")[1]).toMatch(/,cleared by the rules,—$/);
   });
 });
 
@@ -283,13 +287,13 @@ describe.runIf(UNDER_GATE)("the policy report on W1's desk — the gate, the rea
     for (const title of Object.values(POLICY_REPORT_WORDS.cards)) expect(cardOf(html, title), title).not.toBe("");
     const cases = tableOf(cardOf(html, POLICY_REPORT_WORDS.cards.cases));
     expect(cases?.heads).toEqual([...POLICY_REPORT_WORDS.columns]);
-    expect(cases?.rows.length).toBe(figures.referred.all + figures.cleared.taken);
+    expect(cases?.rows.length, "every case — the referred and the cleared").toBe(figures.subscriptions);
     expect(html).toContain(`/o/${slug}/assets/${B}/cases/${D.settlements.sAffirmed.id}`);
 
     const text = await (await file("priya")).text();
     const [header, ...rows] = text.trimEnd().split("\r\n");
     expect(header).toBe("Settlement,Referred,Grounds,Closed,In queue");
-    expect(rows.length).toBe(figures.referred.all + figures.cleared.taken);
+    expect(rows.length).toBe(figures.subscriptions);
     expect(rows.find((row) => row.startsWith(D.settlements.sAffirmed.id))).toMatch(/,affirmed by Priya P\. · \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z,/);
   });
 
