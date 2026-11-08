@@ -5018,7 +5018,7 @@ const CC5_PEOPLE = [
           "Retire",
           `${B} at Halford Demo Ltd · affirm · stopped on`,
           `after ${CC5_CAP} attempts — "${CC5.line}"`,
-          "The job is set aside for good: the gateway never runs it",
+          "This sets the job aside for good.",
           "Reason",
           "at least ten characters — why the job is set aside for good",
           "Cancel",

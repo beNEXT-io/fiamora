@@ -214,7 +214,9 @@ describe("chain chore 5 — a stopped job offers Retry and Retire, and the conso
       expect.arrayContaining([
         JOB_ACT_WORDS.retryPage.title,
         `settlement c5af00b0… at ${NAME.one} · affirm · stopped on 7 Nov 2026, 09:58 UTC after 24 attempts — "${STOPPED_LINE}"`,
-        JOB_ACT_WORDS.retryPage.lead,
+        // R2a (stop 6): THE PARAGRAPH, its bold phrase and the rest after it.
+        JOB_ACT_WORDS.retryPage.lead.strong,
+        JOB_ACT_WORDS.retryPage.lead.rest.trim(),
         JOB_ACT_WORDS.reason,
         JOB_ACT_WORDS.retryPage.reasonHint,
         JOB_ACT_WORDS.retryPage.submit,
@@ -225,7 +227,17 @@ describe("chain chore 5 — a stopped job offers Retry and Retire, and the conso
     expect(anchors(retry)).toContainEqual(["/console/jobs", JOB_ACT_WORDS.cancel]);
     const retire = await retirePage(JOB.tokenize);
     // THE FOUNDER'S ROW'S SHAPE (the order's §4): never attempted, no error — the clause in its place.
-    expect(words(retire)).toEqual(expect.arrayContaining([JOB_ACT_WORDS.retirePage.title, `asset c5af00a0… at ${NAME.two} · tokenise · never attempted`, JOB_ACT_WORDS.retirePage.lead, JOB_ACT_WORDS.retirePage.submit]));
+    expect(words(retire)).toEqual(
+      expect.arrayContaining([
+        JOB_ACT_WORDS.retirePage.title,
+        `asset c5af00a0… at ${NAME.two} · tokenise · never attempted`,
+        JOB_ACT_WORDS.retirePage.lead.strong,
+        JOB_ACT_WORDS.retirePage.lead.rest.trim(),
+        JOB_ACT_WORDS.retirePage.submit,
+      ]),
+    );
+    // THE PHRASE BOLD (R2a, stop 6): drawn as the order writes it.
+    expect(retire).toContain(`<strong class="font-semibold text-neutral-900">${JOB_ACT_WORDS.retirePage.lead.strong}</strong>`);
   });
 
   it("a job with no act to take: a done job's act page is the not-found — *This job is not stopped.* and the way back — and a person with no seat reads the console's one refusal", async () => {

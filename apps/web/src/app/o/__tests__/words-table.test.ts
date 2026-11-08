@@ -4021,15 +4021,22 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
       retiredBy: "retired by",
       retriedBy: "retried by",
       newAttemptBelow: "the new attempt is below",
+      // R2a (stop 6): WORD FOR WORD THE ORDER'S, the opening phrase bold.
       retryPage: {
         title: "Retry",
-        lead: "The gateway runs the job again from the start, with a fresh count of attempts; the stopped one stays in the record as retried. Use Retire instead if the cause is not fixed.",
+        lead: {
+          strong: "This runs the job again from the start",
+          rest: ", with a fresh count of attempts. The stopped job stays in the record, shown as retried. If the cause of the failure has not been fixed, the new attempt will stop in the same way — use Retire instead.",
+        },
         reasonHint: "at least ten characters — why the job runs again",
         submit: "Retry",
       },
       retirePage: {
         title: "Retire",
-        lead: "The job is set aside for good: the gateway never runs it, the job reads retired and counts among the done. Nothing on chain changes — a retired affirm is a signature that will never be given, and the settlement stays as the chain holds it. Use Retry instead if the cause is fixed.",
+        lead: {
+          strong: "This sets the job aside for good.",
+          rest: " The gateway will not run it again; the console shows it as retired and counts it with the finished jobs. Nothing changes on the chain — whatever this job was going to do there will not happen now, and what the chain already holds stays as it is. If the cause of the failure has been fixed, use Retry instead.",
+        },
         reasonHint: "at least ten characters — why the job is set aside for good",
         submit: "Retire",
       },
