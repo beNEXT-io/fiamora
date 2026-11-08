@@ -10080,6 +10080,248 @@ export async function tokenExponentOf(tenantId: string, assetId: string): Promis
   return row?.decimals ?? 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* SPEC-0005 R2a — the policy report (stop 5; M-8)                       */
+/* ------------------------------------------------------------------ */
+
+/** The report's period (stop 5; the reading's §3): a calendar month in UTC — its first instant to the next month's, the last second within — or all. */
+export type ReportPeriod = { kind: "month"; year: number; month: number } | { kind: "all" };
+
+/** How a case on the report closed: a person's decision, an agent's (R2b — none yet), the rules' (a cleared case nobody took, the engine's affirmation landed), or not yet. */
+export type ReportClosed =
+  | { by: "person"; act: "affirm" | "refuse"; name: string; at: Date }
+  | { by: "agent"; act: "affirm" | "refuse"; at: Date }
+  | { by: "rules" }
+  | null;
+
+/** One hold on a case, as the report counts it — the case file's derivation (W2 §4.12): its span held, and whether it lapsed unrenewed. */
+export interface ReportHold {
+  by: string;
+  from: Date;
+  heldMs: number;
+  inForce: boolean;
+  expiredUnrenewed: boolean;
+}
+
+/**
+ * ONE CASE ON THE REPORT (stop 5 (a)): a referral row — its order, its clock, what held and the version it was judged
+ * under (a row from before R2a counts under v1, the offering's requirement, which judged it: referred by
+ * `offering`, cleared by nothing) — the settlement it became, how it closed, whether a person took it, its holds.
+ */
+export interface PolicyReportCase {
+  orderId: string;
+  settlementId: string | null;
+  referredAt: Date;
+  outcome: "referred" | "cleared";
+  record: ReferralRecord;
+  closed: ReportClosed;
+  /** A person held it or decided it — for a cleared case, the hand that took it from the engine (addendum 1, D). */
+  taken: boolean;
+  holds: readonly ReportHold[];
+}
+
+/** THE REPORT'S READ (stop 5 (a)): the asset's versions, newest first, with what each set; the filter as read; the cases, newest first. */
+export interface PolicyReport {
+  versions: readonly { version: number; recordedAt: Date; referral: AssetReferral }[];
+  version: number | null;
+  period: ReportPeriod;
+  exponent: number;
+  cases: readonly PolicyReportCase[];
+}
+
+/** A period's two instants, in UTC: from its first, to the next month's first — null for all. */
+function periodBounds(period: ReportPeriod): { from: Date; to: Date } | null {
+  if (period.kind === "all") return null;
+  return { from: new Date(Date.UTC(period.year, period.month - 1, 1)), to: new Date(Date.UTC(period.year, period.month, 1)) };
+}
+
+const reportRequestSchema = z.object({
+  version: z.number().int().min(1).nullable(),
+  period: z.union([z.object({ kind: z.literal("month"), year: z.number().int().min(2000).max(9999), month: z.number().int().min(1).max(12) }), z.object({ kind: z.literal("all") })]),
+});
+
+/**
+ * THE POLICY REPORT (SPEC-0005 R2a, stop 5; M-8; drawing 5; addendum 1, D) — for the Settlements tab's three readers
+ * (`settlementsReaderOn`: the owner or an admin, the mediator seat, the auditor seat) and nobody else: a party sees
+ * nothing new, for this is no investor's page. Under the asset's tenant: the referral rows of the asset's offerings
+ * under the version asked (every version for null) and within the period (a UTC calendar month, or all), newest
+ * first; the settlement each became, through `chain`'s seam by the asset; its decision (`decisions`, by its author's
+ * kind), or the engine's affirmation for a cleared case nobody took (`mediationsLanded`, one read); its holds, each as
+ * the case file derives it. NOTHING IS STORED: every figure is `policyReportFigures` over these rows, at read time.
+ */
+export async function policyReport(desk: Desk, assetId: string, request: { version: number | null; period: ReportPeriod }, now = new Date()): Promise<PolicyReport> {
+  const scope = settlementsReaderOn(desk, assetId);
+  const asked = parse(reportRequestSchema, request);
+  const bounds = periodBounds(asked.period);
+  const read = await withTenant(scope.tenantId, async (tx) => {
+    const versions = await tx
+      .select({
+        version: assetPolicies.version,
+        recordedAt: assetPolicies.createdAt,
+        referral: assetPolicies.referral,
+        referralGrounds: assetPolicies.referralGrounds,
+        referralThreshold: assetPolicies.referralThreshold,
+        referralSample: assetPolicies.referralSample,
+      })
+      .from(assetPolicies)
+      .where(eq(assetPolicies.assetId, scope.assetId))
+      .orderBy(desc(assetPolicies.version));
+    const conditions = [eq(offerings.assetId, scope.assetId)];
+    // A ROW FROM BEFORE R2a COUNTS UNDER v1 — the offering's requirement judged it.
+    if (asked.version !== null) conditions.push(sql`coalesce(${referrals.policyVersion}, 1) = ${asked.version}`);
+    if (bounds) conditions.push(sql`${referrals.createdAt} >= ${bounds.from.toISOString()}::timestamptz and ${referrals.createdAt} < ${bounds.to.toISOString()}::timestamptz`);
+    const rows = await tx
+      .select({ orderId: referrals.orderId, outcome: referrals.outcome, grounds: referrals.grounds, policyVersion: referrals.policyVersion, referredAt: referrals.createdAt, id: referrals.id })
+      .from(referrals)
+      .innerJoin(offerings, and(eq(offerings.tenantId, referrals.tenantId), eq(offerings.id, referrals.offeringId)))
+      .where(and(...conditions))
+      .orderBy(desc(referrals.createdAt), desc(referrals.id));
+    return { versions, rows };
+  });
+
+  const exponent = await tokenExponentOf(scope.tenantId, scope.assetId);
+  const versionsRead = read.versions.map((row) => ({ version: row.version, recordedAt: row.recordedAt, referral: referralOfRow(row) }));
+  const referralOfVersion = new Map(versionsRead.map((row) => [row.version, row.referral]));
+
+  // THE SETTLEMENT EACH BECAME, by its order — through `chain`'s seam, by the asset (iron rule 5).
+  const settlements = await new ChainSeam().settlementsOfAsset(scope);
+  const settlementOf = new Map(settlements.flatMap((settlement) => (settlement.orderId ? [[settlement.orderId, settlement] as const] : [])));
+  const ids = read.rows.flatMap((row) => {
+    const settlement = settlementOf.get(row.orderId);
+    return settlement ? [settlement.id] : [];
+  });
+  const facts = await withTenant(scope.tenantId, async (tx) => ({
+    decisions:
+      ids.length === 0
+        ? []
+        : await tx
+            .select({ settlementId: decisions.settlementId, authorKind: decisions.authorKind, userId: decisions.userId, act: decisions.act, decidedAt: decisions.decidedAt })
+            .from(decisions)
+            .where(inArray(decisions.settlementId, ids)),
+    holds:
+      ids.length === 0
+        ? []
+        : await tx
+            .select({ id: holds.id, settlementId: holds.settlementId, userId: holds.userId, createdAt: holds.createdAt, expiresAt: holds.expiresAt })
+            .from(holds)
+            .where(inArray(holds.settlementId, ids))
+            .orderBy(desc(holds.createdAt), desc(holds.id)),
+  }));
+  const names = await peopleNamed([...facts.decisions.flatMap((row) => (row.userId ? [row.userId] : [])), ...facts.holds.map((row) => row.userId)]);
+  const named = (userId: string | null): string => (userId ? (names.get(userId) ?? userId) : "");
+  const decisionOf = new Map(facts.decisions.map((row) => [row.settlementId, row]));
+  // THE ENGINE'S LANDINGS, ONE READ (F11): every cleared case's birth verdict.
+  const landed = await new ChainSeam().mediationsLanded(
+    scope.tenantId,
+    read.rows.flatMap((row) => {
+      const settlement = settlementOf.get(row.orderId);
+      return row.outcome === "cleared" && settlement?.verdictId ? [{ settlementId: settlement.id, verdictId: settlement.verdictId }] : [];
+    }),
+  );
+
+  const cases = read.rows.map((row): PolicyReportCase => {
+    const settlement = settlementOf.get(row.orderId) ?? null;
+    const version = row.policyVersion ?? 1;
+    const referral = referralOfVersion.get(version);
+    if (!referral) throw new AssetPolicyMissing(scope.assetId);
+    // A ROW FROM BEFORE R2a: the offering's requirement referred it, or nothing held — as v1 says, from the row's outcome.
+    const grounds = row.policyVersion === null ? (row.outcome === "referred" ? (["offering"] as const) : []) : referralCausesOf(row.grounds);
+    const record: ReferralRecord = { setting: row.policyVersion === null ? "offering" : referral.setting, grounds, version, threshold: referral.threshold, sample: referral.sample, exponent };
+    const decided = settlement ? decisionOf.get(settlement.id) : undefined;
+    const holdRows = settlement ? facts.holds.filter((hold) => hold.settlementId === settlement.id) : [];
+    // EACH HOLD AS THE CASE FILE JUDGES IT (W2 §4.12): renewed by a later one taken before it ran out; ended by the
+    // decision inside its window; expired; in force — and the span it held, to whichever came first.
+    const caseHolds = holdRows.map((hold, i): ReportHold => {
+      const later = i > 0 ? holdRows[i - 1] : undefined;
+      const renewed = later !== undefined && later.createdAt < hold.expiresAt;
+      const ended = decided !== undefined && decided.decidedAt < hold.expiresAt && decided.decidedAt > hold.createdAt;
+      const end = renewed && later ? later.createdAt : ended && decided ? decided.decidedAt : hold.expiresAt < now ? hold.expiresAt : now;
+      return {
+        by: named(hold.userId),
+        from: hold.createdAt,
+        heldMs: Math.max(0, end.getTime() - hold.createdAt.getTime()),
+        inForce: !renewed && !ended && hold.expiresAt > now,
+        expiredUnrenewed: !renewed && !ended && hold.expiresAt <= now,
+      };
+    });
+    const taken = decided !== undefined || holdRows.length > 0;
+    const closed: ReportClosed = decided
+      ? decided.authorKind === "agent"
+        ? { by: "agent", act: decided.act, at: decided.decidedAt }
+        : { by: "person", act: decided.act, name: named(decided.userId), at: decided.decidedAt }
+      : row.outcome === "cleared" && !taken && settlement !== null && landed.has(settlement.id)
+        ? { by: "rules" }
+        : null;
+    return { orderId: row.orderId, settlementId: settlement?.id ?? null, referredAt: row.referredAt, outcome: row.outcome, record, closed, taken, holds: caseHolds };
+  });
+  return { versions: versionsRead, version: asked.version, period: asked.period, exponent, cases };
+}
+
+/** THE REPORT'S FIGURES (stop 5 (a); addendum 1, D) — derived from the cases, never stored. */
+export interface PolicyReportFigures {
+  subscriptions: number;
+  cleared: { all: number; byRules: number; taken: number };
+  referred: { all: number; affirmed: number; refused: number; byAgent: number; open: number };
+  /** How the cases a person had — referred, or cleared and taken — closed (addendum 1, D). */
+  closed: { affirmed: number; refused: number; byAgent: number; open: number };
+  /** Referrals by ground: a case counts once per ground it holds, in the causes' order — the grounds that appear. */
+  byGround: readonly { cause: ReferralCause; count: number }[];
+  /** Time in queue over the closed ones — from the referral's clock to the decision — or null where none closed. */
+  queue: { medianMs: number; longest: { ms: number; settlementId: string | null }; withinADay: number; closed: number } | null;
+  holds: { count: number; cases: number; heldMs: number; expiredUnrenewed: number };
+}
+
+const CAUSE_ORDER: readonly ReferralCause[] = ["every", "offering", ...REFERRAL_GROUNDS];
+
+/**
+ * THE FIGURES (stop 5 (a)): how many subscriptions; the cleared — by the rules, or taken by a person (addendum 1, D)
+ * — and the referred, by how they closed; how every case a person had closed; the referrals by ground; the time in
+ * queue over the closed ones — the median (the two middles' mean, floored, for an even count), the longest and its
+ * settlement, how many within a day; the holds — how many, on how many cases, the time held in all, how many lapsed
+ * unrenewed. Pure: the page's sentence, its cards and its tests read the same numbers.
+ */
+export function policyReportFigures(cases: readonly PolicyReportCase[]): PolicyReportFigures {
+  const referred = cases.filter((c) => c.outcome === "referred");
+  const cleared = cases.filter((c) => c.outcome === "cleared");
+  const personal = cases.filter((c) => c.outcome === "referred" || c.taken);
+  const tally = (list: readonly PolicyReportCase[]) => ({
+    affirmed: list.filter((c) => c.closed?.by === "person" && c.closed.act === "affirm").length,
+    refused: list.filter((c) => c.closed?.by === "person" && c.closed.act === "refuse").length,
+    byAgent: list.filter((c) => c.closed?.by === "agent").length,
+    open: list.filter((c) => c.closed === null).length,
+  });
+  const byGround = CAUSE_ORDER.map((cause) => ({ cause, count: referred.filter((c) => c.record.grounds.includes(cause)).length })).filter((g) => g.count > 0);
+  const spans = personal.flatMap((c) =>
+    c.closed !== null && (c.closed.by === "person" || c.closed.by === "agent") ? [{ ms: c.closed.at.getTime() - c.referredAt.getTime(), settlementId: c.settlementId }] : [],
+  );
+  const sorted = [...spans].sort((a, b) => a.ms - b.ms);
+  const middle = Math.floor(sorted.length / 2);
+  const queue =
+    sorted.length === 0
+      ? null
+      : {
+          medianMs: sorted.length % 2 === 1 ? (sorted[middle]?.ms ?? 0) : Math.floor(((sorted[middle - 1]?.ms ?? 0) + (sorted[middle]?.ms ?? 0)) / 2),
+          longest: sorted[sorted.length - 1] ?? { ms: 0, settlementId: null },
+          withinADay: sorted.filter((span) => span.ms <= DAY_MS).length,
+          closed: sorted.length,
+        };
+  const allHolds = cases.flatMap((c) => c.holds);
+  return {
+    subscriptions: cases.length,
+    cleared: { all: cleared.length, byRules: cleared.filter((c) => !c.taken).length, taken: cleared.filter((c) => c.taken).length },
+    referred: { all: referred.length, ...tally(referred) },
+    closed: tally(personal),
+    byGround,
+    queue,
+    holds: {
+      count: allHolds.length,
+      cases: cases.filter((c) => c.holds.length > 0).length,
+      heldMs: allHolds.reduce((sum, hold) => sum + hold.heldMs, 0),
+      expiredUnrenewed: allHolds.filter((hold) => hold.expiredUnrenewed).length,
+    },
+  };
+}
+
 const policyRecordSchema = z.object({
   duties: z.enum(DUTIES),
   /** The second key as posted — its setting a known word; its grounds, threshold and sample judged by `validReferral`. */

@@ -24,9 +24,12 @@ import type {
   AssetReferral,
   Duties,
   DutiesWarning,
+  PolicyReportCase,
+  PolicyReportFigures,
   ReferralCause,
   ReferralRecord,
   ReferralSetting,
+  ReportPeriod,
   AttestationLine,
   AssetSeat,
   AssetTab,
@@ -481,6 +484,8 @@ export const POLICY_WORDS = {
   card: "Policy",
   /** The card's link to the policy page. */
   change: "Change the policy",
+  /** R2a (stop 5 (d)): the card's link to the policy report, beside *Change the policy* — drawn for the report's readers. */
+  report: "the report",
   /** v1's head, whoever wrote it: the migration, a fixture or `createAsset` — it is the default. */
   theDefault: "the default",
   /** The By cell of a version nobody signed: the migration's v1, a fixture's. */
@@ -638,6 +643,123 @@ export function referralRecordWords(outcome: "referred" | "cleared", record: Ref
  */
 export function clearedByTheRulesLine(record: ReferralRecord): string {
   return `${REFERRAL_WORDS.clearedByTheRules} — ${record.setting === "offering" ? REFERRAL_WORDS.offeringClears : REFERRAL_WORDS.noneHeld} (policy v${record.version})`;
+}
+
+/**
+ * THE POLICY REPORT'S WORDS (SPEC-0005 R2a, stop 5; drawing 5; addendum 1, D) — the page's title, its filters, its
+ * four cards, its cases' columns and cells, the Audit tab's line to it. Every number a count or a span over the rows
+ * (`policyReportFigures`), read when the page is.
+ */
+export const POLICY_REPORT_WORDS = {
+  title: "Policy report",
+  policy: "Policy",
+  period: "Period",
+  allVersions: "every version",
+  allTime: "all",
+  csv: "CSV",
+  cards: { byGround: "Referrals by ground", closed: "How the referred cases closed", queue: "Time in queue", holds: "Holds", cases: "The cases" },
+  byGroundNote: "(a case can hold two)",
+  noGround: "no case referred",
+  // ADDENDUM 1, D: THE CARD COUNTS EVERY CASE A PERSON HAD — a cleared one taken among them — and says so.
+  closedNote: "and every cleared case a person took",
+  affirmedByPerson: "affirmed by a person",
+  refusedByPerson: "refused by a person",
+  decidedByAgent: "decided by an agent",
+  stillOpen: "still open",
+  median: "median",
+  longest: "longest",
+  withinADay: "within a day",
+  noneClosed: "no case closed yet",
+  holds: "holds",
+  onCases: "on",
+  heldInAll: "held in all",
+  expiredUnrenewed: "expired unrenewed",
+  columns: ["Settlement", "Referred", "Grounds", "Closed", "In queue"] as readonly string[],
+  notRaised: "not yet raised",
+  openNobody: "open — nobody has it",
+  openHeld: "open — held by",
+  noCases: "No case a person had in this view.",
+  // STOP 5 (d): THE AUDIT TAB'S LINE above its cards, and its link's words.
+  auditLine: "The policy report: how the referral policy is working out —",
+  link: "the report",
+} as const;
+
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"] as const;
+
+/** A period in words: *November 2026*, or *all*. */
+export function periodWords(period: ReportPeriod): string {
+  return period.kind === "all" ? POLICY_REPORT_WORDS.allTime : `${MONTH_NAMES[period.month - 1]} ${period.year}`;
+}
+
+/** A span in two units, the report's (drawing 5): *35 m* · *1 h 42 m* · *2 d 4 h* — the second unit dropped where it is nought; *under a minute* for less. */
+export function spanWords(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "under a minute";
+  if (minutes < 60) return `${minutes} m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return minutes % 60 === 0 ? `${hours} h` : `${hours} h ${minutes % 60} m`;
+  const days = Math.floor(hours / 24);
+  return hours % 24 === 0 ? `${days} d` : `${days} d ${hours % 24} h`;
+}
+
+/**
+ * THE REPORT'S SENTENCE, FIRST (stop 5 (b); addendum 1, D): *38 subscriptions under policy v3 in November 2026: 29
+ * cleared by the rules, 9 referred to a person — 7 affirmed, 1 refused, 1 still open · median time in queue 1 h 42 m,
+ * the longest 2 d 4 h · 3 holds, 2 d 11 h held in all.* — the cleared a person took counted apart (*29 cleared — 28 by
+ * the rules, 1 taken by a person*); the forms for none and one as `count` writes them.
+ */
+export function reportSentence(figures: PolicyReportFigures, version: number | null, period: ReportPeriod): string {
+  const under = version === null ? POLICY_REPORT_WORDS.allVersions : `policy v${version}`;
+  const head = `${count(figures.subscriptions, "subscription")} under ${under} ${period.kind === "all" ? "in all" : `in ${periodWords(period)}`}`;
+  const lead = `${head.charAt(0).toUpperCase()}${head.slice(1)}`;
+  if (figures.subscriptions === 0) return `${lead}.`;
+  const c = figures.cleared;
+  const cleared = c.taken === 0 ? `${num(c.all)} cleared by the rules` : `${num(c.all)} cleared — ${num(c.byRules)} by the rules, ${num(c.taken)} taken by a person`;
+  const r = figures.referred;
+  const how = [
+    r.affirmed > 0 ? `${num(r.affirmed)} affirmed` : null,
+    r.refused > 0 ? `${num(r.refused)} refused` : null,
+    r.byAgent > 0 ? `${num(r.byAgent)} decided by an agent` : null,
+    r.open > 0 ? `${num(r.open)} still open` : null,
+  ].filter((part): part is string => part !== null);
+  const referred = r.all === 0 ? "none referred to a person" : `${num(r.all)} referred to a person — ${how.join(", ")}`;
+  const queue = figures.queue ? ` · median time in queue ${spanWords(figures.queue.medianMs)}, the longest ${spanWords(figures.queue.longest.ms)}` : "";
+  const h = figures.holds;
+  const holdsPart = h.count === 0 ? count(0, "hold") : `${count(h.count, "hold")}, ${spanWords(h.heldMs)} held in all`;
+  return `${lead}: ${cleared}, ${referred}${queue} · ${holdsPart}.`;
+}
+
+/**
+ * A GROUND ON THE REPORT'S CARD (stop 5 (b)): its word, and where one version is read, that version's number — *above
+ * 25,000 units*, *a sample of one in 20*; under every version, the ground by name alone, its number varying.
+ */
+export function reportGroundWords(cause: ReferralCause, version: { referral: AssetReferral; exponent: number } | null): string {
+  if (cause === "every") return REFERRAL_WORDS.setting.every;
+  if (cause === "offering") return REFERRAL_WORDS.offeringRequires;
+  if (cause === "first-time") return REFERRAL_WORDS.firstTime;
+  if (cause === "exception") return REFERRAL_WORDS.exception;
+  if (version !== null && version.referral.grounds.includes(cause)) {
+    const [words] = referralGroundWords({ ...version.referral, grounds: [cause] }, version.exponent);
+    if (words !== undefined) return words;
+  }
+  return cause === "threshold" ? "above the threshold" : "the sample";
+}
+
+/** One case's five cells (stop 5 (b)): Settlement · Referred · Grounds · Closed · In queue — the clock to the decision, or to now while open. */
+export function reportCaseCells(c: PolicyReportCase, caseHref: string | null, now: Date): { settlement: string | { text: string; href: string }; referred: string; grounds: string; closed: string; inQueue: string } {
+  const settlement = c.settlementId === null ? POLICY_REPORT_WORDS.notRaised : { text: `${c.settlementId.slice(0, 8)}…`, href: caseHref ?? "" };
+  const grounds = c.record.grounds.length === 0 ? REFERRAL_WORDS.noneHeld : c.record.grounds.map((cause) => causeWords(cause, c.record)).join(" · ");
+  const inForce = c.holds.find((hold) => hold.inForce);
+  const closed =
+    c.closed === null
+      ? inForce
+        ? `${POLICY_REPORT_WORDS.openHeld} ${inForce.by}`
+        : POLICY_REPORT_WORDS.openNobody
+      : c.closed.by === "rules"
+        ? REFERRAL_WORDS.clearedByTheRules
+        : `${c.closed.act === "affirm" ? "affirmed" : "refused"} by ${c.closed.by === "person" ? c.closed.name : "an agent"} · ${clock(c.closed.at)}`;
+  const until = c.closed !== null && c.closed.by !== "rules" ? c.closed.at : now;
+  return { settlement, referred: clock(c.referredAt), grounds, closed, inQueue: spanWords(until.getTime() - c.referredAt.getTime()) };
 }
 
 /** Who a version is by: *the default* for v1 — whoever wrote it — the recorder by name after it, *the platform* for a later version nobody signed (none does). */

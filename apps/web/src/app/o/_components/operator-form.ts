@@ -169,6 +169,10 @@ export const withdrawInvitationPath = (slug: string, assetId: string, invitation
 /** THE POLICY'S FORM (SPEC-0005 W4, ruling 6.4; R2a, both keys), a page of its own beneath its asset's seats page. */
 export const policyPath = (slug: string, assetId: string): string => `${seatsPath(slug, assetId)}/policy`;
 
+/** THE POLICY REPORT (SPEC-0005 R2a, stop 5), a page beneath the policy's — and its file beside it. */
+export const policyReportPath = (slug: string, assetId: string): string => `${policyPath(slug, assetId)}/report`;
+export const policyReportCsvPath = (slug: string, assetId: string): string => `${policyPath(slug, assetId)}/report.csv`;
+
 /**
  * A GROUND'S CHECKBOX, BY ITS OWN NAME (R2a, stop 2 (b)) — `ground-first-time`, `ground-threshold`, … — the page draws
  * one per ground and the act asks for each by name, so a form posts every ground it ticks as a field of its own.

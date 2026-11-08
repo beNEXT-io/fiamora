@@ -19,7 +19,7 @@ import {
 import { Toned } from "../../../../_components/toned";
 import { ClearFlash } from "../../../../_components/clear-flash";
 import { deskAt, entitiesAt, refusalToNull } from "../../../../_components/offering-desk";
-import { assetPath, entitiesPath, entityPath, policyPath, revokeSeatPath, withdrawInvitationPath } from "../../../../_components/operator-form";
+import { assetPath, entitiesPath, entityPath, policyPath, policyReportPath, revokeSeatPath, withdrawInvitationPath } from "../../../../_components/operator-form";
 import { PageHeader } from "../../../../_components/page-header";
 import { Card, StatusLine, inputClass, submitClass } from "../../../../_components/shared";
 import { Table, type TableColumn, stackedCell } from "../../../../_components/table";
@@ -215,6 +215,11 @@ export default async function SeatsPage({
               <span>{policyHead(current, exponent)}</span> ·{" "}
               <a href={policyPath(operator.slug, asset.assetId)} className="text-neutral-900 underline underline-offset-4">
                 {POLICY_WORDS.change}
+              </a>{" "}
+              {/* R2a (stop 5 (d); F10): THE REPORT, beside the dial — the card is the owner's or an admin's, both its readers. */}
+              ·{" "}
+              <a href={policyReportPath(operator.slug, asset.assetId)} className="text-neutral-900 underline underline-offset-4">
+                {POLICY_WORDS.report}
               </a>
             </>
           }

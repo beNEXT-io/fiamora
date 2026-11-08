@@ -755,8 +755,12 @@ describe("W4 — the seats page: the Policy card (R2a: both keys) for the owner 
       expect(html.indexOf('<section aria-label="Live seats"'), "Live seats first").toBeLessThan(html.indexOf('<section aria-label="Policy"'));
       expect(html.indexOf('<section aria-label="Policy"'), "then Policy, then the invite form").toBeLessThan(html.indexOf('<section aria-label="Invite to a seat"'));
       const head = headOf(policy as string);
-      expect(head.words).toBe("duties: permit with warning · referral: the offering decides · v1 · the default · Change the policy");
-      expect(head.links).toEqual([[`${seatsAt("a")}/policy`, "Change the policy"]]);
+      expect(head.words).toBe("duties: permit with warning · referral: the offering decides · v1 · the default · Change the policy · the report");
+      // R2a (stop 5 (d)): AND THE REPORT beside the dial.
+      expect(head.links).toEqual([
+        [`${seatsAt("a")}/policy`, "Change the policy"],
+        [`${seatsAt("a")}/policy/report`, "the report"],
+      ]);
       const history = tableIn(html, "Policy");
       expect(history.heads).toEqual(["Version", "Duties", "Referral", "By", "Reason", "Recorded"]);
       // THE REFERRAL STACKED (drawing 1): the setting, and its level beneath — one cell, read as its two lines.
@@ -769,7 +773,7 @@ describe("W4 — the seats page: the Policy card (R2a: both keys) for the owner 
     await recordAsOwner(w4owner, W, "a", "forbid", "two firms now share this asset");
     try {
       const html = await openW("martin", "a");
-      expect(headOf(card(html, "Policy") as string).words).toBe("duties: forbid · referral: the offering decides · v2 · Martin H. · Change the policy");
+      expect(headOf(card(html, "Policy") as string).words).toBe("duties: forbid · referral: the offering decides · v2 · Martin H. · Change the policy · the report");
       expect(tableIn(html, "Policy").rows.map((row) => row.cells.slice(0, 5))).toEqual([
         ["v2", "forbid", "the offering decides level 1", "Martin H.", '"two firms now share this asset"'],
         ["v1", "permit with warning", "the offering decides level 1", "the platform", '"the default, written by a test"'],
@@ -830,7 +834,7 @@ describe("W4 — the seats page: the Policy card (R2a: both keys) for the owner 
     try {
       const html = await openW("martin", "a", { msg: "policy_recorded", version: "2" });
       expect(headOf(card(html, "Policy") as string).words).toBe(
-        "duties: permit with warning · referral: the policy's grounds — first-time counterparty · above 25,000 units · a sample of one in 20 · v2 · Martin H. · Change the policy",
+        "duties: permit with warning · referral: the policy's grounds — first-time counterparty · above 25,000 units · a sample of one in 20 · v2 · Martin H. · Change the policy · the report",
       );
       expect(tableIn(html, "Policy").rows[0]?.cells.slice(0, 3)).toEqual(["v2", "permit with warning", "the policy's grounds first-time counterparty · above 25,000 units · a sample of one in 20"]);
       expect(words(html)).toContain("Policy recorded — v2: permit with warning · the policy's grounds.");

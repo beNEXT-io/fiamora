@@ -1,17 +1,34 @@
 import type { ReactNode } from "react";
 import { AttestationsCard, AuditCard, ExceptionsCard } from "./audit-cards";
 import { Card } from "./shared";
-import { AUDIT_CARD_WORDS, AUDIT_WORDS, type AttestationRowView, type AuditCardView, type ExceptionRowView, type ToneLine } from "./words";
+import { AUDIT_CARD_WORDS, AUDIT_WORDS, POLICY_REPORT_WORDS, type AttestationRowView, type AuditCardView, type ExceptionRowView, type ToneLine } from "./words";
+
+/** R2a (stop 5 (d)): THE ONE LINE ABOVE THE CARDS — *The policy report: how the referral policy is working out — the report.* — every reader of the tab is one of the report's. */
+function ReportLine({ href }: { href: string }): ReactNode {
+  return (
+    <p className="text-sm">
+      {POLICY_REPORT_WORDS.auditLine}{" "}
+      <a href={href} className="text-neutral-900 underline underline-offset-4">
+        {POLICY_REPORT_WORDS.link}
+      </a>
+      .
+    </p>
+  );
+}
 
 /** The Audit tab as it draws, made on the server so only the reader's words cross (rule 19): the four cards and the two tables — or the one sentence. */
-export type AuditTabView =
+export type AuditTabView = (
   | { tokenised: false }
   | {
       tokenised: true;
       cards: { capTable: AuditCardView; supply: AuditCardView; coverage: AuditCardView; evidence: AuditCardView };
       exceptions: { aside: ToneLine; rows: readonly ({ key: string } & ExceptionRowView)[]; history: readonly string[]; recordHref: string };
       attestations: { aside: ToneLine; rows: readonly ({ key: string } & AttestationRowView)[]; attest: { href: string } | { refusal: string } };
-    };
+    }
+) & {
+  /** R2a (stop 5 (d); F10): the policy report's address — every reader of this tab is one of the report's. */
+  reportHref: string;
+};
 
 /**
  * THE AUDIT TAB (SPEC-0005 C3, with W2's hands; desk chore 8b, §3.4; rulings
@@ -30,14 +47,18 @@ export type AuditTabView =
 export function AuditTab({ view }: { view: AuditTabView }): ReactNode {
   if (!view.tokenised) {
     return (
-      <Card title={AUDIT_CARD_WORDS.cards.capTable}>
-        <p className="text-neutral-600">{AUDIT_WORDS.notTokenised}</p>
-      </Card>
+      <div className="flex flex-col gap-5 text-sm">
+        <ReportLine href={view.reportHref} />
+        <Card title={AUDIT_CARD_WORDS.cards.capTable}>
+          <p className="text-neutral-600">{AUDIT_WORDS.notTokenised}</p>
+        </Card>
+      </div>
     );
   }
   const { cards } = view;
   return (
     <div className="flex flex-col gap-5 text-sm">
+      <ReportLine href={view.reportHref} />
       <div className="grid items-start gap-5 md:grid-cols-2">
         <div className="flex flex-col gap-5">
           <AuditCard card={cards.capTable} />
