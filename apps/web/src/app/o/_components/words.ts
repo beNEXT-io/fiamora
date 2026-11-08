@@ -24,6 +24,8 @@ import type {
   AssetReferral,
   Duties,
   DutiesWarning,
+  ReferralCause,
+  ReferralRecord,
   ReferralSetting,
   AttestationLine,
   AssetSeat,
@@ -553,6 +555,13 @@ export const REFERRAL_WORDS = {
   /** The two number fields' names for a reader that cannot see the box they sit in. */
   thresholdField: "the threshold, in whole units of the asset",
   sampleField: "the sample's size — one subscription in this many",
+  // STOP 4 — THE ROW'S OWN WORDS ON THE QUEUE AND THE CASE: the offering's requirement either way, nothing that held,
+  // and the rules named as the author of a cleared case nobody took.
+  offeringRequires: "the offering requires a mediator",
+  offeringClears: "the offering does not require a mediator",
+  noneHeld: "none of the grounds held",
+  byTheRules: "affirmed by the rules",
+  clearedByTheRules: "cleared by the rules",
 } as const;
 
 /** The Policy card's history: its six columns, in their order (rule 8) — R2a's Referral beside the duties. */
@@ -598,6 +607,37 @@ export function referralPhrase(referral: AssetReferral, exponent: number): strin
   const grounds = referralGroundWords(referral, exponent);
   const setting = REFERRAL_WORDS.setting[referral.setting];
   return grounds.length === 0 ? setting : `${setting} — ${grounds.join(" · ")}`;
+}
+
+/** One cause in words (R2a, stop 4 (a)): *every*, the offering's requirement, or one of the policy's grounds with its number as the version held it. */
+function causeWords(cause: ReferralCause, record: ReferralRecord): string {
+  if (cause === "every") return REFERRAL_WORDS.setting.every;
+  if (cause === "offering") return REFERRAL_WORDS.offeringRequires;
+  const [words] = referralGroundWords({ setting: record.setting, grounds: [cause], threshold: record.threshold, sample: record.sample }, record.exponent);
+  if (words === undefined) throw new Error(`a ground with no words: ${cause}`);
+  return words;
+}
+
+/**
+ * WHAT HELD AND THE VERSION, AS THE ROW RECORDS THEM (R2a, stop 4 (a), (b)) — the Inbox's grounds, the Settlements
+ * tab's lead and the case file's line: *referred: first-time counterparty · above 25,000 units · policy v3*;
+ * *cleared: none of the grounds held · policy v3*; under the offering *referred: the offering requires a mediator ·
+ * policy v1* or *cleared: the offering does not require a mediator · policy v1*; under every *referred: every
+ * subscription to a person · policy v2*. Never recomputed: a later version cannot rewrite why.
+ */
+export function referralRecordWords(outcome: "referred" | "cleared", record: ReferralRecord): string {
+  const policy = `policy v${record.version}`;
+  if (outcome === "referred") return `referred: ${[...record.grounds.map((cause) => causeWords(cause, record)), policy].join(" · ")}`;
+  return `cleared: ${record.setting === "offering" ? REFERRAL_WORDS.offeringClears : REFERRAL_WORDS.noneHeld} · ${policy}`;
+}
+
+/**
+ * THE DECISION CARD'S FIRST LINE FOR A CASE THE RULES DECIDED (R2a, stop 4 (c); addendum 1, F): who, then why —
+ * *cleared by the rules — none of the grounds held (policy v3)*; under the offering *cleared by the rules — the
+ * offering does not require a mediator (policy v1)*.
+ */
+export function clearedByTheRulesLine(record: ReferralRecord): string {
+  return `${REFERRAL_WORDS.clearedByTheRules} — ${record.setting === "offering" ? REFERRAL_WORDS.offeringClears : REFERRAL_WORDS.noneHeld} (policy v${record.version})`;
 }
 
 /** Who a version is by: *the default* for v1 — whoever wrote it — the recorder by name after it, *the platform* for a later version nobody signed (none does). */
@@ -1015,9 +1055,11 @@ function verdictCodes(verdict: CaseVerdict): string {
  * verdict said, if anything has. A settlement raised by others reads the
  * operator's refusal, or that it awaits one. A refusal carries its codes.
  */
-export function groundsWords(row: Pick<MediationRow, "kind" | "verdict" | "referral">): string {
+export function groundsWords(row: Pick<MediationRow, "kind" | "verdict" | "referral" | "record">): string {
   const verdict = row.verdict;
   if (row.kind === "issuance") {
+    // R2a (stop 4 (a)): WHAT HELD AND THE VERSION, from the row — a row from before R2a reads as it did.
+    if (row.referral !== null && row.record !== null) return referralRecordWords(row.referral, row.record);
     if (row.referral === "referred") return MEDIATE_WORDS.referred;
     if (row.referral === "cleared") return MEDIATE_WORDS.cleared;
     if (!verdict) return `${MEDIATE_WORDS.beforeW1} · not yet judged at settlement time`;
@@ -1044,6 +1086,9 @@ export function holderWords(holder: CaseHolder): string {
       return `held by ${holder.by} until ${hhmm(holder.until)} UTC — ${holder.reasonCode === null ? PARTY_WORDS.reason : reasonWords(holder.reasonCode)}`;
     case "hold-expired":
       return `hold expired ${hhmm(holder.expiredAt)} UTC — ${holder.by}`;
+    // R2a (stop 4 (c)): A CLEARED CASE NOBODY TOOK, the engine's affirmation landed — the rules decided it.
+    case "rules":
+      return `decided: ${REFERRAL_WORDS.byTheRules}`;
     case "not-held":
       return MEDIATE_WORDS.notHeld;
   }
@@ -1214,6 +1259,12 @@ function referralWords(referral: CaseReferral): string {
   if (referral.kind === "before-w1") return CASE_WORDS.referralBeforeW1;
   if (referral.kind === "external") return CASE_WORDS.referralExternal;
   const requirement = referral.requirement;
+  if (referral.record) {
+    // R2a (stop 4 (b)): THE ROW'S OWN WORDS — and the issuer's pin kept where the offering decided.
+    const line = referralRecordWords(referral.kind, referral.record);
+    const pin = referral.record.setting === "offering" && requirement.kind !== "before-w1" ? requirement.pin : null;
+    return pin ? `${line} — pinned at publication by ${pin.by} (issuer), ${clock(pin.at)}` : line;
+  }
   if (requirement.kind === "before-w1") return `cleared: ${referral.offering} does not require a mediator (before W1)`;
   const pinned = requirement.pin ? ` — pinned at publication by ${requirement.pin.by} (issuer), ${clock(requirement.pin.at)}` : "";
   return referral.kind === "referred"
@@ -2900,9 +2951,12 @@ export function verdictCell(row: MediationRow, reader: SettlementsReader): ToneL
   // A CLEARED CASE A PERSON HAS TAKEN (chain chore 4; addendum 1, D) — held, its hold lapsed, or decided — reads as a
   // referred one does, under its own lead: it is a person's now, and the engine yields to them. One nobody touched
   // stays the engine's, as before.
-  const taken = row.referral === "cleared" && row.holder.kind !== "not-held";
+  // TAKEN BY A PERSON — decided, held, its hold lapsed — never the rules' (R2a): the engine's landing is no hand.
+  const taken = row.referral === "cleared" && (row.holder.kind === "decided" || row.holder.kind === "held" || row.holder.kind === "hold-expired");
   if (row.referral === "referred" || taken) {
-    const lead = row.referral === "referred" ? "referred" : "cleared";
+    const outcome = row.referral === "referred" ? "referred" : "cleared";
+    // R2a (stop 4 (a)): THE LEAD IS WHAT HELD AND THE VERSION, from the row — a row from before R2a leads as it did.
+    const lead = row.record ? referralRecordWords(outcome, row.record) : outcome;
     const holder = row.holder;
     if (holder.kind === "decided") {
       // WITHHELD FROM A PARTY before it left `platform`: the reason is null, and the party's sentence stands in for the grounds.
@@ -2920,13 +2974,19 @@ export function verdictCell(row: MediationRow, reader: SettlementsReader): ToneL
     const whose = reader.mediates ? VERDICT_WORDS.awaitingYours : VERDICT_WORDS.awaitingMediator;
     const tone = reader.mediates ? "amber" : "plain";
     if (holder.kind === "hold-expired") {
-      // A REFERRED case's expired hold leads with the hold, as 8a wrote it; a cleared one keeps its lead before it.
+      // A REFERRED case's expired hold leads with the hold, as 8a wrote it; a cleared one keeps its lead before it —
+      // and since R2a, a row that records what held keeps that lead too.
       const expired = `hold expired ${hhmm(holder.expiredAt)} UTC — ${holder.by} · ${whose}`;
-      return { text: lead === "referred" ? expired : `${lead} — ${expired}`, tone };
+      return { text: outcome === "referred" && !row.record ? expired : `${lead} — ${expired}`, tone };
     }
     return { text: `${lead} — ${whose}`, tone };
   }
-  if (row.referral === "cleared") return { text: VERDICT_WORDS.cleared, tone: "plain" };
+  if (row.referral === "cleared") {
+    // R2a (stop 4 (a), (c)): what held and the version, from the row — and THE RULES NAMED as the author once the
+    // engine's affirmation landed. A row from before R2a keeps its words, with the author after them.
+    const lead = row.record ? referralRecordWords("cleared", row.record) : VERDICT_WORDS.cleared;
+    return { text: row.holder.kind === "rules" ? `${lead} — decided: ${REFERRAL_WORDS.byTheRules}` : lead, tone: "plain" };
+  }
   if (!verdict) return { text: VERDICT_WORDS.notJudged, tone: "plain" };
   if (verdict.action === "INVEST" && verdict.allowed) return { text: VERDICT_WORDS.orderTime, tone: "plain" };
   return { text: verdict.allowed ? VERDICT_WORDS.settlementAllowed : `${VERDICT_WORDS.settlementRefused} · ${verdictCodes(verdict)}`, tone: "plain" };
@@ -3044,8 +3104,19 @@ function holdHolderOf(file: CaseFile): CaseHolder {
   return { kind: "not-held" };
 }
 
-/** The decision's lines, as the case file said them, the first without its label: a person's, a referred case's none yet, the engine's or the operator's. */
+/**
+ * The decision's lines, as the case file said them, the first without its label: a person's, a referred case's none
+ * yet, the engine's or the operator's — and since R2a (stop 4 (c); the reading's F4), for a cleared case NOBODY TOOK
+ * (no decision row, no hold) whose row records what held, the rules named first: who, then why; the lines follow.
+ */
 function decisionValueLines(file: CaseFile): (string | ToneLine)[] {
+  const lines = decisionLinesAsBefore(file);
+  const byTheRules = !file.personDecision && file.referral.kind === "cleared" && file.referral.record !== null && file.holds.length === 0;
+  return byTheRules && file.referral.kind === "cleared" && file.referral.record ? [clearedByTheRulesLine(file.referral.record), ...lines] : lines;
+}
+
+/** The decision's lines before R2a named the rules — `decisionValueLines`' body, unchanged. */
+function decisionLinesAsBefore(file: CaseFile): (string | ToneLine)[] {
   if (file.personDecision) {
     const [first = "", ...rest] = decisionLines(file.personDecision, file.completion);
     return [first === PARTY_WORDS.decision ? afterLabel(first, "decision: ") : afterLabel(first, "decision recorded: "), ...rest];

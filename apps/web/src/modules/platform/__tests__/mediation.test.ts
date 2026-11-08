@@ -170,6 +170,8 @@ describe("the Mediate tab's reads — the queue by seat (M-1) and the case file 
       clock: "ours",
       // W1 (commit 6, declared): a case born before W1 has no referral row, and nobody has it.
       referral: null,
+      // R2a: no referral row, so no record of what held.
+      record: null,
       holder: { kind: "not-held" },
       // ADDENDUM 3 (#8, declared): no viewer named, so no row is a party's.
       party: false,

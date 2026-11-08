@@ -1407,7 +1407,9 @@ export interface MediationRow {
   clock: RaisedClock;
   /** What the offering's requirement said at acceptance (W1): null for one born before W1, or raised by others. */
   referral: "cleared" | "referred" | null;
-  /** Who has the case (W1): decided by, held by, a hold expired, or nobody. */
+  /** R2a: what held and the version, as the row records them — null before R2a, raised by others, or for a party. */
+  record: ReferralRecord | null;
+  /** Who has the case (W1): decided by, held by, a hold expired, the rules (R2a), or nobody. */
   holder: CaseHolder;
   /** The viewer is the investor behind the order (addendum 3, #8): the row carries no grounds. */
   party: boolean;
@@ -1423,6 +1425,9 @@ export type CaseHolder =
   | { kind: "decided"; act: "affirm" | "refuse"; by: string; reasonCode: string | null }
   | { kind: "held"; by: string; until: Date; reasonCode: string | null }
   | { kind: "hold-expired"; by: string; expiredAt: Date }
+  // R2a (stop 4 (c); the reading's F4, F11): A CLEARED CASE NOBODY TOOK, whose engine affirmation has landed — the
+  // rules decided it. Never where a decision row or a hold stands; never told to a party.
+  | { kind: "rules" }
   | { kind: "not-held" };
 
 /**
@@ -1432,19 +1437,31 @@ export type CaseHolder =
 export type ReferralCause = "every" | "offering" | ReferralGround;
 
 /**
- * The requirement as it spoke for one case (W1) — and since R2a what held and the version it was judged under, with
- * that version's two numbers for the words (*above 25,000 units*). `policyVersion` null is a row from before R2a,
- * read as level 1: the offering's requirement, no grounds recorded.
+ * A REFERRAL ROW'S RECORD (R2a, stop 4) — what held and the version it was judged under, as the row records them,
+ * with that version's setting and two numbers and the asset's exponent the threshold is counted in (I-13): what the
+ * words need to say *referred: first-time counterparty · above 25,000 units · policy v3* and never recompute it.
+ */
+export interface ReferralRecord {
+  setting: ReferralSetting;
+  grounds: readonly ReferralCause[];
+  version: number;
+  threshold: bigint | null;
+  sample: number | null;
+  exponent: number;
+}
+
+/**
+ * The requirement as it spoke for one case (W1) — and since R2a what held and the version it was judged under
+ * (`record`: the grounds, the version, its setting and numbers). `record` null is a row from before R2a, read as level
+ * 1 — the offering's requirement, no grounds recorded — or a party's own case, whose grounds are withheld (addendum 3,
+ * #8's rule).
  */
 export type CaseReferral =
   | {
       kind: "referred" | "cleared";
       offering: string;
       requirement: OfferingRequirement;
-      grounds: readonly ReferralCause[];
-      policyVersion: number | null;
-      threshold: bigint | null;
-      sample: number | null;
+      record: ReferralRecord | null;
     }
   | { kind: "before-w1" }
   | { kind: "external" };
@@ -1804,7 +1821,7 @@ async function deskFacts(tenantId: string, settlements: readonly AssetSettlement
               id: referrals.id, orderId: referrals.orderId, offeringId: referrals.offeringId, outcome: referrals.outcome,
               // R2a: WHAT HELD AND THE VERSION, with that version's two numbers — by the row's own key, never the asset's latest.
               grounds: referrals.grounds, policyVersion: referrals.policyVersion,
-              threshold: assetPolicies.referralThreshold, sample: assetPolicies.referralSample,
+              setting: assetPolicies.referral, threshold: assetPolicies.referralThreshold, sample: assetPolicies.referralSample,
             })
             .from(referrals)
             .leftJoin(
@@ -1850,6 +1867,11 @@ async function deskFacts(tenantId: string, settlements: readonly AssetSettlement
   };
   return {
     referralOf: new Map(read.referrals.map((row) => [row.orderId, row])),
+    // R2a: A ROW'S RECORD, at the exponent its asset counts in — null for a row from before R2a.
+    recordOf: (row: (typeof read.referrals)[number], exponent: number): ReferralRecord | null =>
+      row.policyVersion === null || row.setting === null
+        ? null
+        : { setting: row.setting, grounds: referralCausesOf(row.grounds), version: row.policyVersion, threshold: row.threshold, sample: row.sample, exponent },
     holdsOf: (settlementId: string) => read.holds.filter((row) => row.settlementId === settlementId),
     decisionOf: new Map(read.decisions.map((row) => [row.settlementId, row])),
     named,
@@ -2087,13 +2109,24 @@ async function queueRowsOf(
   settlements: readonly AssetSettlementView[],
   viewerUserId: string | null,
 ): Promise<{ rows: MediationRow[]; mine: Set<string> }> {
-  const [names, verdicts, facts, mine] = await Promise.all([
+  const [names, verdicts, facts, mine, exponent] = await Promise.all([
     caseNames(scope.tenantId, scope.assetId, settlements),
     decidingVerdicts(scope.tenantId, settlements),
     deskFacts(scope.tenantId, settlements),
     viewerParticipations(scope.tenantId, viewerUserId),
+    tokenExponentOf(scope.tenantId, scope.assetId),
   ]);
   const now = new Date();
+  // R2a (stop 4 (c); F11): THE ENGINE'S AFFIRMATIONS THAT LANDED, for every cleared case of ours carrying its birth
+  // verdict — one read for the page, never one per row.
+  const landed = await new ChainSeam().mediationsLanded(
+    scope.tenantId,
+    settlements.flatMap((settlement) =>
+      settlement.origin === "platform" && settlement.orderId !== null && settlement.verdictId !== null && facts.referralOf.get(settlement.orderId)?.outcome === "cleared"
+        ? [{ settlementId: settlement.id, verdictId: settlement.verdictId }]
+        : [],
+    ),
+  );
 
   const rows = settlements.map((settlement): MediationRow => {
     const { at, clock } = raisedClock(settlement.raisedAt, settlement.createdAt);
@@ -2102,6 +2135,8 @@ async function queueRowsOf(
     const party =
       viewerUserId !== null &&
       ((settlement.orderId !== null && names.orders.get(settlement.orderId)?.userId === viewerUserId) || onTheirLegs(settlement, mine));
+    const referralRow = settlement.orderId ? facts.referralOf.get(settlement.orderId) : undefined;
+    const held = holderOf(settlement.id, facts, now, party);
     const common = {
       settlementId: settlement.id,
       state: settlement.domainState,
@@ -2109,8 +2144,11 @@ async function queueRowsOf(
       raisedAt: at,
       clock,
       // THE REQUIREMENT AS IT SPOKE, read from its row rather than inferred (W1).
-      referral: settlement.orderId ? (facts.referralOf.get(settlement.orderId)?.outcome ?? null) : null,
-      holder: holderOf(settlement.id, facts, now, party),
+      referral: referralRow?.outcome ?? null,
+      // R2a: WHAT HELD AND THE VERSION — never a party's: the grounds are about them (addendum 3, #8's rule).
+      record: referralRow && !party ? facts.recordOf(referralRow, exponent) : null,
+      // R2a: THE RULES DECIDED A CLEARED CASE NOBODY TOOK, once the engine's affirmation landed (F4) — never told to a party.
+      holder: held.kind === "not-held" && !party && landed.has(settlement.id) ? ({ kind: "rules" } as const) : held,
       party,
     };
     if (settlement.origin === "platform") {
@@ -2353,11 +2391,9 @@ export async function readCaseFile(
         kind: referralRow.outcome,
         offering: offered.name,
         requirement: requirementOf(offered, pins.get(referralRow.offeringId) ?? null),
-        // R2a: WHAT HELD, AS THE ROW RECORDS IT — never recomputed, so a later version cannot rewrite why.
-        grounds: referralCausesOf(referralRow.grounds),
-        policyVersion: referralRow.policyVersion,
-        threshold: referralRow.threshold,
-        sample: referralRow.sample,
+        // R2a: WHAT HELD, AS THE ROW RECORDS IT — never recomputed, so a later version cannot rewrite why; never a
+        // party's (addendum 3, #8's rule), whose own case reads the words from before R2a.
+        record: party ? null : facts.recordOf(referralRow, await tokenExponentOf(scope.tenantId, scope.assetId)),
       };
     }
 

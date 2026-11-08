@@ -157,4 +157,34 @@ describe.runIf(UNDER_GATE)("ChainSeam.mediateJobFor — the live row is the job,
     );
     expect(read).toEqual({ job: null, history: [] });
   });
+
+  /**
+   * SPEC-0005 R2a (stop 4 (c); the reading's F11) — THE ENGINE'S LANDINGS IN ONE READ: `mediationsLanded` answers,
+   * for a page of cases, which settlements' `mediate` under `<settlement>:<verdict>` is DONE — a queued or failed row
+   * is no landing, a done job under another verdict on the same settlement is no part of the pair asked, and another
+   * tenant reads nothing.
+   */
+  it("R2a: mediationsLanded — the done ones among the pairs asked, in one read; queued, failed, none and another verdict's done job are not", async () => {
+    await ready();
+    // THE DECOY: a done job on sAffirmedFailed under ANOTHER verdict — its order's — beside the world's failed one under its decision's.
+    const orderVerdict = D.orders.oAffirmedFailed.verdict;
+    await owner.query(
+      `insert into chain_jobs (tenant_id, kind, domain_ref, params, state, settlement_id, attempts, created_at)
+       values ($1, 'mediate', $2, $3::jsonb, 'done', $4, 1, now())`,
+      [H, `${S.sAffirmedFailed.id}:${orderVerdict}`, JSON.stringify({ verdictId: orderVerdict, outcome: "approved" }), S.sAffirmedFailed.id],
+    );
+    const asked = [
+      { settlementId: S.sAffirmed.id, verdictId: D.verdicts.vDecideAffirmed.id },
+      { settlementId: S.sRefusedOwed.id, verdictId: D.verdicts.vDecideRefusedOwed.id },
+      { settlementId: S.sAffirmedQueued.id, verdictId: D.verdicts.vDecideAffirmedQueued.id },
+      { settlementId: S.sAffirmedFailed.id, verdictId: D.verdicts.vDecideAffirmedFailed.id },
+      { settlementId: S.sAffirmedUnraised.id, verdictId: D.verdicts.vDecideAffirmedUnraised.id },
+    ];
+    expect([...(await seam.mediationsLanded(H, asked))].sort()).toEqual([S.sAffirmed.id, S.sRefusedOwed.id].sort());
+    // UNDER ITS OWN VERDICT, the decoy's done job is a landing.
+    expect([...(await seam.mediationsLanded(H, [{ settlementId: S.sAffirmedFailed.id, verdictId: orderVerdict }]))]).toEqual([S.sAffirmedFailed.id]);
+    // ANOTHER TENANT, and nothing asked: nothing.
+    expect(await seam.mediationsLanded(W.tenants.abc.id, asked)).toEqual(new Set());
+    expect(await seam.mediationsLanded(H, [])).toEqual(new Set());
+  });
 });

@@ -39,7 +39,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { ChainPanelView, ServiceHealth, ServiceObservation } from "@/modules/chain";
-import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVerdict, InboxRow, InboxStranger, IngestedForRefusal, JudgedExternal, MediationRow, OfferingRequirement, OperatorOrder, StripInvitation, StripRevoked, StripSeat } from "@/modules/platform";
+import type { AssetOffering, AssetSeat, AssetTab, CaseDecision, CaseFile, CaseVerdict, InboxRow, InboxStranger, IngestedForRefusal, JudgedExternal, MediationRow, OfferingRequirement, OperatorOrder, ReferralRecord, StripInvitation, StripRevoked, StripSeat } from "@/modules/platform";
 // DESK CHORE 8b: the audit's facts, as the tree's read carries them.
 import type { AttestationLine, AuditCoverageRow, AuditException, AuditHolder, AuditHolderParty, AuditRefusalRow, AuditView, ExceptionRow, ExceptionStatus } from "@/modules/platform";
 import { AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, tabsFor } from "@/modules/platform";
@@ -102,6 +102,10 @@ import {
   referralCell,
   referralGroundWords,
   referralPhrase,
+  referralRecordWords,
+  clearedByTheRulesLine,
+  groundsWords,
+  holderWords,
   seatsCardDuties,
   ACT_MESSAGES,
   ACTS_BY_STATUS,
@@ -1397,6 +1401,8 @@ const queueRow = (over: Partial<MediationRow> = {}): MediationRow => ({
   raisedAt: utc(2026, 10, 2, 9, 0),
   clock: "chain",
   referral: "referred",
+  // R2a: A ROW FROM BEFORE R2a — no record; R2a's words are pinned with one beside it.
+  record: null,
   holder: { kind: "not-held" },
   party: false,
   ...over,
@@ -1665,7 +1671,7 @@ const caseFile = (over: Partial<CaseFile> = {}): CaseFile => ({
     offering: "Walkthrough Series 2",
     requirement: { kind: "required", reason: "this offering's regime requires a review of every subscription", pin: { by: "Martin H.", at: utc(2026, 9, 29, 10, 39) } },
     // A ROW FROM BEFORE R2a: no grounds, no version — today's words (R2a's are pinned beside them).
-    grounds: [], policyVersion: null, threshold: null, sample: null,
+    record: null,
   },
   holds: [],
   personDecision: null,
@@ -1901,7 +1907,7 @@ describe("desk chore 8a — the case page (§3.2, §3.9; addendum 1, A3; the rea
       key: "act",
       lines: ["before W1 — not a person's: the engine's where it carries a verdict, the operator's recovery where it carries none"],
     });
-    const cleared = { kind: "cleared", offering: "Walkthrough Series 1", requirement: { kind: "not-required", reason: "no review", pin: null }, grounds: [], policyVersion: null, threshold: null, sample: null } as const;
+    const cleared = { kind: "cleared", offering: "Walkthrough Series 1", requirement: { kind: "not-required", reason: "no review", pin: null }, record: null } as const;
     // CHAIN CHORE 4 (ruling 9.4; the order §0.8): A CLEARED CASE WITH ITS ACT OPEN says whose it is, last, where the
     // retired refusal stood — and one the engine has in flight says that, in the gate's sentence.
     expect(decisionCardRows(caseFile({ referral: cleared })).at(-1)).toEqual({
@@ -1919,7 +1925,7 @@ describe("desk chore 8a — the case page (§3.2, §3.9; addendum 1, A3; the rea
   });
 
   it("decisionCardRows — the decision line on a cleared case follows the hand (chain chore 4; addendum 2, D — R-52): held, lapsed, decided", () => {
-    const cleared = { kind: "cleared", offering: "Riverside Loan Notes — Series 3", requirement: { kind: "not-required", reason: "no review", pin: null }, grounds: [], policyVersion: null, threshold: null, sample: null } as const;
+    const cleared = { kind: "cleared", offering: "Riverside Loan Notes — Series 3", requirement: { kind: "not-required", reason: "no review", pin: null }, record: null } as const;
     const engine = { referral: cleared, decision: verdict8({ action: "INVEST" }) };
     const decision = (over: Partial<CaseFile>) => decisionCardRows(caseFile({ ...engine, ...over })).find((row) => row.key === "decision")?.lines;
     const hold = (status: CaseFile["holds"][number]["status"], until: Date): CaseFile["holds"][number] => ({
@@ -3119,6 +3125,89 @@ describe("R2a — the referral's words, by name: the four settings, the grounds,
     expect(referralCell({ setting: "every", grounds: [], threshold: null, sample: null }, 0)).toEqual({ lines: ["every subscription to a person"], beneath: ["level 0"] });
     expect(policyFacts(v3)).toBe("In force: duties: permit with warning · referral: the policy's grounds · v3 · Martin H. · 7 Nov 2026, 17:40 UTC");
     expect(policyRecordedBanner(v3)).toBe("Policy recorded — v3: permit with warning · the policy's grounds.");
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * SPEC-0005 R2a — THE WORDS ON THE QUEUE AND THE CASE, BY NAME (stop 4;
+ * drawings 3 and 4; addendum 1, D, F). Spelled here, the contract.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("R2a — the words on the queue and the case, by name: what held and the version, the rules named as the author", () => {
+  const grounds: ReferralRecord = { setting: "grounds", grounds: ["first-time", "threshold"], version: 3, threshold: 25_000n, sample: null, exponent: 0 };
+  const noneHeld: ReferralRecord = { ...grounds, grounds: [] };
+  const offering: ReferralRecord = { setting: "offering", grounds: ["offering"], version: 1, threshold: null, sample: null, exponent: 0 };
+  const every: ReferralRecord = { setting: "every", grounds: ["every"], version: 2, threshold: null, sample: null, exponent: 0 };
+  const clearedRow = (over: Partial<MediationRow> = {}) => queueRow({ referral: "cleared", verdict: verdict8({ action: "INVEST" }), ...over });
+
+  it("the record's words — the order's five forms, word for word; the sample and the finding beside them", () => {
+    expect(referralRecordWords("referred", grounds)).toBe("referred: first-time counterparty · above 25,000 units · policy v3");
+    expect(referralRecordWords("cleared", noneHeld)).toBe("cleared: none of the grounds held · policy v3");
+    expect(referralRecordWords("referred", offering)).toBe("referred: the offering requires a mediator · policy v1");
+    expect(referralRecordWords("cleared", { ...offering, grounds: [] })).toBe("cleared: the offering does not require a mediator · policy v1");
+    expect(referralRecordWords("referred", every)).toBe("referred: every subscription to a person · policy v2");
+    expect(referralRecordWords("referred", { ...grounds, grounds: ["sample", "exception"], sample: 20 })).toBe(
+      "referred: a sample of one in 20 · an open finding on the asset (recorded by an auditor) · policy v3",
+    );
+  });
+
+  it("the decision card's first line for a case the rules decided — who, then why (addendum 1, F's offering line)", () => {
+    expect(clearedByTheRulesLine(noneHeld)).toBe("cleared by the rules — none of the grounds held (policy v3)");
+    expect(clearedByTheRulesLine({ ...offering, grounds: [] })).toBe("cleared by the rules — the offering does not require a mediator (policy v1)");
+  });
+
+  it("the Inbox's grounds and holder: the row's own words where it records them, today's where it does not; the rules as the author", () => {
+    expect(groundsWords(queueRow({ record: grounds }))).toBe("referred: first-time counterparty · above 25,000 units · policy v3");
+    expect(groundsWords(clearedRow({ record: noneHeld }))).toBe("cleared: none of the grounds held · policy v3");
+    expect(groundsWords(queueRow()), "a row from before R2a").toBe("referred: the offering requires a mediator");
+    expect(holderWords({ kind: "rules" })).toBe("decided: affirmed by the rules");
+  });
+
+  it.each([
+    ["referred, nobody has it, to its mediator — amber, led by what held", queueRow({ record: grounds }), MEDIATOR, "referred: first-time counterparty · above 25,000 units · policy v3 — awaiting your decision", "amber"],
+    ["referred, its hold lapsed — the lead kept, where the row records it", queueRow({ record: grounds, holder: { kind: "hold-expired", by: "Priya S.", expiredAt: AT_14 } }), MEDIATOR, "referred: first-time counterparty · above 25,000 units · policy v3 — hold expired 14:00 UTC — Priya S. · awaiting your decision", "amber"],
+    ["referred, its hold lapsed, from before R2a — the hold leads, as 8a wrote it", queueRow({ holder: { kind: "hold-expired", by: "Priya S.", expiredAt: AT_14 } }), MEDIATOR, "hold expired 14:00 UTC — Priya S. · awaiting your decision", "amber"],
+    ["cleared, nobody took it, the engine not landed", clearedRow({ record: noneHeld }), MEDIATOR, "cleared: none of the grounds held · policy v3", "plain"],
+    ["cleared, the engine's affirmation landed — the rules named", clearedRow({ record: noneHeld, holder: { kind: "rules" } }), MEDIATOR, "cleared: none of the grounds held · policy v3 — decided: affirmed by the rules", "plain"],
+    ["cleared under the offering, landed", clearedRow({ record: { ...offering, grounds: [] }, holder: { kind: "rules" } }), AUDITOR, "cleared: the offering does not require a mediator · policy v1 — decided: affirmed by the rules", "plain"],
+    ["cleared from before R2a, landed — today's words, the author after", clearedRow({ holder: { kind: "rules" } }), MEDIATOR, "cleared — the offering does not require a mediator — decided: affirmed by the rules", "plain"],
+    ["cleared and taken by a person — the person's, under the row's lead", clearedRow({ record: noneHeld, holder: { kind: "held", by: "Priya S.", until: AT_14, reasonCode: "HOLD_AWAITING_DOCUMENTS" } }), MEDIATOR, "cleared: none of the grounds held · policy v3 — held by Priya S. until 14:00 UTC — awaiting documents", "plain"],
+  ] as const)("the Settlements tab's Verdict cell: %s", (_, row, reader, text, tone) => {
+    expect(verdictCell(row, reader)).toEqual({ text, tone });
+  });
+
+  it("the case file's line: the record's words — the issuer's pin kept where the offering decided, none under the grounds", () => {
+    const referral = (record: ReferralRecord, kind: "referred" | "cleared" = "referred") =>
+      caseCardRows(
+        caseFile({
+          referral: {
+            kind,
+            offering: "Walkthrough Series 2",
+            requirement: { kind: "required", reason: "this offering's regime requires a review of every subscription", pin: { by: "Martin H.", at: utc(2026, 9, 29, 10, 39) } },
+            record,
+          },
+        }),
+      ).find((row) => row.key === "referral")?.lines;
+    expect(referral(offering)).toEqual(["referred: the offering requires a mediator · policy v1 — pinned at publication by Martin H. (issuer), 29 Sep 2026, 10:39 UTC"]);
+    expect(referral(grounds)).toEqual(["referred: first-time counterparty · above 25,000 units · policy v3"]);
+    expect(referral(noneHeld, "cleared")).toEqual(["cleared: none of the grounds held · policy v3"]);
+  });
+
+  it("the decision card leads with the rules only for a cleared case nobody took that records what held — never with a hold, a person's decision, or a row from before R2a (F4)", () => {
+    const cleared = (over: Partial<CaseFile> = {}) =>
+      caseFile({
+        referral: { kind: "cleared", offering: "Walkthrough Series 1", requirement: { kind: "not-required", reason: "no review", pin: null }, record: noneHeld },
+        decision: verdict8({ action: "INVEST" }),
+        ...over,
+      });
+    const first = (file: CaseFile) => { const line = decisionCardRows(file)[0]?.lines[0]; return typeof line === "string" ? line : line?.text; };
+    expect(first(cleared())).toBe("cleared by the rules — none of the grounds held (policy v3)");
+    expect(decisionCardRows(cleared())[0]?.lines.length, "the lines that were there follow").toBeGreaterThan(1);
+    const hold = { by: "Priya S.", reasonCode: "HOLD_AWAITING_DOCUMENTS", note: null, from: AT_14, until: AT_14, status: "expired" as const, endedAt: null };
+    expect(first(cleared({ holds: [hold] })), "a person took it by a hold").not.toMatch(/by the rules/);
+    expect(first(cleared({ referral: { kind: "cleared", offering: "Walkthrough Series 1", requirement: { kind: "not-required", reason: "no review", pin: null }, record: null } })), "from before R2a").not.toMatch(
+      /by the rules/,
+    );
+    expect(first(caseFile({ referral: { ...caseFile().referral, kind: "referred" } as CaseFile["referral"] })), "a referred case").not.toMatch(/by the rules/);
   });
 });
 
