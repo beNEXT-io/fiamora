@@ -1425,9 +1425,27 @@ export type CaseHolder =
   | { kind: "hold-expired"; by: string; expiredAt: Date }
   | { kind: "not-held" };
 
-/** The requirement as it spoke for one case (W1). */
+/**
+ * WHAT A REFERRAL ROW RECORDS AS HAVING HELD (SPEC-0005 R2a, stop 3): *every*, the *offering*'s requirement, or each of
+ * the policy's grounds that held. `referrals_grounds_known` says the same.
+ */
+export type ReferralCause = "every" | "offering" | ReferralGround;
+
+/**
+ * The requirement as it spoke for one case (W1) — and since R2a what held and the version it was judged under, with
+ * that version's two numbers for the words (*above 25,000 units*). `policyVersion` null is a row from before R2a,
+ * read as level 1: the offering's requirement, no grounds recorded.
+ */
 export type CaseReferral =
-  | { kind: "referred" | "cleared"; offering: string; requirement: OfferingRequirement }
+  | {
+      kind: "referred" | "cleared";
+      offering: string;
+      requirement: OfferingRequirement;
+      grounds: readonly ReferralCause[];
+      policyVersion: number | null;
+      threshold: bigint | null;
+      sample: number | null;
+    }
   | { kind: "before-w1" }
   | { kind: "external" };
 
@@ -1782,8 +1800,21 @@ async function deskFacts(tenantId: string, settlements: readonly AssetSettlement
       orderIds.length === 0
         ? []
         : await tx
-            .select({ id: referrals.id, orderId: referrals.orderId, offeringId: referrals.offeringId, outcome: referrals.outcome })
+            .select({
+              id: referrals.id, orderId: referrals.orderId, offeringId: referrals.offeringId, outcome: referrals.outcome,
+              // R2a: WHAT HELD AND THE VERSION, with that version's two numbers — by the row's own key, never the asset's latest.
+              grounds: referrals.grounds, policyVersion: referrals.policyVersion,
+              threshold: assetPolicies.referralThreshold, sample: assetPolicies.referralSample,
+            })
             .from(referrals)
+            .leftJoin(
+              assetPolicies,
+              and(
+                eq(assetPolicies.tenantId, referrals.tenantId),
+                eq(assetPolicies.assetId, referrals.policyAssetId),
+                eq(assetPolicies.version, referrals.policyVersion),
+              ),
+            )
             .where(inArray(referrals.orderId, orderIds)),
     holds:
       ids.length === 0
@@ -2318,7 +2349,16 @@ export async function readCaseFile(
       );
       if (!offered) throw new Error(`referral ${referralRow.id} names an offering this tenant does not hold`);
       const pins = await requirementPins(scope.tenantId, offered.mediatorRequirementReason === null ? [] : [referralRow.offeringId]);
-      referral = { kind: referralRow.outcome, offering: offered.name, requirement: requirementOf(offered, pins.get(referralRow.offeringId) ?? null) };
+      referral = {
+        kind: referralRow.outcome,
+        offering: offered.name,
+        requirement: requirementOf(offered, pins.get(referralRow.offeringId) ?? null),
+        // R2a: WHAT HELD, AS THE ROW RECORDS IT — never recomputed, so a later version cannot rewrite why.
+        grounds: referralCausesOf(referralRow.grounds),
+        policyVersion: referralRow.policyVersion,
+        threshold: referralRow.threshold,
+        sample: referralRow.sample,
+      };
     }
 
     // R-21 — THE PROVISIONAL READING (W2 §4.11): on a referred case with no
@@ -7314,55 +7354,167 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
 /* ------------------------------------------------------------------ */
 
 /**
- * THE REQUIREMENT AT ACCEPTANCE — SPEC-0005 W1 (the brief's decisions; §10 as
- * amended by erratum 0.2.7).
+ * THE SAMPLE'S PICK (SPEC-0005 R2a, stop 3; the reading's F8, addendum 1, E): an order is in a one-in-N sample when the
+ * last eight hex digits of its id, read as an unsigned whole number, divide by N. Order ids are random v4 uuids
+ * (`gen_random_uuid`), so the pick is even; it is a function of the id alone, so a heal picks as the first pass did,
+ * and nothing reads it again — the report reads the row's grounds, never this.
+ */
+export function sampled(orderId: string, n: number): boolean {
+  const tail = orderId.replaceAll("-", "").slice(-8);
+  if (!/^[0-9a-f]{8}$/i.test(tail)) throw new Error(`sampled: ${orderId} is not an order's id`);
+  if (!Number.isSafeInteger(n) || n < 2) throw new Error(`sampled: one in ${n} is not a sample`);
+  return Number.parseInt(tail, 16) % n === 0;
+}
+
+/**
+ * WHAT THE POLICY IN FORCE MAKES OF ONE ACCEPTED ORDER (R2a, stop 3) — pure, given the facts that held at acceptance:
+ * *every* refers it (`every`); the *offering* decides by its own requirement (`offering`, or nothing); the policy's
+ * grounds — and the agent's setting, which in R2a evaluates as the grounds and in R2b says who decides — refer it by
+ * every ticked ground that held, in `REFERRAL_GROUNDS`' order: a first-time counterparty; more units than the
+ * threshold (equal is not above); the sample's pick; an open finding on the asset. Nothing held is cleared.
+ */
+export function referralCauses(
+  policy: AssetReferral,
+  facts: { mediatorRequired: boolean; orderId: string; tokens: bigint; firstTime: boolean; openFinding: boolean },
+): ReferralCause[] {
+  if (policy.setting === "every") return ["every"];
+  if (policy.setting === "offering") return facts.mediatorRequired ? ["offering"] : [];
+  return policy.grounds.filter((ground) => {
+    if (ground === "first-time") return facts.firstTime;
+    if (ground === "threshold") return policy.threshold !== null && facts.tokens > policy.threshold;
+    if (ground === "sample") return policy.sample !== null && sampled(facts.orderId, policy.sample);
+    return facts.openFinding;
+  });
+}
+
+/** A row's grounds as the type knows them — the CHECK admits nothing else, so anything else is a broken row, and loud. */
+function referralCausesOf(stored: readonly string[]): ReferralCause[] {
+  const known: readonly string[] = ["every", "offering", ...REFERRAL_GROUNDS];
+  for (const ground of stored) if (!known.includes(ground)) throw new Error(`a referral records a ground nobody declared: ${ground}`);
+  return stored as ReferralCause[];
+}
+
+/**
+ * THE REQUIREMENT AT ACCEPTANCE — SPEC-0005 W1 (the brief's decisions; §10 as amended by erratum 0.2.7) — AND SINCE
+ * R2a THE ASSET'S REFERRAL POLICY (stop 3; addendum 1, B, E).
  *
- * An accepted order is REFERRED when the offering it was placed under requires
- * a mediator, and CLEARED otherwise — an offering published before W1 states
- * no requirement and clears. One row per evaluation, keyed on the ORDER: the
- * gateway births the settlement minutes after this speaks, so the row cannot
- * name it, and the queue resolves order → settlement as it already does.
+ * The policy in force decides: *every* subscription to a person refers the order; *the offering decides* — W1's, every
+ * asset's v1 — refers it when the offering it was placed under requires a mediator, and clears it otherwise (an
+ * offering published before W1 states no requirement and clears); *the policy's grounds* refer it when any ticked
+ * ground held (`referralCauses`). The row records what held and the version — `policy_asset_id` the offering's own
+ * asset, never another's (the reading's F9: the key proves the version exists, this proves whose it is). One row per
+ * evaluation, keyed on the ORDER: the gateway births the settlement minutes after this speaks, so the row cannot name
+ * it, and the queue resolves order → settlement as it already does.
  *
- * IDEMPOTENT ON THE ORDER. The first pass writes the row; the heal reads it
- * back, and writes it only where the first pass died before it did — so one
- * order is evaluated once, whatever retries follow. What the row says is the
- * authority for the raise: cleared, the order's verdict rides; referred, none.
+ * AS AT THE ORDER'S ACCEPTANCE (the reading's F5): the version in force is the highest recorded at or before the
+ * order's `decided_at`; a finding is open by its latest row at or before it; an earlier order counts against
+ * *first-time* only if it was decided by then. Each is asked in SQL against the order's own row, at the database's
+ * precision, inside this one transaction — so a heal that writes the row late says what the first pass would have.
+ * `decided_at` is the app's clock and a version's `created_at` the database's, as everywhere the house compares the
+ * two: within their skew the edge is either side.
  *
- * A referral is recorded on the order's stream (`SettlementReferred`), keyed
- * so the heal adds none. A cleared one is not an event: the order's own
- * `OrderAccepted` already says everything a cleared order did.
+ * IDEMPOTENT ON THE ORDER. The row that stands is the answer: the heal reads it back, and evaluates and writes only
+ * where the first pass died before it did — so one order is evaluated once, whatever retries follow. What the row
+ * says is the authority for the raise: cleared, the order's verdict rides; referred, none.
+ *
+ * A referral is recorded on the order's stream (`SettlementReferred`, with what held and the version), keyed so the
+ * heal adds none. A cleared one is not an event: the order's own `OrderAccepted` already says everything a cleared
+ * order did.
  */
 async function referralFor(
   standing: ParticipantStanding,
-  offering: { id: string; mediatorRequired: boolean; mediatorRequirementReason: string | null },
+  offering: { id: string; assetId: string; mediatorRequired: boolean; mediatorRequirementReason: string | null },
   orderId: string,
   verdictId: string,
   actorUserId: string,
 ): Promise<{ id: string; outcome: "cleared" | "referred" }> {
-  const evaluated = offering.mediatorRequired ? "referred" : "cleared";
   const row = await withTenant(standing.tenantId, async (tx) => {
+    const columns = { id: referrals.id, outcome: referrals.outcome, grounds: referrals.grounds, policyVersion: referrals.policyVersion };
+    // ONE REFERRAL PER ORDER: the row that stands is the answer, never evaluated again.
+    const [stood] = await tx.select(columns).from(referrals).where(eq(referrals.orderId, orderId)).limit(1);
+    if (stood) return stood;
+
+    // THE VERSION IN FORCE AT ACCEPTANCE — and before its first row was written, its first row: 0064 wrote v1 for
+    // every asset that existed, after the orders those assets already held, and v1 is the policy an asset has had
+    // since its first day (W4's addendum 1, A).
+    const versions = await tx.execute(sql`
+      select p.version, p.referral, p.referral_grounds, p.referral_threshold::text as threshold, p.referral_sample
+        from asset_policies p, orders me
+       where me.id = ${orderId}::uuid and p.asset_id = ${offering.assetId}::uuid
+       order by (p.created_at <= me.decided_at) desc,
+                case when p.created_at <= me.decided_at then p.version else -p.version end desc
+       limit 1`);
+    const inForce = versions.rows[0] as
+      | { version: number; referral: ReferralSetting; referral_grounds: string[]; threshold: string | null; referral_sample: number | null }
+      | undefined;
+    if (!inForce) throw new AssetPolicyMissing(offering.assetId);
+    const policy = referralOfRow({
+      referral: inForce.referral,
+      referralGrounds: inForce.referral_grounds,
+      referralThreshold: inForce.threshold === null ? null : BigInt(inForce.threshold),
+      referralSample: inForce.referral_sample,
+    });
+
+    const [order] = await tx.select({ tokens: orders.tokens, decidedAt: orders.decidedAt }).from(orders).where(eq(orders.id, orderId)).limit(1);
+    if (!order || order.decidedAt === null) throw new Error(`order ${orderId} is not decided — a referral is evaluated at acceptance`);
+
+    // EACH FACT ASKED ONLY WHERE ITS GROUND IS TICKED — nothing is read on the order's path that the policy does not use.
+    // FIRST-TIME: no other order by this participation on an offering of this asset, accepted or returned, created
+    // before this one (then by id) and decided by the time this one was — a refused or unfilled one does not count.
+    const firstTime = policy.grounds.includes("first-time")
+      ? ((
+          await tx.execute(sql`
+            select not exists (
+              select 1 from orders o join offerings f on f.id = o.offering_id, orders me
+               where me.id = ${orderId}::uuid and f.asset_id = ${offering.assetId}::uuid
+                 and o.participation_id = me.participation_id and o.id <> me.id
+                 and o.status in ('accepted', 'returned') and o.decided_at <= me.decided_at
+                 and (o.created_at, o.id) < (me.created_at, me.id)
+            ) as first`)
+        ).rows[0] as { first: boolean }).first
+      : false;
+    // AN OPEN FINDING (addendum 1, B): a finding an auditor recorded on the asset, its latest row at or before the
+    // acceptance `open` — recorded and not explained or closed, or re-opened. The latest by clock, then id (`latestOf`).
+    const openFinding = policy.grounds.includes("exception")
+      ? ((
+          await tx.execute(sql`
+            select exists (
+              select 1 from (
+                select distinct on (x.key) x.status
+                  from exceptions x, orders me
+                 where me.id = ${orderId}::uuid and x.asset_id = ${offering.assetId}::uuid and x.kind = 'finding'
+                   and x.created_at <= me.decided_at
+                 order by x.key, x.created_at desc, x.id desc
+              ) latest
+               where latest.status = 'open'
+            ) as open`)
+        ).rows[0] as { open: boolean }).open
+      : false;
+
+    const grounds = referralCauses(policy, { mediatorRequired: offering.mediatorRequired, orderId, tokens: order.tokens, firstTime, openFinding });
     const [written] = await tx
       .insert(referrals)
       .values({
         tenantId: standing.tenantId,
         orderId,
         offeringId: offering.id,
-        outcome: evaluated,
-        // WHAT IT READ: the switch, the reason (null before W1) and the order's verdict.
+        outcome: grounds.length > 0 ? "referred" : "cleared",
+        // WHAT IT READ: the switch, the reason (null before W1) and the order's verdict — today's shape (stop 3).
         detail: {
           mediatorRequired: offering.mediatorRequired,
           mediatorRequirementReason: offering.mediatorRequirementReason,
           verdictId,
         },
+        // R2a: WHAT HELD, AND THE VERSION — the offering's own asset's.
+        grounds,
+        policyAssetId: offering.assetId,
+        policyVersion: inForce.version,
       })
       .onConflictDoNothing({ target: [referrals.tenantId, referrals.orderId] })
-      .returning({ id: referrals.id, outcome: referrals.outcome });
+      .returning(columns);
     if (written) return written;
-    const [read] = await tx
-      .select({ id: referrals.id, outcome: referrals.outcome })
-      .from(referrals)
-      .where(eq(referrals.orderId, orderId))
-      .limit(1);
+    // A RACE LOST TO THE OTHER PASS: its row is the answer.
+    const [read] = await tx.select(columns).from(referrals).where(eq(referrals.orderId, orderId)).limit(1);
     if (!read) throw new Error(`order ${orderId}'s referral neither wrote nor reads back`);
     return read;
   });
@@ -7371,12 +7523,20 @@ async function referralFor(
       tenantId: standing.tenantId,
       stream: `order:${orderId}`,
       type: "SettlementReferred",
-      payload: { orderId, offeringId: offering.id, referralId: row.id, reason: offering.mediatorRequirementReason },
+      payload: {
+        orderId,
+        offeringId: offering.id,
+        referralId: row.id,
+        reason: offering.mediatorRequirementReason,
+        // R2a (stop 3): what held and the version it was judged under — empty and null for a row from before R2a.
+        grounds: row.grounds,
+        policyVersion: row.policyVersion,
+      },
       actorUserId,
       reference: `order.referred:${orderId}`,
     });
   }
-  return row;
+  return { id: row.id, outcome: row.outcome };
 }
 
 /**

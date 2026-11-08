@@ -1664,6 +1664,8 @@ const caseFile = (over: Partial<CaseFile> = {}): CaseFile => ({
     kind: "referred",
     offering: "Walkthrough Series 2",
     requirement: { kind: "required", reason: "this offering's regime requires a review of every subscription", pin: { by: "Martin H.", at: utc(2026, 9, 29, 10, 39) } },
+    // A ROW FROM BEFORE R2a: no grounds, no version — today's words (R2a's are pinned beside them).
+    grounds: [], policyVersion: null, threshold: null, sample: null,
   },
   holds: [],
   personDecision: null,
@@ -1899,7 +1901,7 @@ describe("desk chore 8a — the case page (§3.2, §3.9; addendum 1, A3; the rea
       key: "act",
       lines: ["before W1 — not a person's: the engine's where it carries a verdict, the operator's recovery where it carries none"],
     });
-    const cleared = { kind: "cleared", offering: "Walkthrough Series 1", requirement: { kind: "not-required", reason: "no review", pin: null } } as const;
+    const cleared = { kind: "cleared", offering: "Walkthrough Series 1", requirement: { kind: "not-required", reason: "no review", pin: null }, grounds: [], policyVersion: null, threshold: null, sample: null } as const;
     // CHAIN CHORE 4 (ruling 9.4; the order §0.8): A CLEARED CASE WITH ITS ACT OPEN says whose it is, last, where the
     // retired refusal stood — and one the engine has in flight says that, in the gate's sentence.
     expect(decisionCardRows(caseFile({ referral: cleared })).at(-1)).toEqual({
@@ -1917,7 +1919,7 @@ describe("desk chore 8a — the case page (§3.2, §3.9; addendum 1, A3; the rea
   });
 
   it("decisionCardRows — the decision line on a cleared case follows the hand (chain chore 4; addendum 2, D — R-52): held, lapsed, decided", () => {
-    const cleared = { kind: "cleared", offering: "Riverside Loan Notes — Series 3", requirement: { kind: "not-required", reason: "no review", pin: null } } as const;
+    const cleared = { kind: "cleared", offering: "Riverside Loan Notes — Series 3", requirement: { kind: "not-required", reason: "no review", pin: null }, grounds: [], policyVersion: null, threshold: null, sample: null } as const;
     const engine = { referral: cleared, decision: verdict8({ action: "INVEST" }) };
     const decision = (over: Partial<CaseFile>) => decisionCardRows(caseFile({ ...engine, ...over })).find((row) => row.key === "decision")?.lines;
     const hold = (status: CaseFile["holds"][number]["status"], until: Date): CaseFile["holds"][number] => ({

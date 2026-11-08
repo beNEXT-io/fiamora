@@ -11,6 +11,8 @@ import {
   createLegalEntity,
   createOffering,
   publishOffering,
+  referralCauses,
+  sampled,
   submitOrder,
 } from "../index";
 
@@ -30,6 +32,10 @@ const MARKET = "7777dddd-7777-4777-8777-777777777777";
 const INVITATION = "7777eeee-7777-4777-8777-777777777777";
 const PARTICIPATION = "7777ffff-7777-4777-8777-777777777777";
 const SLUG = "orders-venue";
+/** R2a: a second investor at the same venue — another participation, so another counterparty (stop 3's decoy). */
+const INVESTOR_2 = "7777c2c2-7777-4777-8777-777777777777";
+const INVITATION_2 = "7777e2e2-7777-4777-8777-777777777777";
+const PARTICIPATION_2 = "7777f2f2-7777-4777-8777-777777777777";
 
 /** The issuer's mediator requirement, as the publish form sends it (W1): a switch, and the regime in the issuer's words either way. */
 type Requirement = { mediatorRequired: boolean; mediatorRequirementReason: string };
@@ -146,6 +152,8 @@ describe.runIf(UNDER_GATE)("submitOrder — under the gate only: its offerings p
       // Ordered before `orders` because a settlement references one, and by
       // TENANT rather than by planted id — a sweep keyed on the rows a test
       // happens to create sweeps exactly those and accumulates the rest.
+      // R2a: A FINDING names a seat and an asset — before both.
+      "exceptions",
       "chain_evidence",
       "chain_settlement_legs",
       // Jobs before settlements: a `mediate` job names its settlement through
@@ -165,6 +173,8 @@ describe.runIf(UNDER_GATE)("submitOrder — under the gate only: its offerings p
       "participations",
       "invitations",
       "offerings",
+      // R2a: the finding's seat, before its asset.
+      "seats",
       "asset_policies",
       "assets",
       "legal_entities",
@@ -179,7 +189,7 @@ describe.runIf(UNDER_GATE)("submitOrder — under the gate only: its offerings p
       [ACTOR, INVESTOR],
     ]);
     await owner.query(`delete from tenants where id = any($1::uuid[])`, t);
-    await owner.query(`delete from users where id = any($1::uuid[])`, [[ACTOR, INVESTOR]]);
+    await owner.query(`delete from users where id = any($1::uuid[])`, [[ACTOR, INVESTOR, INVESTOR_2]]);
   }
 
   beforeEach(async () => {
@@ -263,8 +273,8 @@ describe.runIf(UNDER_GATE)("submitOrder — under the gate only: its offerings p
    * A live offering of `tokens` tokens at £1.00 each, under the issuer's requirement (W1) — not required unless told —
    * PUBLISHED THROUGH THE ACT on an asset given its complete chain half first (desk chore 10).
    */
-  async function aLiveOffering(tokens: bigint, rulesetVersion: string, requirement: Requirement = NOT_REQUIRED): Promise<string> {
-    const offeringId = await aDraftOffering(tokens);
+  async function aLiveOffering(tokens: bigint, rulesetVersion: string, requirement: Requirement = NOT_REQUIRED, registrationRef = "ORD12345"): Promise<string> {
+    const offeringId = await aDraftOffering(tokens, registrationRef);
     await completeChainHalf(await assetOf(offeringId));
     await publishOffering({
       tenantId: TENANT,
@@ -317,14 +327,15 @@ describe.runIf(UNDER_GATE)("submitOrder — under the gate only: its offerings p
     return second;
   }
 
-  async function aDraftOffering(tokens: bigint): Promise<string> {
+  /** A draft offering on a new asset of a new entity — R2a: a second asset in one test names its own registration (one entity per registration per tenant). */
+  async function aDraftOffering(tokens: bigint, registrationRef = "ORD12345"): Promise<string> {
     const { legalEntityId } = await createLegalEntity({
       tenantId: TENANT,
       actorUserId: ACTOR,
-      legalName: "Orders Holdings Ltd",
+      legalName: `Orders Holdings Ltd ${registrationRef}`,
       entityKind: "company",
       jurisdiction: "GB",
-      registrationRef: "ORD12345",
+      registrationRef,
     });
     const { assetId } = await createAsset({
       tenantId: TENANT,
@@ -1121,5 +1132,318 @@ describe.runIf(UNDER_GATE)("submitOrder — under the gate only: its offerings p
       expect(await referralsOf(first.orderId), "one evaluation, one row").toHaveLength(1);
       expect(await referredEvents(first.orderId), "one SettlementReferred").toHaveLength(1);
     });
+  });
+
+  /**
+   * SPEC-0005 R2a — THE POLICY IN FORCE AT ACCEPTANCE (stop 3; the reading's F5, F8, F9; addendum 1, B, C, E): the
+   * referral row records the grounds that held and the version it was judged under, one ground at a time with its
+   * decoy, through `submitOrder` — the rows and the outbox read back. EVERY PLANTED CLOCK IS EXPLICIT: a version or a
+   * finding is planted a minute or more before now, and the heal's decoy a minute after the order's own acceptance, so
+   * the app's clock (`decided_at`) and the database's (`created_at`) cannot disagree inside a test.
+   */
+  describe("R2a: the policy in force at acceptance — the grounds that held and the version, on the row (stop 3)", () => {
+    const rowOf = async (orderId: string) =>
+      (
+        await rowsOf<{ outcome: string; grounds: string[]; policy_asset_id: string | null; policy_version: number | null }>(
+          `select outcome, grounds, policy_asset_id, policy_version from referrals where tenant_id = $1 and order_id = $2`,
+          [TENANT, orderId],
+        )
+      )[0];
+    const settleParams = async (orderId: string) =>
+      (await rowsOf<{ params: Record<string, unknown> }>(`select params from chain_jobs where kind = 'settle' and domain_ref = $1`, [orderId]))[0]?.params;
+    const referredEvents = (orderId: string) =>
+      rowsOf<{ payload: Record<string, unknown> }>(`select payload from events where tenant_id = $1 and stream = $2 and type = 'SettlementReferred'`, [TENANT, `order:${orderId}`]);
+
+    /** A version of an asset's policy as the owner writes it, recorded `ago` before now — earlier than any order accepted after. */
+    async function aVersion(
+      assetId: string,
+      version: number,
+      referral: "every" | "offering" | "grounds" | "agent",
+      grounds: string[] = [],
+      threshold: number | null = null,
+      sample: number | null = null,
+      ago = "1 minute",
+    ): Promise<void> {
+      await owner.query(
+        `insert into asset_policies (tenant_id, asset_id, version, duties, referral, referral_grounds, referral_threshold, referral_sample, reason, created_at)
+         values ($1, $2, $3, 'permit', $4, $5::text[], $6, $7, 'an R2a test''s version', now() - $8::interval)`,
+        [TENANT, assetId, version, referral, grounds, threshold, sample, ago],
+      );
+    }
+
+    /** The second investor, verified at the same venue — a participation of their own. */
+    async function aSecondParticipant(): Promise<void> {
+      await owner.query(`insert into users (id, email) values ($1, 'orders-investor-2@example.com')`, [INVESTOR_2]);
+      await owner.query(
+        `insert into invitations (id, tenant_id, marketplace_id, email, token_hash, invited_by, expires_at)
+         values ($1, $2, $3, 'orders-investor-2@example.com', 'hash-orders-2', $4, now() + interval '7 days')`,
+        [INVITATION_2, TENANT, MARKET, ACTOR],
+      );
+      await owner.query(
+        `insert into participations (id, tenant_id, marketplace_id, user_id, invitation_id, investor_category, jurisdiction, verified_at)
+         values ($1, $2, $3, $4, $5, 'professional', 'GB', now())`,
+        [PARTICIPATION_2, TENANT, MARKET, INVESTOR_2, INVITATION_2],
+      );
+    }
+    const investAs = (userId: string, offeringId: string, tokens: string, clientRef: string) =>
+      submitOrder({ userId, marketplaceSlug: SLUG, offeringId, tokens, clientRef });
+
+    /** A finding's row on an asset — the recording row (its key its own id) or an act on that key — `ago` before now. */
+    async function aFindingRow(assetId: string, seatId: string, status: "open" | "explained" | "closed", ago: string, key?: string): Promise<string> {
+      const { rows } = await owner.query<{ key: string }>(
+        `insert into exceptions (id, tenant_id, asset_id, key, kind, status, note, seat_id, user_id, created_at)
+         select x.id, $1, $2, coalesce($3, 'finding:' || x.id::text), 'finding', $4, 'an R2a test''s finding', $5, $6, now() - $7::interval
+           from (select gen_random_uuid() as id) x
+         returning key`,
+        [TENANT, assetId, key ?? null, status, seatId, ACTOR, ago],
+      );
+      return rows[0]!.key;
+    }
+    async function anAuditorSeat(assetId: string): Promise<string> {
+      const { rows } = await owner.query<{ id: string }>(
+        `insert into seats (tenant_id, asset_id, user_id, role, granted_by) values ($1, $2, $3, 'auditor', $3) returning id`,
+        [TENANT, assetId, ACTOR],
+      );
+      return rows[0]!.id;
+    }
+
+    it("every subscription to a person refers an order the rules allowed under an offering that requires no mediator — grounds ['every'], the version, and the outbox carries both", async () => {
+      const offeringId = await aLiveOffering(100n, await aRuleset(), NOT_REQUIRED);
+      const assetId = await assetOf(offeringId);
+      await aVersion(assetId, 2, "every");
+      await aParticipant();
+
+      const order = await invest(offeringId, "10", "r2a-every");
+      expect(order.status).toBe("accepted");
+      expect(await rowOf(order.orderId)).toEqual({ outcome: "referred", grounds: ["every"], policy_asset_id: assetId, policy_version: 2 });
+      expect(Object.keys((await settleParams(order.orderId))!), "referred: the settle intent carries no verdict").not.toContain("verdictId");
+      expect((await referredEvents(order.orderId)).map((event) => [event.payload.grounds, event.payload.policyVersion])).toEqual([[["every"], 2]]);
+    });
+
+    it("the offering decides (every asset's v1): referred ['offering'] where the offering requires a mediator, cleared [] where it does not — each naming v1", async () => {
+      const ruleset = await aRuleset();
+      const required = await aLiveOffering(100n, ruleset, REQUIRED);
+      const notRequired = await anotherOffering(required, 100n, ruleset, NOT_REQUIRED);
+      const assetId = await assetOf(required);
+      await aParticipant();
+
+      const referred = await invest(required, "10", "r2a-offering-1");
+      const cleared = await invest(notRequired, "10", "r2a-offering-2");
+      expect(await rowOf(referred.orderId)).toEqual({ outcome: "referred", grounds: ["offering"], policy_asset_id: assetId, policy_version: 1 });
+      expect(await rowOf(cleared.orderId)).toEqual({ outcome: "cleared", grounds: [], policy_asset_id: assetId, policy_version: 1 });
+      expect(await settleParams(cleared.orderId)).toMatchObject({ outcome: "approved" });
+    });
+
+    it("the threshold: units equal to it are not above it — cleared; one more is — referred ['threshold']", async () => {
+      const offeringId = await aLiveOffering(1000n, await aRuleset(), NOT_REQUIRED);
+      await aVersion(await assetOf(offeringId), 2, "grounds", ["threshold"], 50);
+      await aParticipant();
+
+      const equal = await invest(offeringId, "50", "r2a-threshold-equal");
+      const above = await invest(offeringId, "51", "r2a-threshold-above");
+      expect(await rowOf(equal.orderId)).toMatchObject({ outcome: "cleared", grounds: [], policy_version: 2 });
+      expect(await rowOf(above.orderId)).toMatchObject({ outcome: "referred", grounds: ["threshold"], policy_version: 2 });
+      expect(await settleParams(equal.orderId), "cleared: the verdict rides").toMatchObject({ outcome: "approved" });
+    });
+
+    it("a first-time counterparty: the participation's first accepted order on the asset is, its second is not, and another participation's first is", async () => {
+      const offeringId = await aLiveOffering(1000n, await aRuleset(), NOT_REQUIRED);
+      await aVersion(await assetOf(offeringId), 2, "grounds", ["first-time"]);
+      await aParticipant();
+      await aSecondParticipant();
+
+      const first = await invest(offeringId, "10", "r2a-first-1");
+      const second = await invest(offeringId, "10", "r2a-first-2");
+      const another = await investAs(INVESTOR_2, offeringId, "10", "r2a-first-other");
+      expect(await rowOf(first.orderId)).toMatchObject({ outcome: "referred", grounds: ["first-time"] });
+      expect(await rowOf(second.orderId), "the same participation again").toMatchObject({ outcome: "cleared", grounds: [] });
+      expect(await rowOf(another.orderId), "another participation's first").toMatchObject({ outcome: "referred", grounds: ["first-time"] });
+    });
+
+    it("a first-time counterparty is not undone by an order that never stood — one unfilled before it — nor by one on another asset", async () => {
+      const ruleset = await aRuleset();
+      const elsewhere = await aLiveOffering(1000n, ruleset, NOT_REQUIRED, "ORD-ELSEWHERE");
+      const offeringId = await aLiveOffering(100n, ruleset, NOT_REQUIRED);
+      expect(await assetOf(elsewhere), "two assets").not.toBe(await assetOf(offeringId));
+      await aVersion(await assetOf(offeringId), 2, "grounds", ["first-time"]);
+      await aParticipant();
+
+      const onAnotherAsset = await invest(elsewhere, "10", "r2a-first-elsewhere");
+      expect(onAnotherAsset.status).toBe("accepted");
+      const unfilled = await invest(offeringId, "200", "r2a-first-unfilled");
+      expect(unfilled.status, "more than the book holds").toBe("unfilled");
+      const first = await invest(offeringId, "10", "r2a-first-after");
+      expect(await rowOf(first.orderId)).toMatchObject({ outcome: "referred", grounds: ["first-time"] });
+    });
+
+    it("a sample, one in two: each order's row holds the ground exactly when its own id picks it — the pick the pure function's", async () => {
+      const offeringId = await aLiveOffering(1000n, await aRuleset(), NOT_REQUIRED);
+      await aVersion(await assetOf(offeringId), 2, "grounds", ["sample"], null, 2);
+      await aParticipant();
+
+      for (const n of [1, 2, 3, 4]) {
+        const order = await invest(offeringId, "10", `r2a-sample-${n}`);
+        const picked = sampled(order.orderId, 2);
+        expect(await rowOf(order.orderId), order.orderId).toMatchObject(picked ? { outcome: "referred", grounds: ["sample"] } : { outcome: "cleared", grounds: [] });
+      }
+    });
+
+    it("an open finding on the asset refers; one explained or closed refers nothing; one re-opened refers again — another asset's finding and an open supply exception never", async () => {
+      const ruleset = await aRuleset();
+      const elsewhere = await aLiveOffering(1000n, ruleset, NOT_REQUIRED, "ORD-ELSEWHERE");
+      const offeringId = await aLiveOffering(1000n, ruleset, NOT_REQUIRED);
+      const assetId = await assetOf(offeringId);
+      await aVersion(assetId, 2, "grounds", ["exception"]);
+      await aParticipant();
+      const seat = await anAuditorSeat(assetId);
+      // THE DECOYS, OPEN THROUGHOUT: a finding on the other asset, and a supply exception here — not a finding.
+      await aFindingRow(await assetOf(elsewhere), await anAuditorSeat(await assetOf(elsewhere)), "open", "10 minutes");
+      await owner.query(
+        `insert into exceptions (tenant_id, asset_id, key, kind, status, note, seat_id, user_id, created_at)
+         values ($1, $2, 'supply', 'supply', 'open', 'an R2a test''s supply exception', $3, $4, now() - interval '10 minutes')`,
+        [TENANT, assetId, seat, ACTOR],
+      );
+
+      const none = await invest(offeringId, "10", "r2a-finding-none");
+      const key = await aFindingRow(assetId, seat, "open", "4 minutes");
+      const open = await invest(offeringId, "10", "r2a-finding-open");
+      await aFindingRow(assetId, seat, "explained", "3 minutes", key);
+      const explained = await invest(offeringId, "10", "r2a-finding-explained");
+      await aFindingRow(assetId, seat, "open", "2 minutes", key);
+      const reopened = await invest(offeringId, "10", "r2a-finding-reopened");
+      await aFindingRow(assetId, seat, "closed", "1 minute", key);
+      const closed = await invest(offeringId, "10", "r2a-finding-closed");
+
+      expect(await rowOf(none.orderId), "no finding here").toMatchObject({ outcome: "cleared", grounds: [] });
+      expect(await rowOf(open.orderId)).toMatchObject({ outcome: "referred", grounds: ["exception"] });
+      expect(await rowOf(explained.orderId), "explained").toMatchObject({ outcome: "cleared", grounds: [] });
+      expect(await rowOf(reopened.orderId), "re-opened").toMatchObject({ outcome: "referred", grounds: ["exception"] });
+      expect(await rowOf(closed.orderId), "closed").toMatchObject({ outcome: "cleared", grounds: [] });
+    });
+
+    it("every ground that held, in REFERRAL_GROUNDS' order — and the agent's setting evaluates as the grounds in R2a", async () => {
+      const offeringId = await aLiveOffering(1000n, await aRuleset(), NOT_REQUIRED);
+      // THE AGENT'S ROW, as R2b will write it — planted, since the act refuses it in R2a.
+      await aVersion(await assetOf(offeringId), 2, "agent", ["first-time", "threshold"], 5);
+      await aParticipant();
+      const order = await invest(offeringId, "10", "r2a-agent");
+      expect(await rowOf(order.orderId)).toMatchObject({ outcome: "referred", grounds: ["first-time", "threshold"], policy_version: 2 });
+    });
+
+    it("the heal evaluates as at acceptance (F5): the first pass died before its row; a version recorded after the order — the highest, and it would clear — is not the one the late row names", async () => {
+      const offeringId = await aLiveOffering(100n, await aRuleset(), NOT_REQUIRED);
+      const assetId = await assetOf(offeringId);
+      await aVersion(assetId, 2, "grounds", ["threshold"], 5);
+      await aParticipant();
+
+      const first = await invest(offeringId, "10", "r2a-heal");
+      expect(await rowOf(first.orderId)).toMatchObject({ outcome: "referred", policy_version: 2 });
+      // THE FIRST PASS DIED BEFORE ITS ROW: the row, its event and the raise taken back, as if never written.
+      await owner.query(`delete from referrals where order_id = $1`, [first.orderId]);
+      await owner.query(`delete from events where tenant_id = $1 and stream = $2 and type = 'SettlementReferred'`, [TENANT, `order:${first.orderId}`]);
+      await owner.query(`delete from chain_jobs where kind = 'settle' and tenant_id = $1`, [TENANT]);
+      // THE DECOY, PLANTED TO WIN (rule 16): v3, the highest version — *the offering decides*, which clears this order
+      // — recorded a minute after the order's own acceptance. A read of the policy in force NOW would name it.
+      await owner.query(
+        `insert into asset_policies (tenant_id, asset_id, version, duties, referral, reason, created_at)
+         select $1, $2, 3, 'permit', 'offering', 'an R2a test''s later version', decided_at + interval '1 minute' from orders where id = $3`,
+        [TENANT, assetId, first.orderId],
+      );
+      const now = (await rowsOf<{ version: number }>(`select version from asset_policies where asset_id = $1 order by version desc limit 1`, [assetId]))[0];
+      expect(now?.version, "the decoy is the asset's latest").toBe(3);
+
+      const healed = await invest(offeringId, "10", "r2a-heal");
+      expect(healed.deduplicated).toBe(true);
+      expect(await rowOf(first.orderId), "the late row names the version in force at acceptance").toEqual({
+        outcome: "referred",
+        grounds: ["threshold"],
+        policy_asset_id: assetId,
+        policy_version: 2,
+      });
+      expect(Object.keys((await settleParams(first.orderId))!), "and the heal raised without the verdict").not.toContain("verdictId");
+    });
+
+    it("the heal evaluates as at acceptance (F5): a finding opened after it does not hold, and an earlier order decided after it does not take first-time away", async () => {
+      const offeringId = await aLiveOffering(100n, await aRuleset(), NOT_REQUIRED);
+      const assetId = await assetOf(offeringId);
+      await aVersion(assetId, 2, "grounds", ["first-time", "exception"]);
+      await aParticipant();
+      const seat = await anAuditorSeat(assetId);
+
+      const earlier = await invest(offeringId, "10", "r2a-heal-at-earlier");
+      const later = await invest(offeringId, "10", "r2a-heal-at-later");
+      expect(await rowOf(later.orderId), "the participation's second, nothing open").toMatchObject({ outcome: "cleared", grounds: [] });
+      // THE FIRST PASS DIED BEFORE ITS ROW — and since that acceptance, a finding opened on the asset, and the earlier
+      // order's decision stands after it (as if the two had raced, the earlier created, the later decided first).
+      await owner.query(`delete from referrals where order_id = $1`, [later.orderId]);
+      await owner.query(`delete from chain_jobs where kind = 'settle' and domain_ref = $1`, [later.orderId]);
+      const { rows } = await owner.query<{ at: string }>(`select (decided_at + interval '1 minute')::text as at from orders where id = $1`, [later.orderId]);
+      const after = rows[0]!.at;
+      await owner.query(
+        `insert into exceptions (tenant_id, asset_id, key, kind, status, note, seat_id, user_id, created_at)
+         select $1, $2, 'finding:' || x.id::text, 'finding', 'open', 'an R2a test''s late finding', $3, $4, $5::timestamptz
+           from (select gen_random_uuid() as id) x`,
+        [TENANT, assetId, seat, ACTOR, after],
+      );
+      await owner.query(`update orders set decided_at = $2::timestamptz where id = $1`, [earlier.orderId, after]);
+
+      const healed = await invest(offeringId, "10", "r2a-heal-at-later");
+      expect(healed.deduplicated).toBe(true);
+      expect(await rowOf(later.orderId), "first-time as at its acceptance; the late finding not yet open").toMatchObject({
+        outcome: "referred",
+        grounds: ["first-time"],
+        policy_version: 2,
+      });
+    });
+
+    it("the version is the offering's own asset's (F9): another asset's newer policy — every subscription to a person — never decides this one's order", async () => {
+      const ruleset = await aRuleset();
+      const offeringId = await aLiveOffering(100n, ruleset, NOT_REQUIRED);
+      const other = await assetOf(await aLiveOffering(100n, ruleset, NOT_REQUIRED, "ORD-OTHER"));
+      // THE DECOY, PLANTED TO WIN: the tenant's highest version at the order's acceptance is the other asset's, and it
+      // refers everything. AND ITS NUMBER IS ONE THIS ASSET HOLDS TOO — a v2 recorded an hour after the order, never
+      // in force for it — so the composite key admits a misread number and only the asset filter can refuse it.
+      await aVersion(other, 2, "every");
+      await aVersion(await assetOf(offeringId), 2, "every", [], null, null, "-1 hour");
+      await aParticipant();
+      const order = await invest(offeringId, "10", "r2a-own-asset");
+      expect(await rowOf(order.orderId)).toEqual({ outcome: "cleared", grounds: [], policy_asset_id: await assetOf(offeringId), policy_version: 1 });
+    });
+  });
+});
+
+/**
+ * SPEC-0005 R2a — THE PICK AND THE CAUSES, PURE (stop 3; the reading's F8, addendum 1, E): the sample's pick pinned by
+ * example ids both ways, and what each setting makes of the facts that held.
+ */
+describe("R2a: the sample's pick and the referral's causes, by example", () => {
+  it("sampled: the last eight hex digits as an unsigned number, divided by N — pinned both ways", () => {
+    // …00000014 is 20: in one-in-20 and one-in-4, not in one-in-3.
+    expect(sampled("d4c4ee00-0000-4000-8000-000000000014", 20)).toBe(true);
+    expect(sampled("d4c4ee00-0000-4000-8000-000000000014", 4)).toBe(true);
+    expect(sampled("d4c4ee00-0000-4000-8000-000000000014", 3)).toBe(false);
+    // …00000015 is 21: in one-in-3 and one-in-7, not in one-in-20.
+    expect(sampled("d4c4ee00-0000-4000-8000-000000000015", 3)).toBe(true);
+    expect(sampled("d4c4ee00-0000-4000-8000-000000000015", 20)).toBe(false);
+    // …ffffffff is 4,294,967,295 — the largest the tail holds, odd, five times 858,993,459: unsigned, never negative.
+    expect(sampled("d4c4ee00-0000-4000-8000-0000ffffffff", 5)).toBe(true);
+    expect(sampled("d4c4ee00-0000-4000-8000-0000ffffffff", 2)).toBe(false);
+    // ONLY THE TAIL: the same tail behind another head picks the same.
+    expect(sampled("00000000-ffff-4fff-bfff-ffff00000014", 20)).toBe(true);
+    expect(() => sampled("not an id", 20)).toThrow();
+    expect(() => sampled("d4c4ee00-0000-4000-8000-000000000014", 1)).toThrow();
+  });
+
+  it("referralCauses: every refers regardless; the offering by its switch; the grounds by each that held, in order — equal is not above", () => {
+    const facts = { mediatorRequired: false, orderId: "d4c4ee00-0000-4000-8000-000000000014", tokens: 50n, firstTime: false, openFinding: false };
+    const none = { grounds: [], threshold: null, sample: null } as const;
+    expect(referralCauses({ setting: "every", ...none }, facts)).toEqual(["every"]);
+    expect(referralCauses({ setting: "offering", ...none }, facts)).toEqual([]);
+    expect(referralCauses({ setting: "offering", ...none }, { ...facts, mediatorRequired: true })).toEqual(["offering"]);
+    const all = { setting: "grounds", grounds: ["first-time", "threshold", "sample", "exception"], threshold: 49n, sample: 20 } as const;
+    expect(referralCauses(all, { ...facts, firstTime: true, openFinding: true })).toEqual(["first-time", "threshold", "sample", "exception"]);
+    expect(referralCauses({ ...all, threshold: 50n }, facts), "equal is not above; 20 is in one-in-20").toEqual(["sample"]);
+    expect(referralCauses({ ...all, threshold: 50n, sample: 3 }, facts), "nothing held").toEqual([]);
+    expect(referralCauses({ ...all, setting: "agent" }, { ...facts, firstTime: true }), "the agent evaluates as the grounds in R2a").toEqual(["first-time", "threshold", "sample"]);
   });
 });
