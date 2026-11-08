@@ -6,6 +6,7 @@ import { logDriverError } from "@/app/_lib/log";
 import { logRefusal } from "@/log";
 import { getSession } from "@/auth";
 import { setSeatLink } from "@/app/_lib/seat-link-cookie";
+import { type DraftValues, clearFormDraft, setFormDraft } from "@/app/_lib/form-draft-cookie";
 import { ChainSeam, isRefusal } from "@/modules/chain";
 import { RulesetNotSelectableError, UnknownRulesetError } from "@/modules/compliance";
 import {
@@ -20,6 +21,9 @@ import {
   OfferingCurrencyMismatchError,
   OfferingNameTakenError,
   PolicyActRefusal,
+  REFERRAL_GROUNDS,
+  REFERRAL_SAMPLE_MAX,
+  REFERRAL_SETTINGS,
   RulesetNotSelectedError,
   SeatActRefusal,
   SettlementNotRefusableError,
@@ -29,7 +33,7 @@ import {
   decide,
   inviteToSeat,
   listAssets,
-  policyHistory,
+  parseTokenAmount,
   publishOffering,
   readOffering,
   recordFinding,
@@ -38,6 +42,7 @@ import {
   resolveDesk,
   revokeSeat,
   setExceptionStatus,
+  tokenExponentOf,
   withdrawSeatInvitation,
 } from "@/modules/platform";
 import { renderAttestation } from "../../../_components/attestation-document";
@@ -50,6 +55,7 @@ import {
   casePath,
   entitiesPath,
   exceptionActPath,
+  groundField,
   issuerOrAdminFrom,
   operatorFrom,
   policyPath,
@@ -400,23 +406,39 @@ const policyFields = z.object({
   slug: z.string().min(1).max(200),
   assetId: z.string().uuid(),
   duties: z.string().max(16),
+  // R2a: THE SECOND KEY — its setting, and the two numbers as typed (each read only where its ground is ticked).
+  referral: z.string().max(16),
+  threshold: z.string().max(64),
+  sample: z.string().max(32),
   reason: z.string().max(1000),
 });
 
+/** A sample as typed: a whole number of at most ten digits, under the column's ceiling — else not understood. */
+function sampleOf(typed: string): number | null {
+  const trimmed = typed.trim();
+  if (!/^\d{1,10}$/.test(trimmed)) return null;
+  const n = Number.parseInt(trimmed, 10);
+  return n <= REFERRAL_SAMPLE_MAX ? n : null;
+}
+
 /**
- * THE DUTIES POLICY'S ACT (SPEC-0005 W4, ruling 6.4; stop 3) — posted from the
- * policy page. The operator from the form, proven (`operatorFrom`): the owner
- * or an admin; anyone else is answered on this asset's seats page with the
- * owner-only sentence, as the seats' own acts answer them. The recorder is the
- * session's, never the form's.
+ * THE POLICY'S ACT (SPEC-0005 W4, ruling 6.4; stop 3 — R2a, stop 2 (b): both keys) — posted from the policy page. The
+ * operator from the form, proven (`operatorFrom`): the owner or an admin; anyone else is answered on this asset's
+ * seats page with the owner-only sentence, as the seats' own acts answer them. The recorder is the session's, never
+ * the form's.
  *
- * WHERE IT ANSWERS (chore 4's rule): a refusal of the form — a word that is
- * neither, a blank reason, a version someone recorded a moment ago, a fault —
- * back to the policy page with its sentence; success to the seats page with
- * the version recorded, whose banner reads that version's word from the
- * history (addendum 1, I). Another operator's asset under this slug is nothing
- * there: the seats page, with nothing said. Every `redirect()` outside a
- * `try`, or in its `catch` (Framework traps).
+ * THE SECOND KEY AS THE FORM POSTS IT (R2a): the setting a known word; the grounds read by their own fields
+ * (`groundField`), and only where the setting reads grounds — a box left ticked under *every* is not a ground of
+ * *every*; the threshold parsed as whole units of the asset by the house's one parser (`parseTokenAmount`, F7) and
+ * the sample as a whole number, each only where its ground is ticked — a number typed beside an unticked box is not a
+ * ground. A ticked ground whose number is not one is the grounds' refusal before the act; the module judges the rest.
+ *
+ * WHERE IT ANSWERS (chore 4's rule): a refusal of the form — a word that is neither, a blank reason, grounds not
+ * understood, the agent, a version someone recorded a moment ago, a fault — back to the policy page with its
+ * sentence, and, but for the version, WHAT WAS TYPED KEPT (R1c's draft cookie): the page reads it back. Success to the
+ * seats page with the version recorded, whose banner reads that version from the history (addendum 1, I), and the
+ * draft cleared. Another operator's asset under this slug is nothing there: the seats page, with nothing said. Every
+ * `redirect()` outside a `try`, or in its `catch` (Framework traps).
  */
 export async function recordAssetPolicy(formData: FormData): Promise<void> {
   const session = await getSession();
@@ -426,11 +448,14 @@ export async function recordAssetPolicy(formData: FormData): Promise<void> {
     slug: formData.get("slug") ?? "",
     assetId: formData.get("assetId") ?? "",
     duties: formData.get("duties") ?? "",
+    referral: formData.get("referral") ?? "",
+    threshold: formData.get("threshold") ?? "",
+    sample: formData.get("sample") ?? "",
     reason: formData.get("reason") ?? "",
   });
   // A POST THAT NAMES NO ASSET has nowhere to be answered: it is nobody's form.
   if (!fields.success) redirect("/");
-  const { assetId, duties, reason } = fields.data;
+  const { assetId, duties, referral, threshold: thresholdTyped, sample: sampleTyped, reason } = fields.data;
 
   // Decided outside any `try`: the refusal is a redirect, and `redirect()` throws.
   const { desk, slug } = await operatorFrom(formData, session.userId, seatRefused);
@@ -438,34 +463,57 @@ export async function recordAssetPolicy(formData: FormData): Promise<void> {
   const seats = seatsPath(at, assetId);
   const formPage = policyPath(at, assetId);
 
+  // LITERAL REDIRECTS, NOT AN INTERPOLATED CODE: `banner-codes` reads codes only as literal text, so each is written
+  // out where it is emitted — each a key of `POLICY_WORDS`, read back on the page it lands on.
   const word = z.enum(DUTIES).safeParse(duties);
   if (!word.success) redirect(`${formPage}?msg=policy_invalid`);
   // THE VERSION THE PAGE SHOWED (W4's review): the act refuses a form drawn before someone else recorded.
   const basedOn = z.coerce.number().int().min(1).safeParse(formData.get("basedOn") ?? "");
   if (!basedOn.success) redirect(`${formPage}?msg=policy_invalid`);
+  const setting = z.enum(REFERRAL_SETTINGS).safeParse(referral);
+  if (!setting.success) redirect(`${formPage}?msg=policy_invalid`);
 
-  // LITERAL REDIRECTS, NOT AN INTERPOLATED CODE: `banner-codes` reads codes only as literal text, so each is written
-  // out where it is emitted — each a key of `POLICY_WORDS`, read back on the page it lands on.
-  // THE SECOND KEY AS IT STANDS (R2a, commit 0): this form draws the duties alone until the page draws the referral, so
-  // the version recorded carries the referral in force; another operator's asset reads none here and is refused below.
-  const [standing] = await policyHistory(desk.tenantId, assetId);
-  const referral = standing?.referral ?? { setting: "offering" as const, grounds: [], threshold: null, sample: null };
+  // EVERY BOX TICKED, for the draft; THE GROUNDS, only those the chosen setting reads.
+  const boxes = REFERRAL_GROUNDS.filter((ground) => formData.get(groundField(ground)) !== null);
+  const grounds = setting.data === "grounds" || setting.data === "agent" ? boxes : [];
+  const typed: DraftValues = { assetId, duties, referral, grounds: boxes.join(" "), threshold: thresholdTyped, sample: sampleTyped, reason };
+  const exponent = await tokenExponentOf(desk.tenantId, assetId);
+  const threshold = grounds.includes("threshold") ? parseTokenAmount(thresholdTyped, exponent) : null;
+  const sample = grounds.includes("sample") ? sampleOf(sampleTyped) : null;
+  // A TICKED GROUND WHOSE NUMBER IS NOT ONE: the grounds' refusal, before the act — but the agent first, as the module
+  // judges it, since nothing else about the form matters while its setting is refused.
+  if ((grounds.includes("threshold") && threshold === null) || (grounds.includes("sample") && sample === null)) {
+    await setFormDraft("policy", typed);
+    if (setting.data === "agent") redirect(`${formPage}?msg=policy_agent`);
+    redirect(`${formPage}?msg=policy_referral`);
+  }
 
   let recorded: { version: number } | undefined;
   try {
-    recorded = await recordPolicy(desk, assetId, { duties: word.data, referral, reason, actorUserId: session.userId, basedOn: basedOn.data });
+    recorded = await recordPolicy(desk, assetId, {
+      duties: word.data,
+      referral: { setting: setting.data, grounds, threshold, sample },
+      reason,
+      actorUserId: session.userId,
+      basedOn: basedOn.data,
+    });
   } catch (cause) {
-    if (cause instanceof PolicyActRefusal && cause.reason === "reason") redirect(`${formPage}?msg=policy_reason`);
-    if (cause instanceof PolicyActRefusal && cause.reason === "version") redirect(`${formPage}?msg=policy_version`);
-    if (cause instanceof PolicyActRefusal) redirect(`${formPage}?msg=policy_invalid`);
     // ANOTHER OPERATOR'S ASSET, under this one's slug: nothing there — the seats page says so in its own way.
     if (cause instanceof DeskRefusal) redirect(seats);
+    // THE POLICY IN FORCE MOVED: the page draws the new one, and its reader chooses again from what is now true.
+    if (cause instanceof PolicyActRefusal && cause.reason === "version") redirect(`${formPage}?msg=policy_version`);
     if (cause instanceof InvalidRequestError) redirect(`${formPage}?msg=policy_invalid`);
+    // A REFUSED FORM KEEPS WHAT WAS TYPED (R1c's draft; R2a): the reason's floor, the agent, the grounds, a fault.
+    await setFormDraft("policy", typed);
+    if (cause instanceof PolicyActRefusal && cause.reason === "reason") redirect(`${formPage}?msg=policy_reason`);
+    if (cause instanceof PolicyActRefusal && cause.reason === "agent") redirect(`${formPage}?msg=policy_agent`);
+    if (cause instanceof PolicyActRefusal && cause.reason === "referral") redirect(`${formPage}?msg=policy_referral`);
     logDriverError("platform", "recordPolicy", cause);
     redirect(`${formPage}?msg=policy_failed`);
   }
   if (!recorded) redirect(`${formPage}?msg=policy_failed`);
-  // THE VERSION RIDES ALONG, NEVER ITS WORD: the seats page reads the word of that version from the history (addendum 1, I).
+  await clearFormDraft();
+  // THE VERSION RIDES ALONG, NEVER ITS WORDS: the seats page reads that version from the history (addendum 1, I).
   redirect(`${seats}?msg=policy_recorded&version=${recorded.version}`);
 }
 

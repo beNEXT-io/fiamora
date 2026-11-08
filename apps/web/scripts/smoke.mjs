@@ -284,6 +284,10 @@ const DUTIES = (() => {
     change: sentenceFrom(words, /^ {2}change: "([^"]+)",$/m),
     theDefault: sentenceFrom(words, /^ {2}theDefault: "([^"]+)",$/m),
     recorded: sentenceFrom(words, /^ {2}policy_recorded: "([^"]+)",$/m),
+    // R2a: THE POLICY CARD'S HEAD AND BANNER, both keys — the pieces the words file composes them from.
+    headDuties: sentenceFrom(words, /return `(duties: )\$\{DUTIES_WORDS\[policy\.duties\]\} · referral: \$\{referralPhrase/),
+    headReferral: sentenceFrom(words, /return `duties: \$\{DUTIES_WORDS\[policy\.duties\]\}( · referral: )\$\{referralPhrase/),
+    offering: sentenceFrom(words, /setting: \{\n\s+every: "[^"]+",\n\s+offering: "([^"]+)",/),
     refusal: sentenceFrom(words, /^ {2}seat_duties: "([^"]+)",$/m),
     aside: `${sentenceFrom(words, /return `(duties: )\$\{DUTIES_WORDS\[duties\]\}`;/)}${permit}`,
     warningYou: `you hold${overlap}${permitTail}`,
@@ -4022,7 +4026,7 @@ try {
   // ─── SPEC-0005 W4 — the duties policy: recorded, refused, restored; the warning; the issuer seat's own writes ───
   //
   // ON THIS RUN'S ASSET, its owner the operator and — since W1 above — its mediator (the order §0.9; addendum 1, C, L):
-  // the Duties card at v1 (`createAsset`'s, the owner's default); forbid recorded through the policy page's form, its
+  // the Policy card at v1 (`createAsset`'s, the owner's default — R2a: both keys); forbid recorded through the policy page's form, its
   // banner read back; the owner, A's mediator, invited to the issuer seat under forbid and refused by the policy's
   // sentence; permit again (v3), the same invitation admitted and accepted through the link; the warning on the seats
   // page and the Overview's Seats card. Then THE ISSUER SEAT'S OWN WRITES: a per-run person invited to the issuer seat
@@ -4047,18 +4051,19 @@ try {
       cookieNamed((await fetch(`${ORIGIN}/o/join?invite=${token}`, { redirect: "manual" })).headers.getSetCookie(), "fiamora_seat_hop").split(";")[0];
     const amber = (html, text) => markupOf(html).includes(`<span class="text-amber-800">${asMarkup(text)}</span>`);
     try {
-      // 1 · THE DUTIES CARD AT v1, between Live seats and the invite form, its link to the policy page.
+      // 1 · THE POLICY CARD AT v1 (R2a: both keys), between Live seats and the invite form, its link to the policy page.
       const atV1 = await readPage(seatsUrl);
       assert(atV1.includes(`<section aria-label="${DUTIES.card}"`), `${seatsUrl} draws no ${DUTIES.card} card for the owner`);
-      assert(atV1.indexOf(`<section aria-label="${DUTIES.card}"`) < atV1.indexOf(`<section aria-label="${SEAT.inviteTitle}"`), "the Duties card is not above the invite form");
-      assert(says(atV1, `${DUTIES.permit} · v1 · ${DUTIES.theDefault}`), "the Duties card's head does not say the policy in force at v1");
-      assert(atV1.includes(`href="${policyUrl}"`) && says(atV1, DUTIES.change), "the Duties card offers no way to the policy page");
-      log("the seats page's Duties card: permit with warning · v1 · the default, and Change the policy (W4)");
+      assert(atV1.indexOf(`<section aria-label="${DUTIES.card}"`) < atV1.indexOf(`<section aria-label="${SEAT.inviteTitle}"`), "the Policy card is not above the invite form");
+      const headAtV1 = `${DUTIES.headDuties}${DUTIES.permit}${DUTIES.headReferral}${DUTIES.offering} · v1 · ${DUTIES.theDefault}`;
+      assert(says(atV1, headAtV1), `the Policy card's head does not say the policy in force at v1 — ${headAtV1}`);
+      assert(atV1.includes(`href="${policyUrl}"`) && says(atV1, DUTIES.change), "the Policy card offers no way to the policy page");
+      log(`the seats page's Policy card: ${headAtV1}, and Change the policy (W4; R2a)`);
 
       // 1a · THE REASON'S FLOOR (desk chore 10, ruling 3.4): nine characters, past each field's `minLength` courtesy
       // (the harness posts as a forged form would), refused by the platform on the policy page and on a revoke — each
       // by its own sentence, nothing recorded, the seat still live.
-      const shortPolicy = await submitForm(await readPage(policyUrl), cookie, { duties: "forbid", reason: "ninechars" }, policyUrl);
+      const shortPolicy = await submitForm(await readPage(policyUrl), cookie, { duties: "forbid", referral: "offering", reason: "ninechars" }, policyUrl);
       assert(shortPolicy.location === `${policyUrl}?msg=policy_reason`, `a nine-character policy reason redirected to ${shortPolicy.location}`);
       assert(says(await readPage(shortPolicy.location), REASON_FLOOR_WORDS.policy), "the policy page does not say the reason's floor");
       const [{ n: policyVersions }] = await sql(`select count(*)::int as n from asset_policies where asset_id = $1`, [assetId]);
@@ -4080,11 +4085,17 @@ try {
       const policyForm = await readPage(policyUrl);
       // ORDER-FREE: React writes `checked=""` before `value="…"` on an input.
       assert(/<input(?=[^>]*type="radio")(?=[^>]*value="permit")(?=[^>]*checked="")[^>]*>/.test(markupOf(policyForm)), "the policy page does not check the word in force");
-      const forbidDone = await submitForm(policyForm, cookie, { duties: "forbid", reason: "the smoke's own: forbid, then refused, then permit" }, policyUrl);
+      // R2a: AND THE REFERRAL IN FORCE, checked — the harness carries hidden fields only, so the post chooses it as a browser's checked radio would.
+      assert(
+        /<input(?=[^>]*type="radio")(?=[^>]*name="referral")(?=[^>]*value="offering")(?=[^>]*checked="")[^>]*>/.test(markupOf(policyForm)),
+        "the policy page does not check the referral in force",
+      );
+      const forbidDone = await submitForm(policyForm, cookie, { duties: "forbid", referral: "offering", reason: "the smoke's own: forbid, then refused, then permit" }, policyUrl);
       assert(forbidDone.location === `${seatsUrl}?msg=policy_recorded&version=2`, `recording forbid redirected to ${forbidDone.location}`);
       const atV2 = await readPage(forbidDone.location);
-      assert(says(atV2, `${DUTIES.recorded} — v2, ${DUTIES.forbid}.`), "the seats page does not say the policy recorded, v2, forbid");
-      log("forbid recorded through the policy page; the seats page says Policy recorded — v2, forbid. (W4)");
+      const bannerAtV2 = `${DUTIES.recorded} — v2: ${DUTIES.forbid} · ${DUTIES.offering}.`;
+      assert(says(atV2, bannerAtV2), `the seats page does not say ${bannerAtV2}`);
+      log(`forbid recorded through the policy page; the seats page says ${bannerAtV2} (W4; R2a)`);
 
       // 3 · UNDER FORBID, THE OWNER — this asset's mediator — INVITED TO ITS ISSUER SEAT: refused by the policy's sentence.
       const refused = await submitForm(atV2, cookie, { email, role: "issuer" }, seatsUrl, { near: 'name="email"' });
@@ -4095,7 +4106,7 @@ try {
       log("under forbid, the mediator invited to the issuer seat is refused by the policy's sentence — nothing written (W4)");
 
       // 4 · PERMIT AGAIN (v3) — and the same invitation admitted, and accepted through the link by the owner's session.
-      const permitDone = await submitForm(await readPage(policyUrl), cookie, { duties: "permit", reason: "back to the demo's posture" }, policyUrl);
+      const permitDone = await submitForm(await readPage(policyUrl), cookie, { duties: "permit", referral: "offering", reason: "back to the demo's posture" }, policyUrl);
       assert(permitDone.location === `${seatsUrl}?msg=policy_recorded&version=3`, `recording permit again redirected to ${permitDone.location}`);
       const admitted = await submitForm(await readPage(seatsUrl), cookie, { email, role: "issuer" }, seatsUrl, { near: 'name="email"' });
       assert(admitted.location === seatsUrl, `the invitation under permit redirected to ${admitted.location}`);

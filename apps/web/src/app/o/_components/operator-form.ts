@@ -166,8 +166,14 @@ export const revokeSeatPath = (slug: string, assetId: string, seatId: string): s
 export const withdrawInvitationPath = (slug: string, assetId: string, invitationId: string): string =>
   `${seatsPath(slug, assetId)}/invitations/${invitationId}/withdraw`;
 
-/** THE DUTIES POLICY'S FORM (SPEC-0005 W4, ruling 6.4), a page of its own beneath its asset's seats page. */
+/** THE POLICY'S FORM (SPEC-0005 W4, ruling 6.4; R2a, both keys), a page of its own beneath its asset's seats page. */
 export const policyPath = (slug: string, assetId: string): string => `${seatsPath(slug, assetId)}/policy`;
+
+/**
+ * A GROUND'S CHECKBOX, BY ITS OWN NAME (R2a, stop 2 (b)) — `ground-first-time`, `ground-threshold`, … — the page draws
+ * one per ground and the act asks for each by name, so a form posts every ground it ticks as a field of its own.
+ */
+export const groundField = (ground: string): string => `ground-${ground}`;
 
 /** The ruleset library. */
 export const rulesetsPath = (slug: string): string => `${operatorPath(slug)}/rulesets`;

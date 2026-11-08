@@ -89,13 +89,19 @@ import { BANNERS, truncate } from "../_components/shared";
 import {
   DUTIES_WORDS,
   POLICY_COLUMNS,
+  POLICY_KEEPS_DRAFT,
   POLICY_WORDS,
+  REFERRAL_WORDS,
   caseDutiesLine,
   dutiesWarningLines,
   policyCells,
+  policyFacts,
   policyHead,
   policyMessageOf,
   policyRecordedBanner,
+  referralCell,
+  referralGroundWords,
+  referralPhrase,
   seatsCardDuties,
   ACT_MESSAGES,
   ACTS_BY_STATUS,
@@ -2935,53 +2941,74 @@ describe("chain chore 4 — the refusals, the cleared case's sentence, the Verdi
 describe("W4 — the duties policy's words, by name: the card, the page, the banner, the warning on three surfaces, the two refusals", () => {
   const v1 = { version: 1, duties: "permit" as const, since: 1, referral: { setting: "offering" as const, grounds: [], threshold: null, sample: null }, referralSince: 1, author: null, reason: "the default, written by migration 0064", recordedAt: utc(2026, 11, 1, 22, 0) };
   const v2 = { version: 2, duties: "forbid" as const, since: 2, referral: { setting: "offering" as const, grounds: [], threshold: null, sample: null }, referralSince: 1, author: "Martin H.", reason: "two firms now share this asset", recordedAt: utc(2026, 10, 27, 9, 12) };
+  /** R2a: drawing 1's v3 — the policy's grounds, first-time and above 25,000 units. */
+  const grounds = { setting: "grounds" as const, grounds: ["first-time", "threshold"] as const, threshold: 25_000n, sample: null };
 
   it("the one key's two words, and the card's and the page's words", () => {
     expect(DUTIES_WORDS).toEqual({ permit: "permit with warning", forbid: "forbid" });
     expect(POLICY_WORDS).toMatchObject({
-      card: "Duties",
+      card: "Policy",
       change: "Change the policy",
       theDefault: "the default",
       thePlatform: "the platform",
-      heading: "Change the duties policy",
+      heading: "Change the policy",
+      inForce: "In force",
+      dutiesLegend: "Duties",
+      reasonHelper: "Required. Shown in the Policy card's history with your name and the clock.",
       permitSentence: "permit with warning: one person may hold the issuer and mediator seats on this asset; the desk says so wherever it matters",
       forbidSentence: "forbid: no person may hold both; an invitation or acceptance that would make it so is refused",
       reason: "Reason",
       button: "Record policy",
       cancel: "Cancel",
     });
-    expect(POLICY_COLUMNS).toEqual(["Version", "Duties", "By", "Reason", "Recorded"]);
+    // R2a: THE REFERRAL BESIDE THE DUTIES — six columns (stop 2 (c)).
+    expect(POLICY_COLUMNS).toEqual(["Version", "Duties", "Referral", "By", "Reason", "Recorded"]);
   });
 
-  it("the policy page's four refusals, each by its key — never the case acts' map", () => {
+  it("the policy page's six refusals, each by its key — never the case acts' map — and the four that keep what was typed", () => {
     expect(POLICY_WORDS).toMatchObject({
       policy_reason: "a reason is required — at least ten characters; nothing was recorded",
       policy_version: "someone recorded a policy since this page was drawn — the one in force is above; choose again",
       policy_invalid: "the form was not understood — choose permit with warning or forbid; nothing was recorded",
+      // R2a (stop 2 (b)): the agent's setting, which arrives with R2b, and grounds the act could not read — word for word the order's.
+      policy_agent: "the agent decides arrives with R2b — choose another setting; nothing was recorded",
+      policy_referral:
+        "the grounds were not understood — tick at least one ground, give the threshold a whole number of units above zero and the sample a whole number of two or more; nothing was recorded",
       // W4's review: never "nothing was recorded" — the event follows the commit, and a fault there leaves the version.
       policy_failed: "the act did not finish — the policy in force is the one above; if it is not your choice, try again",
     });
     expect(POLICY_WORDS.policy_failed, "a fault after the commit leaves the version: the sentence must not deny it").not.toMatch(/nothing was/);
-    expect(["policy_reason", "policy_version", "policy_invalid", "policy_failed"].map((key) => policyMessageOf(key))).toEqual([
+    expect(["policy_reason", "policy_version", "policy_invalid", "policy_agent", "policy_referral", "policy_failed"].map((key) => policyMessageOf(key))).toEqual([
       "policy_reason",
       "policy_version",
       "policy_invalid",
+      "policy_agent",
+      "policy_referral",
       "policy_failed",
     ]);
+    // WHAT WAS TYPED, KEPT after the floor, the agent, the grounds and a fault; never after the version moved.
+    expect(POLICY_KEEPS_DRAFT).toEqual(["policy_reason", "policy_agent", "policy_referral", "policy_failed"]);
     expect(policyMessageOf("seat_held"), "a seat key is the seats page's").toBeNull();
     expect(policyMessageOf("constructor"), "an own key, never the prototype").toBeNull();
   });
 
-  it("the Duties card's head and history: *the default* for v1, the recorder after it; the reason in quotes; the clock the seats' tables'", () => {
-    expect(policyHead(v1)).toBe("permit with warning · v1 · the default");
-    expect(policyHead(v2)).toBe("forbid · v2 · Martin H.");
-    expect(policyCells(v1)).toEqual(["v1", "permit with warning", "the platform", '"the default, written by migration 0064"', clock(v1.recordedAt)]);
-    expect(policyCells(v2)).toEqual(["v2", "forbid", "Martin H.", '"two firms now share this asset"', "27 Oct 2026, 09:12 UTC"]);
+  it("the Policy card's head and history: both keys; *the default* for v1, the recorder after it; the referral stacked; the reason in quotes; the clock the seats' tables'", () => {
+    expect(policyHead(v1, 0)).toBe("duties: permit with warning · referral: the offering decides · v1 · the default");
+    expect(policyHead(v2, 0)).toBe("duties: forbid · referral: the offering decides · v2 · Martin H.");
+    expect(policyCells(v1, 0)).toEqual([
+      "v1",
+      "permit with warning",
+      { lines: ["the offering decides"], beneath: ["level 1"] },
+      "the platform",
+      '"the default, written by migration 0064"',
+      clock(v1.recordedAt),
+    ]);
+    expect(policyCells(v2, 0)).toEqual(["v2", "forbid", { lines: ["the offering decides"], beneath: ["level 1"] }, "Martin H.", '"two firms now share this asset"', "27 Oct 2026, 09:12 UTC"]);
   });
 
-  it("the banner after the act, and the Seats card's aside", () => {
-    expect(policyRecordedBanner(2, "forbid")).toBe("Policy recorded — v2, forbid.");
-    expect(policyRecordedBanner(3, "permit")).toBe("Policy recorded — v3, permit with warning.");
+  it("the banner after the act, from the version the history holds — both keys — and the Seats card's aside", () => {
+    expect(policyRecordedBanner(v2)).toBe("Policy recorded — v2: forbid · the offering decides.");
+    expect(policyRecordedBanner({ ...v1, version: 3, referral: grounds })).toBe("Policy recorded — v3: permit with warning · the policy's grounds.");
     expect(seatsCardDuties("permit")).toBe("duties: permit with warning");
     expect(seatsCardDuties("forbid")).toBe("duties: forbid");
   });
@@ -3023,6 +3050,73 @@ describe("W4 — the duties policy's words, by name: the card, the page, the ban
     expect(decisionCardRows(caseFile()).map((row) => row.key)).not.toContain("duties");
     expect(decisionCardRows(caseFile({ act: { kind: "closed", refusal: "decided" } }), { issues: true, duties: "permit", since: 1 }).map((row) => row.key)).not.toContain("duties");
     expect(decisionCardRows(caseFile({ act: { kind: "complete" } }), { issues: true, duties: "permit", since: 1 }).map((row) => row.key)).not.toContain("duties");
+  });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * SPEC-0005 R2a — THE REFERRAL'S WORDS, BY NAME (stop 2 (b), (c); drawings 1
+ * and 2; addendum 1, B). Spelled here, the contract.
+ * ══════════════════════════════════════════════════════════════════════════ */
+describe("R2a — the referral's words, by name: the four settings, the grounds, the page's boxes, the card's head and cell, the facts line", () => {
+  const v3 = {
+    version: 3,
+    duties: "permit" as const,
+    since: 1,
+    referral: { setting: "grounds" as const, grounds: ["first-time", "threshold"] as const, threshold: 25_000n, sample: null },
+    referralSince: 3,
+    author: "Martin H.",
+    reason: "First subscriptions and large ones to a person; the rest the rules can clear.",
+    recordedAt: utc(2026, 11, 7, 17, 40),
+  };
+
+  it("each setting's word, level and sentence — the order's words, the agent's R2b's", () => {
+    expect(REFERRAL_WORDS.legend).toBe("Referral — who decides a subscription");
+    expect(REFERRAL_WORDS.setting).toEqual({
+      every: "every subscription to a person",
+      offering: "the offering decides",
+      grounds: "the policy's grounds",
+      agent: "an agent decides",
+    });
+    expect(REFERRAL_WORDS.level).toEqual({ every: "level 0", offering: "level 1" });
+    expect(REFERRAL_WORDS.sentence).toEqual({
+      every: "every subscription to a person: the rules clear nothing; a mediator decides each one (level 0)",
+      offering: "the offering decides: each offering's own requirement, pinned at publication — a mediator reviews every subscription, or none (level 1, the default)",
+      grounds: "the policy's grounds: a subscription goes to a person when any ground you tick holds; the rules clear the rest",
+      agent:
+        "an agent decides what the grounds refer: the grounds above still send a subscription to a person; the agent takes those first, stricter than the rules and never looser, and leaves what it will not decide to a mediator (R2b)",
+    });
+  });
+
+  it("the grounds' words and the page's boxes — the finding named as addendum 1, B names it", () => {
+    expect(REFERRAL_WORDS).toMatchObject({
+      firstTime: "first-time counterparty",
+      exception: "an open finding on the asset (recorded by an auditor)",
+      above: "above",
+      units: "units",
+      sampleOf: "a sample of one in",
+      firstTimeBox: "a first-time counterparty — the investor's first subscription on this asset",
+      sampleBox: "a sample — one in",
+      sampleBoxTail: ", chosen by the order's own id",
+    });
+  });
+
+  it("the grounds in words, in REFERRAL_GROUNDS' order — the threshold through the one formatter at the asset's exponent, the sample grouped", () => {
+    const all = { setting: "grounds" as const, grounds: ["first-time", "threshold", "sample", "exception"] as const, threshold: 25_000n, sample: 1_000 };
+    expect(referralGroundWords(all, 0)).toEqual(["first-time counterparty", "above 25,000 units", "a sample of one in 1,000", "an open finding on the asset (recorded by an auditor)"]);
+    // THE EXPONENT IS READ, NEVER ASSUMED (I-13): the same minor units at two places print two places.
+    expect(referralGroundWords({ ...all, grounds: ["threshold"] }, 2)).toEqual(["above 250.00 units"]);
+    expect(referralGroundWords({ setting: "every", grounds: [], threshold: null, sample: null }, 0)).toEqual([]);
+    // A BROKEN ROW FAILS LOUDLY: a ground without its number is what 0070's CHECK forbids.
+    expect(() => referralGroundWords({ ...all, grounds: ["threshold"], threshold: null }, 0)).toThrow(/0070's CHECK/);
+  });
+
+  it("the card's head, the history's cell, the facts line and the banner — drawing 1's v3 and drawing 2's facts", () => {
+    expect(referralPhrase(v3.referral, 0)).toBe("the policy's grounds — first-time counterparty · above 25,000 units");
+    expect(policyHead(v3, 0)).toBe("duties: permit with warning · referral: the policy's grounds — first-time counterparty · above 25,000 units · v3 · Martin H.");
+    expect(referralCell(v3.referral, 0)).toEqual({ lines: ["the policy's grounds"], beneath: ["first-time counterparty · above 25,000 units"] });
+    expect(referralCell({ setting: "every", grounds: [], threshold: null, sample: null }, 0)).toEqual({ lines: ["every subscription to a person"], beneath: ["level 0"] });
+    expect(policyFacts(v3)).toBe("In force: duties: permit with warning · referral: the policy's grounds · v3 · Martin H. · 7 Nov 2026, 17:40 UTC");
+    expect(policyRecordedBanner(v3)).toBe("Policy recorded — v3: permit with warning · the policy's grounds.");
   });
 });
 

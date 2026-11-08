@@ -281,7 +281,7 @@ const CC4_RUN = process.env.SHOTS_SET === "chain-chore-4";
 if (CC4_RUN && !CHAIN_RUN) throw new Error("SHOTS_SET=chain-chore-4 is the chain run's: set SHOTS_CHAIN=1, on a database with the fixture's chain layer");
 /**
  * W4 — A SET OF ITS OWN (the order §0.9; addendum 1, C, L): `SHOTS_SET=w4` on the chain run takes the duties policy's
- * nine pictures — A's Duties card, its policy page, the warning under permit and under forbid, the Overview's Seats
+ * nine pictures — A's Duties card (the Policy card since R2a), its policy page, the warning under permit and under forbid, the Overview's Seats
  * card, the case page's duties row (an issuer seat staged for Martin on B, the file named so), the invitation refused
  * by the policy, and Nadia's Desk and B's Offerings tab — into `docs/gates/w4/`.
  */
@@ -3621,7 +3621,7 @@ const CC4_PEOPLE = [
 /**
  * W4 — THE DUTIES POLICY'S TEN (the order §0.9; addendum 1, C, L; addendum 2, F), on the chain run, the fixture's A and B as it
  * plants them: Martin issuer and mediator on A, Nadia B's issuer and nothing else. Taken in the order the state
- * allows — A at v1: the Duties card (w4-01), the policy page (w4-02), the warning beneath the live seats (w4-03), the
+ * allows — A at v1: the Duties card (w4-01; the Policy card since R2a), the policy page (w4-02), the warning beneath the live seats (w4-03), the
  * Overview's Seats card with its aside and its line (w4-05); forbid recorded THROUGH THE POLICY PAGE'S FORM (v2): the
  * warning's forbid form, *revoke one* (w4-04), and Priya — A's mediator — invited to A's issuer seat under it, refused
  * by the policy's sentence beneath the form (w4-07); then permit recorded again (v3) through the same form. Martin on
@@ -3696,7 +3696,7 @@ async function restorePermit(page, where) {
     await own.goto(`${ORIGIN}${W4_A}/seats/policy`, { waitUntil: "networkidle" });
     await submit(own, { fields: { reason: "the pictures' permit, again" }, check: { duties: "permit" }, button: "Record policy", lands: "policy_recorded" }, where);
     const said = words(await own.locator("body").innerText());
-    assert(said.some((line) => line.includes("Policy recorded — v3, permit with warning.")), `${where}: permit again does not read v3 — ${JSON.stringify(said)}`);
+    assert(said.some((line) => line.includes("Policy recorded — v3: permit with warning · the offering decides.")), `${where}: permit again does not read v3 — ${JSON.stringify(said)}`);
   } finally {
     await own.close();
   }
@@ -3730,7 +3730,7 @@ const W4_PEOPLE = [
         name: "w4-01-martin-asset-a-seats-duties-card-v1",
         path: () => `${W4_A}/seats`,
         status: 200,
-        contains: ["Duties", "permit with warning · v1 · the default", "Change the policy", '"the default, written by the fixture"'],
+        contains: ["Policy", "duties: permit with warning · referral: the offering decides · v1 · the default", "Change the policy", '"the default, written by the fixture"'],
         anchorsInclude: [[`${W4_A}/seats/policy`, "Change the policy"]],
         never: ABC_ONLY,
       },
@@ -3739,8 +3739,8 @@ const W4_PEOPLE = [
         path: () => `${W4_A}/seats/policy`,
         status: 200,
         contains: [
-          "Change the duties policy",
-          "permit with warning · v1 · the default",
+          "Change the policy",
+          "In force: duties: permit with warning · referral: the offering decides · v1 · the default",
           "permit with warning: one person may hold the issuer and mediator seats on this asset; the desk says so wherever it matters",
           "forbid: no person may hold both; an invitation or acceptance that would make it so is refused",
           "Record policy",
@@ -3763,7 +3763,7 @@ const W4_PEOPLE = [
         path: () => `${W4_A}/seats/policy`,
         status: 200,
         submit: { fields: { reason: "the pictures' forbid" }, check: { duties: "forbid" }, button: "Record policy", lands: "policy_recorded" },
-        contains: ["Policy recorded — v2, forbid.", W4_FORBID_YOU, "forbid · v2 · Martin H."],
+        contains: ["Policy recorded — v2: forbid · the offering decides.", W4_FORBID_YOU, "duties: forbid · referral: the offering decides · v2 · Martin H."],
         never: ABC_ONLY,
       },
       {

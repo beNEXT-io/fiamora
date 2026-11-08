@@ -22,7 +22,7 @@
 /** The reason a test's planted v1 carries, unless the planter names its own. */
 export const TEST_DEFAULT_REASON = "the default, written by a test";
 
-/** The fixture's: the demo database reads it on the Duties card's history (addendum 1, A). */
+/** The fixture's: the demo database reads it on the Policy card's history (addendum 1, A; the Duties card before R2a). */
 export const FIXTURE_DEFAULT_REASON = "the default, written by the fixture";
 
 /**

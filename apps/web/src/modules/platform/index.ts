@@ -535,9 +535,9 @@ export function deskSentence(desk: Desk): string | null {
 /* The desk's cards, a person's standing, the landing (SPEC-0005 C1b) */
 /* ------------------------------------------------------------------ */
 
-import { formatTokenAmount } from "./token-amount";
+import { formatTokenAmount, parseTokenAmount, typedTokenAmount } from "./token-amount";
 
-export { formatTokenAmount };
+export { formatTokenAmount, parseTokenAmount, typedTokenAmount };
 
 /** One card of a desk: an asset, its facts, and what the person holds on it. */
 export interface DeskCard {
@@ -9874,6 +9874,16 @@ export async function policyOf(tenantId: string, assetId: string): Promise<Asset
   return current;
 }
 
+/**
+ * THE ASSET'S TOKEN EXPONENT (R2a, the reading's F7): its chain row's `decimals`, read through `chain`'s seam (iron
+ * rule 5 — the row is `chain`'s), and 0 where the asset has no chain row. The policy's threshold is stored in the
+ * minor units `orders.tokens` counts in, so the page parses a typed threshold with it and prints a stored one with it.
+ */
+export async function tokenExponentOf(tenantId: string, assetId: string): Promise<number> {
+  const row = await new ChainSeam().chainAssetFor({ tenantId: parse(z.string().uuid(), tenantId), assetId: parse(z.string().uuid(), assetId) });
+  return row?.decimals ?? 0;
+}
+
 const policyRecordSchema = z.object({
   duties: z.enum(DUTIES),
   /** The second key as posted — its setting a known word; its grounds, threshold and sample judged by `validReferral`. */
@@ -9890,7 +9900,7 @@ const policyRecordSchema = z.object({
 });
 
 /** The sample's ceiling — `referral_sample` is an `integer`; one in two thousand million is past any use. */
-const SAMPLE_MAX = 2_147_483_647;
+export const REFERRAL_SAMPLE_MAX = 2_147_483_647;
 
 /**
  * THE SECOND KEY, JUDGED BEFORE ANYTHING IS WRITTEN (R2a, stop 2 (a)) — the database's CHECKs say the same, so a
@@ -9907,7 +9917,7 @@ function validReferral(posted: { setting: ReferralSetting; grounds: readonly str
   if ((posted.setting === "grounds") !== grounds.length > 0) throw new PolicyActRefusal("referral");
   const ticked = (ground: ReferralGround) => grounds.includes(ground);
   if (ticked("threshold") !== (posted.threshold !== null) || (posted.threshold !== null && posted.threshold <= 0n)) throw new PolicyActRefusal("referral");
-  if (ticked("sample") !== (posted.sample !== null) || (posted.sample !== null && (posted.sample < 2 || posted.sample > SAMPLE_MAX))) {
+  if (ticked("sample") !== (posted.sample !== null) || (posted.sample !== null && (posted.sample < 2 || posted.sample > REFERRAL_SAMPLE_MAX))) {
     throw new PolicyActRefusal("referral");
   }
   return { setting: posted.setting, grounds, threshold: posted.threshold, sample: posted.sample };
