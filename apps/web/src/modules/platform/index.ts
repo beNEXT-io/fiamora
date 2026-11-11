@@ -535,9 +535,9 @@ export function deskSentence(desk: Desk): string | null {
 /* The desk's cards, a person's standing, the landing (SPEC-0005 C1b) */
 /* ------------------------------------------------------------------ */
 
-import { formatTokenAmount } from "./token-amount";
+import { TOKEN_AMOUNT_MAX, formatTokenAmount, parseTokenAmount, typedTokenAmount } from "./token-amount";
 
-export { formatTokenAmount };
+export { formatTokenAmount, parseTokenAmount, typedTokenAmount };
 
 /** One card of a desk: an asset, its facts, and what the person holds on it. */
 export interface DeskCard {
@@ -1407,7 +1407,9 @@ export interface MediationRow {
   clock: RaisedClock;
   /** What the offering's requirement said at acceptance (W1): null for one born before W1, or raised by others. */
   referral: "cleared" | "referred" | null;
-  /** Who has the case (W1): decided by, held by, a hold expired, or nobody. */
+  /** R2a: what held and the version, as the row records them — null before R2a, raised by others, or for a party. */
+  record: ReferralRecord | null;
+  /** Who has the case (W1): decided by, held by, a hold expired, the rules (R2a), or nobody. */
   holder: CaseHolder;
   /** The viewer is the investor behind the order (addendum 3, #8): the row carries no grounds. */
   party: boolean;
@@ -1423,11 +1425,44 @@ export type CaseHolder =
   | { kind: "decided"; act: "affirm" | "refuse"; by: string; reasonCode: string | null }
   | { kind: "held"; by: string; until: Date; reasonCode: string | null }
   | { kind: "hold-expired"; by: string; expiredAt: Date }
+  // R2a (stop 4 (c); the reading's F4, F11): A CLEARED CASE NOBODY TOOK, whose engine affirmation has landed — the
+  // rules decided it. Never where a decision row or a hold stands; never told to a party.
+  | { kind: "rules" }
   | { kind: "not-held" };
 
-/** The requirement as it spoke for one case (W1). */
+/**
+ * WHAT A REFERRAL ROW RECORDS AS HAVING HELD (SPEC-0005 R2a, stop 3): *every*, the *offering*'s requirement, or each of
+ * the policy's grounds that held. `referrals_grounds_known` says the same.
+ */
+export type ReferralCause = "every" | "offering" | ReferralGround;
+
+/**
+ * A REFERRAL ROW'S RECORD (R2a, stop 4) — what held and the version it was judged under, as the row records them,
+ * with that version's setting and two numbers and the asset's exponent the threshold is counted in (I-13): what the
+ * words need to say *referred: first-time counterparty · above 25,000 units · policy v3* and never recompute it.
+ */
+export interface ReferralRecord {
+  setting: ReferralSetting;
+  grounds: readonly ReferralCause[];
+  version: number;
+  threshold: bigint | null;
+  sample: number | null;
+  exponent: number;
+}
+
+/**
+ * The requirement as it spoke for one case (W1) — and since R2a what held and the version it was judged under
+ * (`record`: the grounds, the version, its setting and numbers). `record` null is a row from before R2a, read as level
+ * 1 — the offering's requirement, no grounds recorded — or a party's own case, whose grounds are withheld (addendum 3,
+ * #8's rule).
+ */
 export type CaseReferral =
-  | { kind: "referred" | "cleared"; offering: string; requirement: OfferingRequirement }
+  | {
+      kind: "referred" | "cleared";
+      offering: string;
+      requirement: OfferingRequirement;
+      record: ReferralRecord | null;
+    }
   | { kind: "before-w1" }
   | { kind: "external" };
 
@@ -1782,8 +1817,21 @@ async function deskFacts(tenantId: string, settlements: readonly AssetSettlement
       orderIds.length === 0
         ? []
         : await tx
-            .select({ id: referrals.id, orderId: referrals.orderId, offeringId: referrals.offeringId, outcome: referrals.outcome })
+            .select({
+              id: referrals.id, orderId: referrals.orderId, offeringId: referrals.offeringId, outcome: referrals.outcome,
+              // R2a: WHAT HELD AND THE VERSION, with that version's two numbers — by the row's own key, never the asset's latest.
+              grounds: referrals.grounds, policyVersion: referrals.policyVersion,
+              setting: assetPolicies.referral, threshold: assetPolicies.referralThreshold, sample: assetPolicies.referralSample,
+            })
             .from(referrals)
+            .leftJoin(
+              assetPolicies,
+              and(
+                eq(assetPolicies.tenantId, referrals.tenantId),
+                eq(assetPolicies.assetId, referrals.policyAssetId),
+                eq(assetPolicies.version, referrals.policyVersion),
+              ),
+            )
             .where(inArray(referrals.orderId, orderIds)),
     holds:
       ids.length === 0
@@ -1819,6 +1867,11 @@ async function deskFacts(tenantId: string, settlements: readonly AssetSettlement
   };
   return {
     referralOf: new Map(read.referrals.map((row) => [row.orderId, row])),
+    // R2a: A ROW'S RECORD, at the exponent its asset counts in — null for a row from before R2a.
+    recordOf: (row: (typeof read.referrals)[number], exponent: number): ReferralRecord | null =>
+      row.policyVersion === null || row.setting === null
+        ? null
+        : { setting: row.setting, grounds: referralCausesOf(row.grounds), version: row.policyVersion, threshold: row.threshold, sample: row.sample, exponent },
     holdsOf: (settlementId: string) => read.holds.filter((row) => row.settlementId === settlementId),
     decisionOf: new Map(read.decisions.map((row) => [row.settlementId, row])),
     named,
@@ -2056,13 +2109,24 @@ async function queueRowsOf(
   settlements: readonly AssetSettlementView[],
   viewerUserId: string | null,
 ): Promise<{ rows: MediationRow[]; mine: Set<string> }> {
-  const [names, verdicts, facts, mine] = await Promise.all([
+  const [names, verdicts, facts, mine, exponent] = await Promise.all([
     caseNames(scope.tenantId, scope.assetId, settlements),
     decidingVerdicts(scope.tenantId, settlements),
     deskFacts(scope.tenantId, settlements),
     viewerParticipations(scope.tenantId, viewerUserId),
+    tokenExponentOf(scope.tenantId, scope.assetId),
   ]);
   const now = new Date();
+  // R2a (stop 4 (c); F11): THE ENGINE'S AFFIRMATIONS THAT LANDED, for every cleared case of ours carrying its birth
+  // verdict — one read for the page, never one per row.
+  const landed = await new ChainSeam().mediationsLanded(
+    scope.tenantId,
+    settlements.flatMap((settlement) =>
+      settlement.origin === "platform" && settlement.orderId !== null && settlement.verdictId !== null && facts.referralOf.get(settlement.orderId)?.outcome === "cleared"
+        ? [{ settlementId: settlement.id, verdictId: settlement.verdictId }]
+        : [],
+    ),
+  );
 
   const rows = settlements.map((settlement): MediationRow => {
     const { at, clock } = raisedClock(settlement.raisedAt, settlement.createdAt);
@@ -2071,6 +2135,8 @@ async function queueRowsOf(
     const party =
       viewerUserId !== null &&
       ((settlement.orderId !== null && names.orders.get(settlement.orderId)?.userId === viewerUserId) || onTheirLegs(settlement, mine));
+    const referralRow = settlement.orderId ? facts.referralOf.get(settlement.orderId) : undefined;
+    const held = holderOf(settlement.id, facts, now, party);
     const common = {
       settlementId: settlement.id,
       state: settlement.domainState,
@@ -2078,8 +2144,11 @@ async function queueRowsOf(
       raisedAt: at,
       clock,
       // THE REQUIREMENT AS IT SPOKE, read from its row rather than inferred (W1).
-      referral: settlement.orderId ? (facts.referralOf.get(settlement.orderId)?.outcome ?? null) : null,
-      holder: holderOf(settlement.id, facts, now, party),
+      referral: referralRow?.outcome ?? null,
+      // R2a: WHAT HELD AND THE VERSION — never a party's: the grounds are about them (addendum 3, #8's rule).
+      record: referralRow && !party ? facts.recordOf(referralRow, exponent) : null,
+      // R2a: THE RULES DECIDED A CLEARED CASE NOBODY TOOK, once the engine's affirmation landed (F4) — never told to a party.
+      holder: held.kind === "not-held" && !party && landed.has(settlement.id) ? ({ kind: "rules" } as const) : held,
       party,
     };
     if (settlement.origin === "platform") {
@@ -2120,6 +2189,24 @@ export interface MediationQueue {
 /** Whether two verdicts' reasons differ — as recorded, in order. */
 function reasonsDiffer(a: readonly string[], b: readonly string[]): boolean {
   return a.length !== b.length || a.some((reason, i) => reason !== b[i]);
+}
+
+/**
+ * ONE HOLD AS IT STANDS — THE ONE DERIVATION (W2 §4.12; R2a's review, 6: the case file's and the report's, once — rule
+ * 9), judged in this order: RENEWED by a later hold taken up before it ran out; ENDED by the decision that fell inside
+ * its window; IN FORCE until it runs out; EXPIRED. With the instant its span ended: the later hold's start, the
+ * decision, its own expiry, or now while it stands. Pure.
+ */
+export function holdStanding(
+  hold: { createdAt: Date; expiresAt: Date },
+  /** The next hold taken on the same case, if any — the holds are read newest first. */
+  later: { createdAt: Date } | undefined,
+  decidedAt: Date | null,
+  now: Date,
+): { status: CaseHold["status"]; end: Date } {
+  if (later !== undefined && later.createdAt < hold.expiresAt) return { status: "renewed", end: later.createdAt };
+  if (decidedAt !== null && decidedAt < hold.expiresAt && decidedAt > hold.createdAt) return { status: "ended", end: decidedAt };
+  return hold.expiresAt > now ? { status: "in force", end: now } : { status: "expired", end: hold.expiresAt };
 }
 
 /**
@@ -2221,9 +2308,7 @@ export async function readCaseFile(
   const now = new Date();
   const holdRows = facts.holdsOf(settlement.id);
   const caseHolds = holdRows.map((row, i): CaseHold => {
-    const later = i > 0 ? holdRows[i - 1] : undefined;
-    const ended = decidedAt !== null && decidedAt < row.expiresAt && decidedAt > row.createdAt;
-    const status = later && later.createdAt < row.expiresAt ? "renewed" : ended ? "ended" : row.expiresAt > now ? "in force" : "expired";
+    const { status } = holdStanding(row, i > 0 ? holdRows[i - 1] : undefined, decidedAt, now);
     return {
       by: facts.named(row.userId),
       reasonCode: party ? null : row.reasonCode,
@@ -2318,7 +2403,14 @@ export async function readCaseFile(
       );
       if (!offered) throw new Error(`referral ${referralRow.id} names an offering this tenant does not hold`);
       const pins = await requirementPins(scope.tenantId, offered.mediatorRequirementReason === null ? [] : [referralRow.offeringId]);
-      referral = { kind: referralRow.outcome, offering: offered.name, requirement: requirementOf(offered, pins.get(referralRow.offeringId) ?? null) };
+      referral = {
+        kind: referralRow.outcome,
+        offering: offered.name,
+        requirement: requirementOf(offered, pins.get(referralRow.offeringId) ?? null),
+        // R2a: WHAT HELD, AS THE ROW RECORDS IT — never recomputed, so a later version cannot rewrite why; never a
+        // party's (addendum 3, #8's rule), whose own case reads the words from before R2a.
+        record: party ? null : facts.recordOf(referralRow, await tokenExponentOf(scope.tenantId, scope.assetId)),
+      };
     }
 
     // R-21 — THE PROVISIONAL READING (W2 §4.11): on a referred case with no
@@ -7314,55 +7406,175 @@ export async function submitOrder(request: unknown): Promise<SubmitOrderResult> 
 /* ------------------------------------------------------------------ */
 
 /**
- * THE REQUIREMENT AT ACCEPTANCE — SPEC-0005 W1 (the brief's decisions; §10 as
- * amended by erratum 0.2.7).
+ * THE SAMPLE'S PICK (SPEC-0005 R2a, stop 3; the reading's F8, addendum 1, E): an order is in a one-in-N sample when the
+ * last eight hex digits of its id, read as an unsigned whole number, divide by N. Order ids are random v4 uuids
+ * (`gen_random_uuid`), so the pick is even; it is a function of the id alone, so a heal picks as the first pass did,
+ * and nothing reads it again — the report reads the row's grounds, never this.
+ */
+export function sampled(orderId: string, n: number): boolean {
+  const tail = orderId.replaceAll("-", "").slice(-8);
+  if (!/^[0-9a-f]{8}$/i.test(tail)) throw new Error(`sampled: ${orderId} is not an order's id`);
+  if (!Number.isSafeInteger(n) || n < 2) throw new Error(`sampled: one in ${n} is not a sample`);
+  return Number.parseInt(tail, 16) % n === 0;
+}
+
+/**
+ * WHAT THE POLICY IN FORCE MAKES OF ONE ACCEPTED ORDER (R2a, stop 3) — pure, given the facts that held at acceptance:
+ * *every* refers it (`every`); the *offering* decides by its own requirement (`offering`, or nothing); the policy's
+ * grounds — and the agent's setting, which in R2a evaluates as the grounds and in R2b says who decides — refer it by
+ * every ticked ground that held, in `REFERRAL_GROUNDS`' order: a first-time counterparty; more units than the
+ * threshold (equal is not above); the sample's pick; an open finding on the asset. Nothing held is cleared.
  *
- * An accepted order is REFERRED when the offering it was placed under requires
- * a mediator, and CLEARED otherwise — an offering published before W1 states
- * no requirement and clears. One row per evaluation, keyed on the ORDER: the
- * gateway births the settlement minutes after this speaks, so the row cannot
- * name it, and the queue resolves order → settlement as it already does.
+ * THE ISSUER'S REQUIREMENT IS A FLOOR AT EVERY LEVEL (the founder's ruling at R2a's walk, 8 November — addendum 2, A):
+ * the issuer carries the responsibility (D-1), so an offering published with a mediator required refers every
+ * subscription on it whatever the dial says. Under the grounds and the agent, such an order's causes are the floor
+ * first — `offering`, in `CAUSE_ORDER`'s order — then every ticked ground that held; on an offering that requires none,
+ * the grounds alone. The dial adds review; it never takes it away.
+ */
+export function referralCauses(
+  policy: AssetReferral,
+  facts: { mediatorRequired: boolean; orderId: string; tokens: bigint; firstTime: boolean; openFinding: boolean },
+): ReferralCause[] {
+  if (policy.setting === "every") return ["every"];
+  if (policy.setting === "offering") return facts.mediatorRequired ? ["offering"] : [];
+  const held = policy.grounds.filter((ground) => {
+    if (ground === "first-time") return facts.firstTime;
+    if (ground === "threshold") return policy.threshold !== null && facts.tokens > policy.threshold;
+    if (ground === "sample") return policy.sample !== null && sampled(facts.orderId, policy.sample);
+    return facts.openFinding;
+  });
+  return facts.mediatorRequired ? ["offering", ...held] : held;
+}
+
+/** A row's grounds as the type knows them — the CHECK admits nothing else, so anything else is a broken row, and loud. */
+function referralCausesOf(stored: readonly string[]): ReferralCause[] {
+  const known: readonly string[] = ["every", "offering", ...REFERRAL_GROUNDS];
+  for (const ground of stored) if (!known.includes(ground)) throw new Error(`a referral records a ground nobody declared: ${ground}`);
+  return stored as ReferralCause[];
+}
+
+/**
+ * THE REQUIREMENT AT ACCEPTANCE — SPEC-0005 W1 (the brief's decisions; §10 as amended by erratum 0.2.7) — AND SINCE
+ * R2a THE ASSET'S REFERRAL POLICY (stop 3; addendum 1, B, E).
  *
- * IDEMPOTENT ON THE ORDER. The first pass writes the row; the heal reads it
- * back, and writes it only where the first pass died before it did — so one
- * order is evaluated once, whatever retries follow. What the row says is the
- * authority for the raise: cleared, the order's verdict rides; referred, none.
+ * The policy in force decides: *every* subscription to a person refers the order; *the offering decides* — W1's, every
+ * asset's v1 — refers it when the offering it was placed under requires a mediator, and clears it otherwise (an
+ * offering published before W1 states no requirement and clears); *the policy's grounds* refer it when any ticked
+ * ground held — and, the issuer's requirement a floor at every level, whenever its offering requires a mediator
+ * (`referralCauses`; addendum 2, A). The row records what held and the version — `policy_asset_id` the offering's own
+ * asset, never another's (the reading's F9: the key proves the version exists, this proves whose it is). One row per
+ * evaluation, keyed on the ORDER: the gateway births the settlement minutes after this speaks, so the row cannot name
+ * it, and the queue resolves order → settlement as it already does.
  *
- * A referral is recorded on the order's stream (`SettlementReferred`), keyed
- * so the heal adds none. A cleared one is not an event: the order's own
- * `OrderAccepted` already says everything a cleared order did.
+ * AS AT THE ORDER'S ACCEPTANCE (the reading's F5): the version in force is the highest recorded at or before the
+ * order's `decided_at`; a finding is open by its latest row at or before it; an earlier order counts against
+ * *first-time* only if it was decided by then. Each is asked in SQL against the order's own row, at the database's
+ * precision, inside this one transaction — so a heal that writes the row late says what the first pass would have.
+ * `decided_at` is the app's clock and a version's `created_at` the database's, as everywhere the house compares the
+ * two: within their skew the edge is either side.
+ *
+ * IDEMPOTENT ON THE ORDER. The row that stands is the answer: the heal reads it back, and evaluates and writes only
+ * where the first pass died before it did — so one order is evaluated once, whatever retries follow. What the row
+ * says is the authority for the raise: cleared, the order's verdict rides; referred, none.
+ *
+ * A referral is recorded on the order's stream (`SettlementReferred`, with what held and the version), keyed so the
+ * heal adds none. A cleared one is not an event: the order's own `OrderAccepted` already says everything a cleared
+ * order did.
  */
 async function referralFor(
   standing: ParticipantStanding,
-  offering: { id: string; mediatorRequired: boolean; mediatorRequirementReason: string | null },
+  offering: { id: string; assetId: string; mediatorRequired: boolean; mediatorRequirementReason: string | null },
   orderId: string,
   verdictId: string,
   actorUserId: string,
 ): Promise<{ id: string; outcome: "cleared" | "referred" }> {
-  const evaluated = offering.mediatorRequired ? "referred" : "cleared";
   const row = await withTenant(standing.tenantId, async (tx) => {
+    const columns = { id: referrals.id, outcome: referrals.outcome, grounds: referrals.grounds, policyVersion: referrals.policyVersion };
+    // ONE REFERRAL PER ORDER: the row that stands is the answer, never evaluated again.
+    const [stood] = await tx.select(columns).from(referrals).where(eq(referrals.orderId, orderId)).limit(1);
+    if (stood) return stood;
+
+    // THE VERSION IN FORCE AT ACCEPTANCE — and before its first row was written, its first row: 0064 wrote v1 for
+    // every asset that existed, after the orders those assets already held, and v1 is the policy an asset has had
+    // since its first day (W4's addendum 1, A).
+    const versions = await tx.execute(sql`
+      select p.version, p.referral, p.referral_grounds, p.referral_threshold::text as threshold, p.referral_sample
+        from asset_policies p, orders me
+       where me.id = ${orderId}::uuid and p.asset_id = ${offering.assetId}::uuid
+       order by (p.created_at <= me.decided_at) desc,
+                case when p.created_at <= me.decided_at then p.version else -p.version end desc
+       limit 1`);
+    const inForce = versions.rows[0] as
+      | { version: number; referral: ReferralSetting; referral_grounds: string[]; threshold: string | null; referral_sample: number | null }
+      | undefined;
+    if (!inForce) throw new AssetPolicyMissing(offering.assetId);
+    const policy = referralOfRow({
+      referral: inForce.referral,
+      referralGrounds: inForce.referral_grounds,
+      referralThreshold: inForce.threshold === null ? null : BigInt(inForce.threshold),
+      referralSample: inForce.referral_sample,
+    });
+
+    const [order] = await tx.select({ tokens: orders.tokens, decidedAt: orders.decidedAt }).from(orders).where(eq(orders.id, orderId)).limit(1);
+    if (!order || order.decidedAt === null) throw new Error(`order ${orderId} is not decided — a referral is evaluated at acceptance`);
+
+    // EACH FACT ASKED ONLY WHERE ITS GROUND IS TICKED — nothing is read on the order's path that the policy does not use.
+    // FIRST-TIME: no other order by this participation on an offering of this asset, accepted or returned, created
+    // before this one (then by id) and decided by the time this one was — a refused or unfilled one does not count.
+    const firstTime = policy.grounds.includes("first-time")
+      ? ((
+          await tx.execute(sql`
+            select not exists (
+              select 1 from orders o join offerings f on f.id = o.offering_id, orders me
+               where me.id = ${orderId}::uuid and f.asset_id = ${offering.assetId}::uuid
+                 and o.participation_id = me.participation_id and o.id <> me.id
+                 and o.status in ('accepted', 'returned') and o.decided_at <= me.decided_at
+                 and (o.created_at, o.id) < (me.created_at, me.id)
+            ) as first`)
+        ).rows[0] as { first: boolean }).first
+      : false;
+    // AN OPEN FINDING (addendum 1, B): a finding an auditor recorded on the asset, its latest row at or before the
+    // acceptance `open` — recorded and not explained or closed, or re-opened. The latest by clock, then id (`latestOf`).
+    const openFinding = policy.grounds.includes("exception")
+      ? ((
+          await tx.execute(sql`
+            select exists (
+              select 1 from (
+                select distinct on (x.key) x.status
+                  from exceptions x, orders me
+                 where me.id = ${orderId}::uuid and x.asset_id = ${offering.assetId}::uuid and x.kind = 'finding'
+                   and x.created_at <= me.decided_at
+                 order by x.key, x.created_at desc, x.id desc
+              ) latest
+               where latest.status = 'open'
+            ) as open`)
+        ).rows[0] as { open: boolean }).open
+      : false;
+
+    const grounds = referralCauses(policy, { mediatorRequired: offering.mediatorRequired, orderId, tokens: order.tokens, firstTime, openFinding });
     const [written] = await tx
       .insert(referrals)
       .values({
         tenantId: standing.tenantId,
         orderId,
         offeringId: offering.id,
-        outcome: evaluated,
-        // WHAT IT READ: the switch, the reason (null before W1) and the order's verdict.
+        outcome: grounds.length > 0 ? "referred" : "cleared",
+        // WHAT IT READ: the switch, the reason (null before W1) and the order's verdict — today's shape (stop 3).
         detail: {
           mediatorRequired: offering.mediatorRequired,
           mediatorRequirementReason: offering.mediatorRequirementReason,
           verdictId,
         },
+        // R2a: WHAT HELD, AND THE VERSION — the offering's own asset's.
+        grounds,
+        policyAssetId: offering.assetId,
+        policyVersion: inForce.version,
       })
       .onConflictDoNothing({ target: [referrals.tenantId, referrals.orderId] })
-      .returning({ id: referrals.id, outcome: referrals.outcome });
+      .returning(columns);
     if (written) return written;
-    const [read] = await tx
-      .select({ id: referrals.id, outcome: referrals.outcome })
-      .from(referrals)
-      .where(eq(referrals.orderId, orderId))
-      .limit(1);
+    // A RACE LOST TO THE OTHER PASS: its row is the answer.
+    const [read] = await tx.select(columns).from(referrals).where(eq(referrals.orderId, orderId)).limit(1);
     if (!read) throw new Error(`order ${orderId}'s referral neither wrote nor reads back`);
     return read;
   });
@@ -7371,12 +7583,20 @@ async function referralFor(
       tenantId: standing.tenantId,
       stream: `order:${orderId}`,
       type: "SettlementReferred",
-      payload: { orderId, offeringId: offering.id, referralId: row.id, reason: offering.mediatorRequirementReason },
+      payload: {
+        orderId,
+        offeringId: offering.id,
+        referralId: row.id,
+        reason: offering.mediatorRequirementReason,
+        // R2a (stop 3): what held and the version it was judged under — empty and null for a row from before R2a.
+        grounds: row.grounds,
+        policyVersion: row.policyVersion,
+      },
       actorUserId,
       reference: `order.referred:${orderId}`,
     });
   }
-  return row;
+  return { id: row.id, outcome: row.outcome };
 }
 
 /**
@@ -9710,16 +9930,63 @@ export async function redeemSeatInvitation(request: { token: string; userId: str
 export const DUTIES = ["permit", "forbid"] as const;
 export type Duties = (typeof DUTIES)[number];
 
-/** One version of an asset's duties policy, as the desk reads it. */
+/**
+ * THE SECOND KEY'S FOUR SETTINGS (SPEC-0005 R2a, ruling 3.2) — who decides a subscription: *every* one to a person
+ * (level 0); the *offering* decides by its own requirement (level 1, W1's, the default); the policy's *grounds*; an
+ * *agent* decides what the grounds refer (R2b — `recordPolicy` refuses it until then). `asset_policies_referral_check`
+ * says the same.
+ */
+export const REFERRAL_SETTINGS = ["every", "offering", "grounds", "agent"] as const;
+export type ReferralSetting = (typeof REFERRAL_SETTINGS)[number];
+
+/**
+ * THE POLICY'S FOUR GROUNDS, IN THEIR ORDER (ruling 3.2) — the order a referral row records the ones that held in.
+ * `exception` is an open finding on the asset: one an auditor recorded, or re-opened, and has not explained or closed
+ * (the reading's F2). `asset_policies_referral_grounds_known` says the same.
+ */
+export const REFERRAL_GROUNDS = ["first-time", "threshold", "sample", "exception"] as const;
+export type ReferralGround = (typeof REFERRAL_GROUNDS)[number];
+
+/**
+ * THE SECOND KEY, AS ONE VERSION HOLDS IT: the setting; the grounds ticked, in `REFERRAL_GROUNDS`' order; the
+ * threshold in the asset's minor units (I-13) where its ground is ticked; the sample's N where its ground is.
+ */
+export interface AssetReferral {
+  setting: ReferralSetting;
+  grounds: readonly ReferralGround[];
+  threshold: bigint | null;
+  sample: number | null;
+}
+
+/** One version of an asset's policy — both keys — as the desk reads it. */
 export interface AssetPolicy {
   version: number;
   duties: Duties;
   /** The first version of the run the current word belongs to — *forbids it since v2* stays v2 after a v3 that forbids again. */
   since: number;
+  /** The second key (R2a). */
+  referral: AssetReferral;
+  /** The first version of the run the current referral belongs to — the duties' `since`, for the second key. */
+  referralSince: number;
   /** Who recorded it, by display name else address; null is the platform (the migration's v1, a fixture's). */
   author: string | null;
   reason: string;
   recordedAt: Date;
+}
+
+/** Whether two versions carry the same referral — the setting, the grounds, the threshold and the sample, all four. */
+function sameReferral(a: AssetReferral, b: AssetReferral): boolean {
+  return a.setting === b.setting && a.grounds.join() === b.grounds.join() && a.threshold === b.threshold && a.sample === b.sample;
+}
+
+/** A version's referral from its row: the grounds in `REFERRAL_GROUNDS`' order, whatever order the array holds. */
+function referralOfRow(row: { referral: ReferralSetting; referralGrounds: string[]; referralThreshold: bigint | null; referralSample: number | null }): AssetReferral {
+  return {
+    setting: row.referral,
+    grounds: REFERRAL_GROUNDS.filter((ground) => row.referralGrounds.includes(ground)),
+    threshold: row.referralThreshold,
+    sample: row.referralSample,
+  };
 }
 
 /**
@@ -9735,8 +10002,12 @@ export class AssetPolicyMissing extends Error {
   }
 }
 
-/** Why the policy page's act refused (W4) — each the key of its `?msg=` sentence. */
-export type PolicyActRefusalReason = "reason" | "version";
+/**
+ * Why the policy page's act refused (W4) — each the key of its `?msg=` sentence. R2a: `agent`, the setting that arrives
+ * with R2b; `referral`, the second key not understood — no ground under *grounds*, a ground under another setting, a
+ * threshold or a sample missing, out of range or given where its ground is not ticked.
+ */
+export type PolicyActRefusalReason = "reason" | "version" | "agent" | "referral";
 
 /** The policy act's refusal: typed, with its reason, so the action maps it to a sentence and never to a fault. */
 export class PolicyActRefusal extends Error {
@@ -9781,6 +10052,10 @@ export async function policyHistory(tenantId: string, assetId: string): Promise<
       .select({
         version: assetPolicies.version,
         duties: assetPolicies.duties,
+        referral: assetPolicies.referral,
+        referralGrounds: assetPolicies.referralGrounds,
+        referralThreshold: assetPolicies.referralThreshold,
+        referralSample: assetPolicies.referralSample,
         authorUserId: assetPolicies.authorUserId,
         reason: assetPolicies.reason,
         recordedAt: assetPolicies.createdAt,
@@ -9793,10 +10068,13 @@ export async function policyHistory(tenantId: string, assetId: string): Promise<
   const read: AssetPolicy[] = [];
   for (const row of rows) {
     const previous = read.at(-1);
+    const referral = referralOfRow(row);
     read.push({
       version: row.version,
       duties: row.duties,
       since: previous && previous.duties === row.duties ? previous.since : row.version,
+      referral,
+      referralSince: previous && sameReferral(previous.referral, referral) ? previous.referralSince : row.version,
       author: row.authorUserId === null ? null : (named.get(row.authorUserId)?.name ?? null),
       reason: row.reason,
       recordedAt: row.recordedAt,
@@ -9816,13 +10094,361 @@ export async function policyOf(tenantId: string, assetId: string): Promise<Asset
   return current;
 }
 
+/**
+ * THE ASSET'S TOKEN EXPONENT (R2a, the reading's F7): its chain row's `decimals`, read through `chain`'s seam (iron
+ * rule 5 — the row is `chain`'s), and 0 where the asset has no chain row. The policy's threshold is stored in the
+ * minor units `orders.tokens` counts in, so the page parses a typed threshold with it and prints a stored one with it.
+ */
+export async function tokenExponentOf(tenantId: string, assetId: string): Promise<number> {
+  const row = await new ChainSeam().chainAssetFor({ tenantId: parse(z.string().uuid(), tenantId), assetId: parse(z.string().uuid(), assetId) });
+  return row?.decimals ?? 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* SPEC-0005 R2a — the policy report (stop 5; M-8)                       */
+/* ------------------------------------------------------------------ */
+
+/** The report's period (stop 5; the reading's §3): a calendar month in UTC — its first instant to the next month's, the last second within — or all. */
+export type ReportPeriod = { kind: "month"; year: number; month: number } | { kind: "all" };
+
+/**
+ * How a case on the report closed: a person's decision, an agent's (R2b — none yet), the rules' (a cleared case nobody
+ * took, the engine's affirmation landed), the chain's (a case a person had, whose settlement left `pending` with no
+ * decision of ours — any party may reject an instruction, and the gateway records it; R2a's review, 3), or not yet.
+ */
+export type ReportClosed =
+  | { by: "person"; act: "affirm" | "refuse"; name: string; at: Date }
+  | { by: "agent"; act: "affirm" | "refuse"; at: Date }
+  | { by: "rules" }
+  | { by: "chain"; state: Exclude<SettlementState, "pending"> }
+  | null;
+
+/** One hold on a case, as the report counts it — the case file's derivation (W2 §4.12): its span held, and whether it lapsed unrenewed. */
+export interface ReportHold {
+  by: string;
+  from: Date;
+  heldMs: number;
+  inForce: boolean;
+  expiredUnrenewed: boolean;
+}
+
+/**
+ * ONE CASE ON THE REPORT (stop 5 (a)): a referral row — its order, its clock, what held and the version it was judged
+ * under (a row from before R2a counts under v1, the offering's requirement, which judged it: referred by
+ * `offering`, cleared by nothing) — the settlement it became, how it closed, whether a person took it, its holds.
+ */
+export interface PolicyReportCase {
+  orderId: string;
+  settlementId: string | null;
+  referredAt: Date;
+  outcome: "referred" | "cleared";
+  record: ReferralRecord;
+  closed: ReportClosed;
+  /** A person held it or decided it — for a cleared case, the hand that took it from the engine (addendum 1, D). */
+  taken: boolean;
+  holds: readonly ReportHold[];
+}
+
+/** THE REPORT'S READ (stop 5 (a)): the asset's versions, newest first, with what each set; the filter as read; the cases, newest first. */
+export interface PolicyReport {
+  versions: readonly { version: number; recordedAt: Date; referral: AssetReferral }[];
+  version: number | null;
+  period: ReportPeriod;
+  exponent: number;
+  cases: readonly PolicyReportCase[];
+  /** The viewer's own cases were left out — a party reads no grounds of their own (rule 19; R2a's review, 1). */
+  ownLeftOut: boolean;
+}
+
+/** A period's two instants, in UTC: from its first, to the next month's first — null for all. */
+function periodBounds(period: ReportPeriod): { from: Date; to: Date } | null {
+  if (period.kind === "all") return null;
+  return { from: new Date(Date.UTC(period.year, period.month - 1, 1)), to: new Date(Date.UTC(period.year, period.month, 1)) };
+}
+
+/** The years a period may name — the read's bounds, and the address's (`reportQueryOf`), from this one place (R2a's review, 2). */
+export const REPORT_YEARS = { from: 2000, to: 9999 } as const;
+
+const reportRequestSchema = z.object({
+  version: z.number().int().min(1).nullable(),
+  period: z.union([
+    z.object({ kind: z.literal("month"), year: z.number().int().min(REPORT_YEARS.from).max(REPORT_YEARS.to), month: z.number().int().min(1).max(12) }),
+    z.object({ kind: z.literal("all") }),
+  ]),
+});
+
+/**
+ * THE POLICY REPORT (SPEC-0005 R2a, stop 5; M-8; drawing 5; addendum 1, D) — for the Settlements tab's three readers
+ * (`settlementsReaderOn`: the owner or an admin, the mediator seat, the auditor seat) and nobody else: a party sees
+ * nothing new, for this is no investor's page. Under the asset's tenant: the referral rows of the asset's offerings
+ * under the version asked (every version for null) and within the period (a UTC calendar month, or all), newest
+ * first; the settlement each became, through `chain`'s seam by the asset; its decision (`decisions`, by its author's
+ * kind), or the engine's affirmation for a cleared case nobody took (`mediationsLanded`, one read); its holds, each as
+ * the case file derives it. NOTHING IS STORED: every figure is `policyReportFigures` over these rows, at read time.
+ *
+ * NONE OF THE VIEWER'S OWN CASES (rule 19; R2a's review, 1): a mediator or an auditor may be the investor behind a
+ * case — the queue's own comparison, the order's user, or the viewer's account on its legs — and a case's grounds are
+ * about its investor. So their own are left out of the rows, the figures and the file alike, as the tab's exception
+ * count leaves them out (W2's addendum 1, ruling 13): the numbers are true for their reader and say nothing about
+ * their own case; the page says that some were left out.
+ */
+export async function policyReport(
+  desk: Desk,
+  assetId: string,
+  /** The person viewing. REQUIRED, as the queue's is — null names nobody, said on purpose. */
+  viewerUserId: string | null,
+  request: { version: number | null; period: ReportPeriod },
+  now = new Date(),
+): Promise<PolicyReport> {
+  const scope = settlementsReaderOn(desk, assetId);
+  const asked = parse(reportRequestSchema, request);
+  const bounds = periodBounds(asked.period);
+  const read = await withTenant(scope.tenantId, async (tx) => {
+    const versions = await tx
+      .select({
+        version: assetPolicies.version,
+        recordedAt: assetPolicies.createdAt,
+        referral: assetPolicies.referral,
+        referralGrounds: assetPolicies.referralGrounds,
+        referralThreshold: assetPolicies.referralThreshold,
+        referralSample: assetPolicies.referralSample,
+      })
+      .from(assetPolicies)
+      .where(eq(assetPolicies.assetId, scope.assetId))
+      .orderBy(desc(assetPolicies.version));
+    const conditions = [eq(offerings.assetId, scope.assetId)];
+    // A ROW FROM BEFORE R2a COUNTS UNDER v1 — the offering's requirement judged it.
+    if (asked.version !== null) conditions.push(sql`coalesce(${referrals.policyVersion}, 1) = ${asked.version}`);
+    if (bounds) conditions.push(sql`${referrals.createdAt} >= ${bounds.from.toISOString()}::timestamptz and ${referrals.createdAt} < ${bounds.to.toISOString()}::timestamptz`);
+    const rows = await tx
+      .select({
+        orderId: referrals.orderId,
+        outcome: referrals.outcome,
+        grounds: referrals.grounds,
+        policyVersion: referrals.policyVersion,
+        referredAt: referrals.createdAt,
+        id: referrals.id,
+        investorUserId: participations.userId,
+      })
+      .from(referrals)
+      .innerJoin(offerings, and(eq(offerings.tenantId, referrals.tenantId), eq(offerings.id, referrals.offeringId)))
+      .innerJoin(orders, and(eq(orders.tenantId, referrals.tenantId), eq(orders.id, referrals.orderId)))
+      .innerJoin(participations, and(eq(participations.tenantId, orders.tenantId), eq(participations.id, orders.participationId)))
+      .where(and(...conditions))
+      .orderBy(desc(referrals.createdAt), desc(referrals.id));
+    return { versions, rows };
+  });
+
+  const [exponent, mine] = await Promise.all([tokenExponentOf(scope.tenantId, scope.assetId), viewerParticipations(scope.tenantId, viewerUserId)]);
+  const versionsRead = read.versions.map((row) => ({ version: row.version, recordedAt: row.recordedAt, referral: referralOfRow(row) }));
+  const referralOfVersion = new Map(versionsRead.map((row) => [row.version, row.referral]));
+
+  // THE SETTLEMENT EACH BECAME, by its order — through `chain`'s seam, by the asset (iron rule 5).
+  const settlements = await new ChainSeam().settlementsOfAsset(scope);
+  const settlementOf = new Map(settlements.flatMap((settlement) => (settlement.orderId ? [[settlement.orderId, settlement] as const] : [])));
+  // THE VIEWER'S OWN, LEFT OUT (rule 19): the queue's comparison — the investor behind the order, or their account on its legs.
+  const ownCase = (row: { orderId: string; investorUserId: string }): boolean => {
+    if (viewerUserId === null) return false;
+    const settlement = settlementOf.get(row.orderId);
+    return row.investorUserId === viewerUserId || (settlement !== undefined && onTheirLegs(settlement, mine));
+  };
+  const kept = read.rows.filter((row) => !ownCase(row));
+  const ids = kept.flatMap((row) => {
+    const settlement = settlementOf.get(row.orderId);
+    return settlement ? [settlement.id] : [];
+  });
+  const facts = await withTenant(scope.tenantId, async (tx) => ({
+    decisions:
+      ids.length === 0
+        ? []
+        : await tx
+            .select({ settlementId: decisions.settlementId, authorKind: decisions.authorKind, userId: decisions.userId, act: decisions.act, decidedAt: decisions.decidedAt })
+            .from(decisions)
+            .where(inArray(decisions.settlementId, ids)),
+    holds:
+      ids.length === 0
+        ? []
+        : await tx
+            .select({ id: holds.id, settlementId: holds.settlementId, userId: holds.userId, createdAt: holds.createdAt, expiresAt: holds.expiresAt })
+            .from(holds)
+            .where(inArray(holds.settlementId, ids))
+            .orderBy(desc(holds.createdAt), desc(holds.id)),
+  }));
+  const names = await peopleNamed([...facts.decisions.flatMap((row) => (row.userId ? [row.userId] : [])), ...facts.holds.map((row) => row.userId)]);
+  const named = (userId: string | null): string => (userId ? (names.get(userId) ?? userId) : "");
+  const decisionOf = new Map(facts.decisions.map((row) => [row.settlementId, row]));
+  // THE ENGINE'S LANDINGS, ONE READ (F11): every cleared case's birth verdict.
+  const landed = await new ChainSeam().mediationsLanded(
+    scope.tenantId,
+    kept.flatMap((row) => {
+      const settlement = settlementOf.get(row.orderId);
+      return row.outcome === "cleared" && settlement?.verdictId ? [{ settlementId: settlement.id, verdictId: settlement.verdictId }] : [];
+    }),
+  );
+
+  const cases = kept.map((row): PolicyReportCase => {
+    const settlement = settlementOf.get(row.orderId) ?? null;
+    const version = row.policyVersion ?? 1;
+    const referral = referralOfVersion.get(version);
+    if (!referral) throw new AssetPolicyMissing(scope.assetId);
+    // A ROW FROM BEFORE R2a: the offering's requirement referred it, or nothing held — as v1 says, from the row's outcome.
+    const grounds = row.policyVersion === null ? (row.outcome === "referred" ? (["offering"] as const) : []) : referralCausesOf(row.grounds);
+    const record: ReferralRecord = { setting: row.policyVersion === null ? "offering" : referral.setting, grounds, version, threshold: referral.threshold, sample: referral.sample, exponent };
+    const decided = settlement ? decisionOf.get(settlement.id) : undefined;
+    const holdRows = settlement ? facts.holds.filter((hold) => hold.settlementId === settlement.id) : [];
+    // EACH HOLD AS THE CASE FILE JUDGES IT — the one derivation, `holdStanding` (W2 §4.12) — and the span it held.
+    const caseHolds = holdRows.map((hold, i): ReportHold => {
+      const standing = holdStanding(hold, i > 0 ? holdRows[i - 1] : undefined, decided?.decidedAt ?? null, now);
+      return {
+        by: named(hold.userId),
+        from: hold.createdAt,
+        heldMs: Math.max(0, standing.end.getTime() - hold.createdAt.getTime()),
+        inForce: standing.status === "in force",
+        expiredUnrenewed: standing.status === "expired",
+      };
+    });
+    const taken = decided !== undefined || holdRows.length > 0;
+    const closed: ReportClosed = decided
+      ? decidedBy(decided, named)
+      : row.outcome === "cleared" && !taken && settlement !== null && landed.has(settlement.id)
+        ? { by: "rules" }
+        : // A CASE A PERSON HAD — referred, or cleared and taken — whose settlement the chain ended with none of ours.
+          // A cleared case nobody took stays the engine's: it is in no queue and on no count of what is still open.
+          (row.outcome === "referred" || taken) && settlement !== null && settlement.domainState !== "pending"
+          ? { by: "chain", state: settlement.domainState }
+          : null;
+    return { orderId: row.orderId, settlementId: settlement?.id ?? null, referredAt: row.referredAt, outcome: row.outcome, record, closed, taken, holds: caseHolds };
+  });
+  return { versions: versionsRead, version: asked.version, period: asked.period, exponent, cases, ownLeftOut: kept.length < read.rows.length };
+}
+
+/**
+ * A DECISION ROW ON THE REPORT, BY ITS AUTHOR'S KIND — exhaustive (R2a's review): a person's, an agent's. The rule
+ * engine's is a kind the table allows and nothing writes; the report has no words for it, so it throws rather than
+ * reading as a person with no name — the slice that first writes one words it.
+ */
+function decidedBy(
+  decided: { authorKind: "person" | "rule_engine" | "agent"; act: "affirm" | "refuse"; userId: string | null; decidedAt: Date },
+  named: (userId: string | null) => string,
+): Exclude<ReportClosed, null> {
+  switch (decided.authorKind) {
+    case "person":
+      return { by: "person", act: decided.act, name: named(decided.userId), at: decided.decidedAt };
+    case "agent":
+      return { by: "agent", act: decided.act, at: decided.decidedAt };
+    case "rule_engine":
+      throw new Error("a decision row by the rule engine, which nothing writes and the report cannot word");
+  }
+}
+
+/** THE REPORT'S FIGURES (stop 5 (a); addendum 1, D) — derived from the cases, never stored. */
+export interface PolicyReportFigures {
+  subscriptions: number;
+  cleared: { all: number; byRules: number; taken: number };
+  /** `ended`: the chain ended it with no decision of ours — neither still open nor decided (R2a's review, 3). */
+  referred: { all: number; affirmed: number; refused: number; byAgent: number; ended: number; open: number };
+  /** How the cases a person had — referred, or cleared and taken — closed (addendum 1, D). */
+  closed: { affirmed: number; refused: number; byAgent: number; ended: number; open: number };
+  /** Referrals by ground: a case counts once per ground it holds, in the causes' order — the grounds that appear. */
+  byGround: readonly { cause: ReferralCause; count: number }[];
+  /** Time in queue over the closed ones — from the referral's clock to the decision — or null where none closed. */
+  queue: { medianMs: number; longest: { ms: number; settlementId: string | null }; withinADay: number; closed: number } | null;
+  holds: { count: number; cases: number; heldMs: number; expiredUnrenewed: number };
+}
+
+const CAUSE_ORDER: readonly ReferralCause[] = ["every", "offering", ...REFERRAL_GROUNDS];
+
+/**
+ * THE FIGURES (stop 5 (a)): how many subscriptions; the cleared — by the rules, or taken by a person (addendum 1, D)
+ * — and the referred, by how they closed; how every case a person had closed; the referrals by ground; the time in
+ * queue over the closed ones — the median (the two middles' mean, floored, for an even count), the longest and its
+ * settlement, how many within a day; the holds — how many, on how many cases, the time held in all, how many lapsed
+ * unrenewed. Pure: the page's sentence, its cards and its tests read the same numbers.
+ */
+export function policyReportFigures(cases: readonly PolicyReportCase[]): PolicyReportFigures {
+  const referred = cases.filter((c) => c.outcome === "referred");
+  const cleared = cases.filter((c) => c.outcome === "cleared");
+  const personal = cases.filter((c) => c.outcome === "referred" || c.taken);
+  const tally = (list: readonly PolicyReportCase[]) => ({
+    affirmed: list.filter((c) => c.closed?.by === "person" && c.closed.act === "affirm").length,
+    refused: list.filter((c) => c.closed?.by === "person" && c.closed.act === "refuse").length,
+    byAgent: list.filter((c) => c.closed?.by === "agent").length,
+    ended: list.filter((c) => c.closed?.by === "chain").length,
+    open: list.filter((c) => c.closed === null).length,
+  });
+  const byGround = CAUSE_ORDER.map((cause) => ({ cause, count: referred.filter((c) => c.record.grounds.includes(cause)).length })).filter((g) => g.count > 0);
+  const spans = personal.flatMap((c) =>
+    c.closed !== null && (c.closed.by === "person" || c.closed.by === "agent") ? [{ ms: c.closed.at.getTime() - c.referredAt.getTime(), settlementId: c.settlementId }] : [],
+  );
+  const sorted = [...spans].sort((a, b) => a.ms - b.ms);
+  const middle = Math.floor(sorted.length / 2);
+  const queue =
+    sorted.length === 0
+      ? null
+      : {
+          medianMs: sorted.length % 2 === 1 ? (sorted[middle]?.ms ?? 0) : Math.floor(((sorted[middle - 1]?.ms ?? 0) + (sorted[middle]?.ms ?? 0)) / 2),
+          longest: sorted[sorted.length - 1] ?? { ms: 0, settlementId: null },
+          withinADay: sorted.filter((span) => span.ms <= DAY_MS).length,
+          closed: sorted.length,
+        };
+  const allHolds = cases.flatMap((c) => c.holds);
+  return {
+    subscriptions: cases.length,
+    cleared: { all: cleared.length, byRules: cleared.filter((c) => !c.taken).length, taken: cleared.filter((c) => c.taken).length },
+    referred: { all: referred.length, ...tally(referred) },
+    closed: tally(personal),
+    byGround,
+    queue,
+    holds: {
+      count: allHolds.length,
+      cases: cases.filter((c) => c.holds.length > 0).length,
+      heldMs: allHolds.reduce((sum, hold) => sum + hold.heldMs, 0),
+      expiredUnrenewed: allHolds.filter((hold) => hold.expiredUnrenewed).length,
+    },
+  };
+}
+
 const policyRecordSchema = z.object({
   duties: z.enum(DUTIES),
+  /** The second key as posted — its setting a known word; its grounds, threshold and sample judged by `validReferral`. */
+  referral: z.object({
+    setting: z.enum(REFERRAL_SETTINGS),
+    grounds: z.array(z.string()).max(REFERRAL_GROUNDS.length * 2),
+    threshold: z.bigint().nullable(),
+    sample: z.number().int().nullable(),
+  }),
   reason: z.string().max(1000),
   actorUserId: z.string().uuid(),
   /** The version the form showed — a version is never below 1. */
   basedOn: z.number().int().min(1),
 });
+
+/** The sample's ceiling — `referral_sample` is an `integer`; one in two thousand million is past any use. */
+export const REFERRAL_SAMPLE_MAX = 2_147_483_647;
+
+/**
+ * THE SECOND KEY, JUDGED BEFORE ANYTHING IS WRITTEN (R2a, stop 2 (a)) — the database's CHECKs say the same, so a
+ * refusal here is the first word and a refusal there a fault. *agent* arrives with R2b: refused by name. Otherwise:
+ * every ground a known one, at most once, kept in `REFERRAL_GROUNDS`' order; at least one under *grounds*, none under
+ * *every* or *offering*; a threshold — the asset's minor units, I-13 — exactly when its ground is ticked, and then
+ * above zero; a sample exactly when its ground is ticked, and then a whole number of two or more.
+ */
+function validReferral(posted: { setting: ReferralSetting; grounds: readonly string[]; threshold: bigint | null; sample: number | null }): AssetReferral {
+  if (posted.setting === "agent") throw new PolicyActRefusal("agent");
+  const known = new Set<string>(REFERRAL_GROUNDS);
+  if (posted.grounds.some((ground) => !known.has(ground)) || new Set(posted.grounds).size !== posted.grounds.length) throw new PolicyActRefusal("referral");
+  const grounds = REFERRAL_GROUNDS.filter((ground) => posted.grounds.includes(ground));
+  if ((posted.setting === "grounds") !== grounds.length > 0) throw new PolicyActRefusal("referral");
+  const ticked = (ground: ReferralGround) => grounds.includes(ground);
+  // THE COLUMN'S BOUND HERE TOO, not only in the page's parser (R2a's review): a direct caller is judged the same.
+  if (ticked("threshold") !== (posted.threshold !== null) || (posted.threshold !== null && (posted.threshold <= 0n || posted.threshold > TOKEN_AMOUNT_MAX))) {
+    throw new PolicyActRefusal("referral");
+  }
+  if (ticked("sample") !== (posted.sample !== null) || (posted.sample !== null && (posted.sample < 2 || posted.sample > REFERRAL_SAMPLE_MAX))) {
+    throw new PolicyActRefusal("referral");
+  }
+  return { setting: posted.setting, grounds, threshold: posted.threshold, sample: posted.sample };
+}
 
 /**
  * RECORDS THE NEXT VERSION OF AN ASSET'S POLICY (W4, stop 2; ruling 6.1) — the
@@ -9843,17 +10469,23 @@ const policyRecordSchema = z.object({
  *
  * THE EVENT AFTER THE TRANSACTION, as the seats' acts write theirs
  * (`recordEvent` commits on its own; addendum 1, J): `AssetPolicyRecorded` on
- * `asset:<id>`, carrying the version, the word, the author and the reason.
+ * `asset:<id>`, carrying the version, the word, the referral (R2a), the author
+ * and the reason.
+ *
+ * BOTH KEYS, ONE VERSION (R2a, ruling 3.1): the duties and the referral are
+ * recorded together, whatever changed — one page, one reason, one version.
+ * The referral is judged before anything is written (`validReferral`).
  */
 export async function recordPolicy(
   desk: Desk,
   assetId: string,
-  request: { duties: Duties; reason: string; actorUserId: string; basedOn: number },
-): Promise<{ version: number; duties: Duties }> {
+  request: { duties: Duties; referral: { setting: ReferralSetting; grounds: readonly string[]; threshold: bigint | null; sample: number | null }; reason: string; actorUserId: string; basedOn: number },
+): Promise<{ version: number; duties: Duties; referral: AssetReferral }> {
   const tenantId = ownerOrAdminTenant(desk);
   const wanted = z.string().uuid().safeParse(assetId);
   if (!wanted.success) throw new DeskRefusal();
-  const input = parse(policyRecordSchema, request);
+  const input = parse(policyRecordSchema, { ...request, referral: { ...request.referral, grounds: [...request.referral.grounds] } });
+  const referral = validReferral(input.referral);
   // THE REASON'S FLOOR (desk chore 10, ruling 3.4): ten characters after trimming, as the seats' acts.
   const reason = pastTheFloor(input.reason);
   if (reason === null) throw new PolicyActRefusal("reason");
@@ -9878,6 +10510,10 @@ export async function recordPolicy(
         assetId: wanted.data,
         version: next,
         duties: input.duties,
+        referral: referral.setting,
+        referralGrounds: [...referral.grounds],
+        referralThreshold: referral.threshold,
+        referralSample: referral.sample,
         authorUserId: input.actorUserId,
         reason,
       });
@@ -9892,11 +10528,18 @@ export async function recordPolicy(
     tenantId,
     stream: `asset:${wanted.data}`,
     type: "AssetPolicyRecorded",
-    payload: { version, duties: input.duties, authorUserId: input.actorUserId, reason },
+    payload: {
+      version,
+      duties: input.duties,
+      // THE THRESHOLD AS ITS DIGITS: a count in minor units is a bigint, and JSON has none.
+      referral: { setting: referral.setting, grounds: referral.grounds, threshold: referral.threshold?.toString() ?? null, sample: referral.sample },
+      authorUserId: input.actorUserId,
+      reason,
+    },
     actorUserId: input.actorUserId,
     reference: `asset.policy.recorded:${wanted.data}:${version}`,
   });
-  return { version, duties: input.duties };
+  return { version, duties: input.duties, referral };
 }
 
 /**

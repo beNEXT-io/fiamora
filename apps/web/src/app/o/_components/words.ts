@@ -21,8 +21,15 @@ import type {
   CompleteResult,
   AssetOffering,
   AssetPolicy,
+  AssetReferral,
   Duties,
   DutiesWarning,
+  PolicyReportCase,
+  PolicyReportFigures,
+  ReferralCause,
+  ReferralRecord,
+  ReferralSetting,
+  ReportPeriod,
   AttestationLine,
   AssetSeat,
   AssetTab,
@@ -467,27 +474,39 @@ export function redeemMessageOf(value: string | undefined): RedeemMessage | null
 export const DUTIES_WORDS: Record<Duties, string> = { permit: "permit with warning", forbid: "forbid" };
 
 /**
- * THE DUTIES CARD'S AND THE POLICY PAGE'S WORDS (the brief §3.2; ruling 6.4):
- * the card's title and link, the head's two phrases, the page's heading, its two
- * radios' sentences, its reason, its button — and every `?msg=` sentence the
- * policy page answers with, keyed as the banner guard reads a map.
+ * THE POLICY CARD'S AND THE POLICY PAGE'S WORDS (W4, the brief §3.2; ruling 6.4 — R2a, stop 2 (b), (c); drawings 1
+ * and 2): the card's title and its two links, the top row's *in force* (addendum 3: the card has no head of facts),
+ * the facts line's two phrases for who recorded a version, the page's heading, its facts line's lead, the duties'
+ * column and its two radios' sentences, its reason, its button — and every `?msg=` sentence the policy page answers
+ * with, keyed as the banner guard reads a map. The referral's own words are `REFERRAL_WORDS`.
  */
 export const POLICY_WORDS = {
-  /** The seats page's fifth card's title — and the policy page's last crumb is the seats page's own. */
-  card: "Duties",
+  /** The seats page's fifth card's title (R2a: *Duties* became *Policy* — two keys, one history). */
+  card: "Policy",
   /** The card's link to the policy page. */
   change: "Change the policy",
-  /** v1's head, whoever wrote it: the migration, a fixture or `createAsset` — it is the default. */
+  /** R2a (stop 5 (d)): the card's link to the policy report, beside *Change the policy* — drawn for the report's readers. */
+  report: "the report",
+  /** v1's By on the policy page's facts line, whoever wrote it: the migration, a fixture or `createAsset` — it is the default. */
   theDefault: "the default",
   /** The By cell of a version nobody signed: the migration's v1, a fixture's. */
   thePlatform: "the platform",
-  heading: "Change the duties policy",
-  /** The two radios' sentences (the brief §3.2), each the word, a colon, what it means. */
-  permitSentence: "permit with warning: one person may hold the issuer and mediator seats on this asset; the desk says so wherever it matters",
-  forbidSentence: "forbid: no person may hold both; an invitation or acceptance that would make it so is refused",
+  heading: "Change the policy",
+  /** The facts line's lead (R2a, drawing 2): what follows it is the policy in force. */
+  inForce: "In force",
+  /** The left column's heading (drawing 2). */
+  dutiesLegend: "Duties",
+  /**
+   * The two radios' sentences (the brief §3.2; R2a addendum 2, B — the founder's words), each the word and a colon
+   * drawn bold, then what it means — as the console's act pages lead (commit 5).
+   */
+  permitSentence: { strong: "permit with warning:", rest: " one person may hold the issuer and mediator seats on this asset" },
+  forbidSentence: { strong: "forbid:", rest: " no person may hold both the issuer and mediator seats on this asset" },
+  /** The Policy card's top row, beneath its version (R2a addendum 3): the policy in force — the card's head says it no longer. */
+  inForceRow: "in force",
   reason: "Reason",
   reasonPlaceholder: "Why the policy changes — one sentence is enough.",
-  reasonHelper: "Required. Shown in the Duties card's history with your name and the clock.",
+  reasonHelper: "Required. Shown in the Policy card's history with your name and the clock.",
   button: "Record policy",
   cancel: "Cancel",
   // THE ACT'S REFUSALS (stop 3; addendum 1, I), on the policy page — beside the seats' own map, never `ACT_MESSAGES`.
@@ -495,19 +514,84 @@ export const POLICY_WORDS = {
   policy_reason: "a reason is required — at least ten characters; nothing was recorded",
   policy_version: "someone recorded a policy since this page was drawn — the one in force is above; choose again",
   policy_invalid: "the form was not understood — choose permit with warning or forbid; nothing was recorded",
+  // R2a (stop 2 (b)): THE SECOND KEY'S TWO REFUSALS — the agent's setting, which arrives with R2b, and grounds the act
+  // could not read. Each refused before anything is written, so nothing was recorded is true here too.
+  policy_agent: "the agent decides arrives with R2b — choose another setting; nothing was recorded",
+  policy_referral:
+    "the conditions were not understood — tick at least one condition, give the threshold a whole number of units above zero and the sample a whole number of two or more; nothing was recorded",
   // NEVER "NOTHING WAS RECORDED" (W4's review): the event is written after the version commits, so a fault there
   // leaves the version standing — the facts line above says what is in force, whichever way it went.
   policy_failed: "the act did not finish — the policy in force is the one above; if it is not your choice, try again",
-  // THE ACT'S SUCCESS, on the seats page — its lead words; the version and its word follow, from the history (`policyRecordedBanner`).
+  // THE ACT'S SUCCESS, on the seats page — its lead words; the version and its words follow, from the history (`policyRecordedBanner`).
   policy_recorded: "Policy recorded",
 } as const;
 
-/** The Duties card's history: its five columns, in their order (rule 8). */
-export const POLICY_COLUMNS: readonly string[] = ["Version", "Duties", "By", "Reason", "Recorded"];
+/**
+ * THE REFERRAL'S WORDS (R2a, stop 2 (b), (c); drawings 1 and 2; addendum 1, B; addendum 2, B — the founder's words at
+ * the walk) — every setting's and condition's word once, for the card's cell, the facts line, the banner and the page:
+ * the right column's heading; each setting's word, its level — numbered 0 to 3, the charter's count — and its radio on
+ * the page, *Level ⟨n⟩ · ⟨name⟩* bold, then a dash and what it means; each condition's word, and the page's checkboxes
+ * around their numbers. *exception* is an open finding on the asset — one an auditor recorded and has not explained or
+ * closed (the reading's F2 (a)) — and its word says so. *Conditions* is the page's word for the four boxes and the
+ * rows' word for what held; *grounds* stays the desk's word for a decision's reasons (addendum 2, B's boundary).
+ */
+export const REFERRAL_WORDS = {
+  legend: "Referral — who decides a subscription",
+  setting: {
+    every: "a person decides",
+    offering: "the offering decides",
+    grounds: "conditions decide",
+    agent: "an agent decides",
+  } satisfies Record<ReferralSetting, string>,
+  /** Each setting's level, the charter's count; the history's Referral cell says it beneath a setting without conditions (drawing 1). */
+  level: { every: "level 0", offering: "level 1", grounds: "level 2", agent: "level 3" } satisfies Record<ReferralSetting, string>,
+  /** The page's four radios (drawing 2; addendum 2, B): *Level ⟨n⟩ · ⟨name⟩* bold, then a dash and what it means. */
+  sentence: {
+    every: { strong: "Level 0 · A person decides", rest: " — every subscription is decided by a mediator" },
+    offering: { strong: "Level 1 · The offering decides", rest: " — a subscription goes to a mediator only where its offering requires one · the default" },
+    grounds: { strong: "Level 2 · Conditions decide", rest: " — those, and any subscription where a ticked condition holds:" },
+    agent: {
+      strong: "Level 3 · An agent decides",
+      rest: " — level 2's subscriptions, decided first by an agent; what it will not decide goes to a mediator (arrives with R2b)",
+    },
+  } satisfies Record<ReferralSetting, { strong: string; rest: string }>,
+  /** The conditions that carry no number, as the head, the cell and the queue name them. */
+  firstTime: "first-time counterparty",
+  exception: "an open finding on this asset by an auditor",
+  /** *above ⟨N⟩ units* — the threshold's condition, its number between. */
+  above: "above",
+  units: "units",
+  /** *a sample of one in ⟨N⟩* — the sample's condition, its number after. */
+  sampleOf: "a sample of one in",
+  /** The page's checkboxes: the first-time condition in full; the sample's around its field. The threshold's and the finding's read as their words. */
+  firstTimeBox: "a first-time counterparty — the investor's first subscription on this asset",
+  sampleBox: "a sample — one in every",
+  sampleBoxTail: " subscriptions",
+  /** The two number fields' names for a reader that cannot see the box they sit in. */
+  thresholdField: "the threshold, in whole units of the asset",
+  sampleField: "the sample's size — one subscription in this many",
+  // STOP 4 — THE ROW'S OWN WORDS ON THE QUEUE AND THE CASE: the offering's requirement either way, nothing that held,
+  // and the rules named as the author of a cleared case nobody took.
+  offeringRequires: "the offering requires a mediator",
+  offeringClears: "the offering does not require a mediator",
+  noneHeld: "none of the conditions held",
+  byTheRules: "affirmed by the rules",
+  clearedByTheRules: "cleared by the rules",
+} as const;
+
+/** The Policy card's history: its six columns, in their order (rule 8) — R2a's Referral beside the duties. */
+export const POLICY_COLUMNS: readonly string[] = ["Version", "Duties", "Referral", "By", "Reason", "Recorded"];
 
 /** The policy page's refusals, each the key of its `?msg=` sentence there. */
-const POLICY_MESSAGES = ["policy_reason", "policy_version", "policy_invalid", "policy_failed"] as const satisfies readonly (keyof typeof POLICY_WORDS)[];
+const POLICY_MESSAGES = ["policy_reason", "policy_version", "policy_invalid", "policy_agent", "policy_referral", "policy_failed"] as const satisfies readonly (keyof typeof POLICY_WORDS)[];
 export type PolicyMessage = (typeof POLICY_MESSAGES)[number];
+
+/**
+ * THE REFUSALS THAT KEEP WHAT WAS TYPED (R2a; R1c's draft): the reason's floor, the agent, the grounds, a fault — the
+ * page reads its draft back after one of these. Not `policy_version`: the policy in force moved, and the page draws
+ * it, so a reader chooses again from what is now true. Not `policy_invalid`: no form of this page posts one.
+ */
+export const POLICY_KEEPS_DRAFT: readonly PolicyMessage[] = ["policy_reason", "policy_agent", "policy_referral", "policy_failed"];
 
 /** A `?msg=` the policy page answers with its sentence — or null for anything else, looked up as an own key. */
 export function policyMessageOf(value: string | undefined): PolicyMessage | null {
@@ -515,24 +599,239 @@ export function policyMessageOf(value: string | undefined): PolicyMessage | null
 }
 
 /**
- * The Duties card's head and the policy page's facts line (§3.2): the word, the
- * version, and *the default* for v1 — whoever wrote it, v1 is the default —
- * or the recorder after it, by name; *the platform* for a later version nobody
- * signed, which no act writes.
+ * A REFERRAL'S GROUNDS IN WORDS (R2a, stop 2 (c)), in `REFERRAL_GROUNDS`' order — *first-time counterparty · above
+ * 25,000 units*: the threshold through the house's one formatter at the asset's exponent (I-13), the sample grouped.
+ * None for a setting without grounds.
  */
-export function policyHead(policy: AssetPolicy): string {
-  const by = policy.version === 1 ? POLICY_WORDS.theDefault : (policy.author ?? POLICY_WORDS.thePlatform);
-  return `${DUTIES_WORDS[policy.duties]} · v${policy.version} · ${by}`;
+export function referralGroundWords(referral: AssetReferral, exponent: number): string[] {
+  return referral.grounds.map((ground) => {
+    if (ground === "first-time") return REFERRAL_WORDS.firstTime;
+    if (ground === "exception") return REFERRAL_WORDS.exception;
+    if (ground === "threshold") {
+      // THE CHECK HOLDS THEM TOGETHER (`asset_policies_referral_threshold_with_ground`): a ground without its number is a broken row.
+      if (referral.threshold === null) throw new Error("a threshold ground with no threshold — 0070's CHECK forbids the row");
+      return `${REFERRAL_WORDS.above} ${formatTokenAmount(referral.threshold, exponent)} ${REFERRAL_WORDS.units}`;
+    }
+    if (referral.sample === null) throw new Error("a sample ground with no sample — 0070's CHECK forbids the row");
+    return `${REFERRAL_WORDS.sampleOf} ${num(referral.sample)}`;
+  });
 }
 
-/** One row of the Duties card's history (§3.2): Version · Duties · By · Reason in quotes · Recorded, the seats' tables' clock. */
-export function policyCells(policy: AssetPolicy): string[] {
-  return [`v${policy.version}`, DUTIES_WORDS[policy.duties], policy.author ?? POLICY_WORDS.thePlatform, reasonCell(policy.reason), clock(policy.recordedAt)];
+/** One cause in words (R2a, stop 4 (a)): *every*, the offering's requirement, or one of the conditions with its number as the version held it. */
+function causeWords(cause: ReferralCause, record: ReferralRecord): string {
+  if (cause === "every") return REFERRAL_WORDS.setting.every;
+  if (cause === "offering") return REFERRAL_WORDS.offeringRequires;
+  const [words] = referralGroundWords({ setting: record.setting, grounds: [cause], threshold: record.threshold, sample: record.sample }, record.exponent);
+  if (words === undefined) throw new Error(`a ground with no words: ${cause}`);
+  return words;
 }
 
-/** The seats page's banner after a recorded policy (§3.2): *Policy recorded — v2, forbid.* — the version and its word as the history holds them. */
-export function policyRecordedBanner(version: number, duties: Duties): string {
-  return `${POLICY_WORDS.policy_recorded} — v${version}, ${DUTIES_WORDS[duties]}.`;
+/**
+ * WHAT HELD AND THE VERSION, AS THE ROW RECORDS THEM (R2a, stop 4 (a), (b)) — the Inbox's grounds, the Settlements
+ * tab's lead and the case file's line: *referred: first-time counterparty · above 25,000 units · policy v3*;
+ * *cleared: none of the conditions held · policy v3*; under conditions on an offering that requires a mediator — the
+ * issuer's floor (addendum 2, A) — *referred: the offering requires a mediator · above 50 units · policy v2*; under the
+ * offering *referred: the offering requires a mediator · policy v1* or *cleared: the offering does not require a
+ * mediator · policy v1*; under level 0 *referred: a person decides · policy v2*. Never recomputed: a later version
+ * cannot rewrite why.
+ */
+export function referralRecordWords(outcome: "referred" | "cleared", record: ReferralRecord): string {
+  const policy = `policy v${record.version}`;
+  if (outcome === "referred") return `referred: ${[...record.grounds.map((cause) => causeWords(cause, record)), policy].join(" · ")}`;
+  return `cleared: ${record.setting === "offering" ? REFERRAL_WORDS.offeringClears : REFERRAL_WORDS.noneHeld} · ${policy}`;
+}
+
+/**
+ * THE DECISION CARD'S FIRST LINE FOR A CASE THE RULES DECIDED (R2a, stop 4 (c); addendum 1, F): who, then why —
+ * *cleared by the rules — none of the conditions held (policy v3)*; under the offering *cleared by the rules — the
+ * offering does not require a mediator (policy v1)*.
+ */
+export function clearedByTheRulesLine(record: ReferralRecord): string {
+  return `${REFERRAL_WORDS.clearedByTheRules} — ${record.setting === "offering" ? REFERRAL_WORDS.offeringClears : REFERRAL_WORDS.noneHeld} (policy v${record.version})`;
+}
+
+/**
+ * THE POLICY REPORT'S WORDS (SPEC-0005 R2a, stop 5; drawing 5; addendum 1, D) — the page's title, its filters, its
+ * four cards, its cases' columns and cells, the Audit tab's line to it. Every number a count or a span over the rows
+ * (`policyReportFigures`), read when the page is.
+ */
+export const POLICY_REPORT_WORDS = {
+  title: "Policy report",
+  policy: "Policy",
+  period: "Period",
+  allVersions: "every version",
+  allTime: "all",
+  csv: "CSV",
+  cards: { byGround: "Why cases were referred", closed: "How the referred cases closed", queue: "Time in queue", holds: "Holds", cases: "The cases" },
+  byGroundNote: "(a case can have more than one)",
+  noGround: "no case referred",
+  // ADDENDUM 1, D: THE CARD COUNTS EVERY CASE A PERSON HAD — a cleared one taken among them — and says so.
+  closedNote: "and every cleared case a person took",
+  affirmedByPerson: "affirmed by a person",
+  refusedByPerson: "refused by a person",
+  decidedByAgent: "decided by an agent",
+  // R2a's REVIEW, 3: A SETTLEMENT THE CHAIN ENDED with no decision of ours — any party may reject an instruction.
+  endedOnChain: "ended on the chain, no decision",
+  noDecision: "no decision —",
+  onTheChain: "on the chain",
+  stillOpen: "still open",
+  // R2a's REVIEW, 1 (rule 19): THE VIEWER'S OWN CASES left out — a party reads no grounds of their own.
+  ownLeftOut: "Your own cases are not on this report: a party reads no grounds of their own.",
+  median: "median",
+  longest: "longest",
+  withinADay: "within a day",
+  noneClosed: "no case closed yet",
+  holds: "holds",
+  onCases: "on",
+  heldInAll: "held in all",
+  /** No hold, no span: the card says so rather than *under a minute*. */
+  nothingHeld: "none",
+  expiredUnrenewed: "expired unrenewed",
+  columns: ["Settlement", "Referred", "Grounds", "Closed", "In queue"] as readonly string[],
+  notRaised: "not yet raised",
+  openNobody: "open — nobody has it",
+  openHeld: "open — held by",
+  noCases: "No subscription in this view.",
+  // A CLEARED CASE NOBODY TOOK: the engine's until its affirmation lands, then the rules' — and in no queue.
+  clearedEngine: "cleared — the engine affirms it",
+  notInQueue: "—",
+  // STOP 5 (d): THE AUDIT TAB'S LINE above its cards, and its link's words.
+  auditLine: "The policy report: how the referral policy is working out —",
+  link: "the report",
+} as const;
+
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"] as const;
+
+/** A period in words: *November 2026*, or *all*. */
+export function periodWords(period: ReportPeriod): string {
+  return period.kind === "all" ? POLICY_REPORT_WORDS.allTime : `${MONTH_NAMES[period.month - 1]} ${period.year}`;
+}
+
+/** A span in two units, the report's (drawing 5): *35 m* · *1 h 42 m* · *2 d 4 h* — the second unit dropped where it is nought; *under a minute* for less. */
+export function spanWords(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "under a minute";
+  if (minutes < 60) return `${minutes} m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return minutes % 60 === 0 ? `${hours} h` : `${hours} h ${minutes % 60} m`;
+  const days = Math.floor(hours / 24);
+  return hours % 24 === 0 ? `${days} d` : `${days} d ${hours % 24} h`;
+}
+
+/**
+ * THE REPORT'S SENTENCE, FIRST (stop 5 (b); addendum 1, D): *38 subscriptions under policy v3 in November 2026: 29
+ * cleared by the rules, 9 referred to a person — 7 affirmed, 1 refused, 1 still open · median time in queue 1 h 42 m,
+ * the longest 2 d 4 h · 3 holds, 2 d 11 h held in all.* — the cleared a person took counted apart (*29 cleared — 28 by
+ * the rules, 1 taken by a person*); the forms for none and one as `count` writes them.
+ */
+export function reportSentence(figures: PolicyReportFigures, version: number | null, period: ReportPeriod): string {
+  const under = version === null ? POLICY_REPORT_WORDS.allVersions : `policy v${version}`;
+  const head = `${count(figures.subscriptions, "subscription")} under ${under} ${period.kind === "all" ? "in all" : `in ${periodWords(period)}`}`;
+  const lead = `${head.charAt(0).toUpperCase()}${head.slice(1)}`;
+  if (figures.subscriptions === 0) return `${lead}.`;
+  const c = figures.cleared;
+  const cleared = c.taken === 0 ? `${num(c.all)} cleared by the rules` : `${num(c.all)} cleared — ${num(c.byRules)} by the rules, ${num(c.taken)} taken by a person`;
+  const r = figures.referred;
+  const how = [
+    r.affirmed > 0 ? `${num(r.affirmed)} affirmed` : null,
+    r.refused > 0 ? `${num(r.refused)} refused` : null,
+    r.byAgent > 0 ? `${num(r.byAgent)} decided by an agent` : null,
+    r.ended > 0 ? `${num(r.ended)} ${POLICY_REPORT_WORDS.endedOnChain}` : null,
+    r.open > 0 ? `${num(r.open)} still open` : null,
+  ].filter((part): part is string => part !== null);
+  const referred = r.all === 0 ? "none referred to a person" : `${num(r.all)} referred to a person — ${how.join(", ")}`;
+  const queue = figures.queue ? ` · median time in queue ${spanWords(figures.queue.medianMs)}, the longest ${spanWords(figures.queue.longest.ms)}` : "";
+  const h = figures.holds;
+  const holdsPart = h.count === 0 ? count(0, "hold") : `${count(h.count, "hold")}, ${spanWords(h.heldMs)} held in all`;
+  return `${lead}: ${cleared}, ${referred}${queue} · ${holdsPart}.`;
+}
+
+/**
+ * A GROUND ON THE REPORT'S CARD (stop 5 (b)): its word, and where one version is read, that version's number — *above
+ * 25,000 units*, *a sample of one in 20*; under every version, the ground by name alone, its number varying.
+ */
+export function reportGroundWords(cause: ReferralCause, version: { referral: AssetReferral; exponent: number } | null): string {
+  if (cause === "every") return REFERRAL_WORDS.setting.every;
+  if (cause === "offering") return REFERRAL_WORDS.offeringRequires;
+  if (cause === "first-time") return REFERRAL_WORDS.firstTime;
+  if (cause === "exception") return REFERRAL_WORDS.exception;
+  if (version !== null && version.referral.grounds.includes(cause)) {
+    const [words] = referralGroundWords({ ...version.referral, grounds: [cause] }, version.exponent);
+    if (words !== undefined) return words;
+  }
+  return cause === "threshold" ? "above the threshold" : "the sample";
+}
+
+/**
+ * One case's five cells (stop 5 (b)): Settlement · Referred · Grounds · Closed · In queue — the clock to the decision,
+ * or to now while open. A cleared case nobody took is in no queue: the engine's, or the rules' once it landed.
+ */
+export function reportCaseCells(c: PolicyReportCase, caseHref: string | null, now: Date): { settlement: string | { text: string; href: string }; referred: string; grounds: string; closed: string; inQueue: string } {
+  const settlement = c.settlementId === null ? POLICY_REPORT_WORDS.notRaised : { text: `${c.settlementId.slice(0, 8)}…`, href: caseHref ?? "" };
+  const grounds = c.record.grounds.length === 0 ? REFERRAL_WORDS.noneHeld : c.record.grounds.map((cause) => causeWords(cause, c.record)).join(" · ");
+  const inForce = c.holds.find((hold) => hold.inForce);
+  const engines = c.outcome === "cleared" && !c.taken;
+  const closed =
+    c.closed === null
+      ? engines
+        ? POLICY_REPORT_WORDS.clearedEngine
+        : inForce
+          ? `${POLICY_REPORT_WORDS.openHeld} ${inForce.by}`
+          : POLICY_REPORT_WORDS.openNobody
+      : c.closed.by === "rules"
+        ? REFERRAL_WORDS.clearedByTheRules
+        : c.closed.by === "chain"
+          ? `${POLICY_REPORT_WORDS.noDecision} ${c.closed.state} ${POLICY_REPORT_WORDS.onTheChain}`
+          : `${c.closed.act === "affirm" ? "affirmed" : "refused"} by ${c.closed.by === "person" ? c.closed.name : "an agent"} · ${clock(c.closed.at)}`;
+  // THE CLOCK TO THE DECISION, or to now while open; a case the chain ended has no decision's clock to stop at.
+  const until = c.closed === null ? now : c.closed.by === "person" || c.closed.by === "agent" ? c.closed.at : null;
+  const inQueue = engines || until === null ? POLICY_REPORT_WORDS.notInQueue : spanWords(until.getTime() - c.referredAt.getTime());
+  return { settlement, referred: clock(c.referredAt), grounds, closed, inQueue };
+}
+
+/** Who a version is by: *the default* for v1 — whoever wrote it — the recorder by name after it, *the platform* for a later version nobody signed (none does). */
+function policyBy(policy: AssetPolicy): string {
+  return policy.version === 1 ? POLICY_WORDS.theDefault : (policy.author ?? POLICY_WORDS.thePlatform);
+}
+
+/**
+ * THE POLICY PAGE'S FACTS LINE (R2a, stop 2 (b); drawing 2): *In force: duties: ⟨word⟩ · referral: ⟨setting⟩ ·
+ * v⟨n⟩ · ⟨by⟩ · ⟨clock⟩* — the setting in words, its grounds ticked on the form beneath.
+ */
+export function policyFacts(policy: AssetPolicy): string {
+  return `${POLICY_WORDS.inForce}: duties: ${DUTIES_WORDS[policy.duties]} · referral: ${REFERRAL_WORDS.setting[policy.referral.setting]} · v${policy.version} · ${policyBy(policy)} · ${clock(policy.recordedAt)}`;
+}
+
+/**
+ * THE HISTORY'S REFERRAL CELL (drawing 1): the setting, and beneath it its grounds — or its level, for the two settings
+ * that have none.
+ */
+export function referralCell(referral: AssetReferral, exponent: number): StackedCell {
+  const grounds = referralGroundWords(referral, exponent);
+  const setting = referral.setting;
+  const beneath = grounds.length > 0 ? [grounds.join(" · ")] : setting === "every" || setting === "offering" ? [REFERRAL_WORDS.level[setting]] : [];
+  return { lines: [REFERRAL_WORDS.setting[setting]], beneath };
+}
+
+/**
+ * One row of the Policy card's history (§3.2; R2a): Version · Duties · Referral, stacked · By · Reason in quotes ·
+ * Recorded, the seats' tables' clock. THE ROW IN FORCE (R2a addendum 3) — the top one, the history newest first —
+ * says so beneath its version, in the muted second line the Referral cell uses: *v2* / *in force*; no other row does.
+ */
+export function policyCells(policy: AssetPolicy, exponent: number, inForce: boolean): readonly [string | StackedCell, string, StackedCell, string, string, string] {
+  return [
+    inForce ? { lines: [`v${policy.version}`], beneath: [POLICY_WORDS.inForceRow] } : `v${policy.version}`,
+    DUTIES_WORDS[policy.duties],
+    referralCell(policy.referral, exponent),
+    policy.author ?? POLICY_WORDS.thePlatform,
+    reasonCell(policy.reason),
+    clock(policy.recordedAt),
+  ];
+}
+
+/** The seats page's banner after a recorded policy (R2a, stop 2 (c)): *Policy recorded — v3: permit with warning · conditions decide.* — as the history holds it. */
+export function policyRecordedBanner(policy: AssetPolicy): string {
+  return `${POLICY_WORDS.policy_recorded} — v${policy.version}: ${DUTIES_WORDS[policy.duties]} · ${REFERRAL_WORDS.setting[policy.referral.setting]}.`;
 }
 
 /**
@@ -901,9 +1200,11 @@ function verdictCodes(verdict: CaseVerdict): string {
  * verdict said, if anything has. A settlement raised by others reads the
  * operator's refusal, or that it awaits one. A refusal carries its codes.
  */
-export function groundsWords(row: Pick<MediationRow, "kind" | "verdict" | "referral">): string {
+export function groundsWords(row: Pick<MediationRow, "kind" | "verdict" | "referral" | "record">): string {
   const verdict = row.verdict;
   if (row.kind === "issuance") {
+    // R2a (stop 4 (a)): WHAT HELD AND THE VERSION, from the row — a row from before R2a reads as it did.
+    if (row.referral !== null && row.record !== null) return referralRecordWords(row.referral, row.record);
     if (row.referral === "referred") return MEDIATE_WORDS.referred;
     if (row.referral === "cleared") return MEDIATE_WORDS.cleared;
     if (!verdict) return `${MEDIATE_WORDS.beforeW1} · not yet judged at settlement time`;
@@ -930,6 +1231,9 @@ export function holderWords(holder: CaseHolder): string {
       return `held by ${holder.by} until ${hhmm(holder.until)} UTC — ${holder.reasonCode === null ? PARTY_WORDS.reason : reasonWords(holder.reasonCode)}`;
     case "hold-expired":
       return `hold expired ${hhmm(holder.expiredAt)} UTC — ${holder.by}`;
+    // R2a (stop 4 (c)): A CLEARED CASE NOBODY TOOK, the engine's affirmation landed — the rules decided it.
+    case "rules":
+      return `decided: ${REFERRAL_WORDS.byTheRules}`;
     case "not-held":
       return MEDIATE_WORDS.notHeld;
   }
@@ -1100,6 +1404,12 @@ function referralWords(referral: CaseReferral): string {
   if (referral.kind === "before-w1") return CASE_WORDS.referralBeforeW1;
   if (referral.kind === "external") return CASE_WORDS.referralExternal;
   const requirement = referral.requirement;
+  if (referral.record) {
+    // R2a (stop 4 (b)): THE ROW'S OWN WORDS — and the issuer's pin kept where the offering decided.
+    const line = referralRecordWords(referral.kind, referral.record);
+    const pin = referral.record.setting === "offering" && requirement.kind !== "before-w1" ? requirement.pin : null;
+    return pin ? `${line} — pinned at publication by ${pin.by} (issuer), ${clock(pin.at)}` : line;
+  }
   if (requirement.kind === "before-w1") return `cleared: ${referral.offering} does not require a mediator (before W1)`;
   const pinned = requirement.pin ? ` — pinned at publication by ${requirement.pin.by} (issuer), ${clock(requirement.pin.at)}` : "";
   return referral.kind === "referred"
@@ -2786,9 +3096,12 @@ export function verdictCell(row: MediationRow, reader: SettlementsReader): ToneL
   // A CLEARED CASE A PERSON HAS TAKEN (chain chore 4; addendum 1, D) — held, its hold lapsed, or decided — reads as a
   // referred one does, under its own lead: it is a person's now, and the engine yields to them. One nobody touched
   // stays the engine's, as before.
-  const taken = row.referral === "cleared" && row.holder.kind !== "not-held";
+  // TAKEN BY A PERSON — decided, held, its hold lapsed — never the rules' (R2a): the engine's landing is no hand.
+  const taken = row.referral === "cleared" && (row.holder.kind === "decided" || row.holder.kind === "held" || row.holder.kind === "hold-expired");
   if (row.referral === "referred" || taken) {
-    const lead = row.referral === "referred" ? "referred" : "cleared";
+    const outcome = row.referral === "referred" ? "referred" : "cleared";
+    // R2a (stop 4 (a)): THE LEAD IS WHAT HELD AND THE VERSION, from the row — a row from before R2a leads as it did.
+    const lead = row.record ? referralRecordWords(outcome, row.record) : outcome;
     const holder = row.holder;
     if (holder.kind === "decided") {
       // WITHHELD FROM A PARTY before it left `platform`: the reason is null, and the party's sentence stands in for the grounds.
@@ -2806,13 +3119,19 @@ export function verdictCell(row: MediationRow, reader: SettlementsReader): ToneL
     const whose = reader.mediates ? VERDICT_WORDS.awaitingYours : VERDICT_WORDS.awaitingMediator;
     const tone = reader.mediates ? "amber" : "plain";
     if (holder.kind === "hold-expired") {
-      // A REFERRED case's expired hold leads with the hold, as 8a wrote it; a cleared one keeps its lead before it.
+      // A REFERRED case's expired hold leads with the hold, as 8a wrote it; a cleared one keeps its lead before it —
+      // and since R2a, a row that records what held keeps that lead too.
       const expired = `hold expired ${hhmm(holder.expiredAt)} UTC — ${holder.by} · ${whose}`;
-      return { text: lead === "referred" ? expired : `${lead} — ${expired}`, tone };
+      return { text: outcome === "referred" && !row.record ? expired : `${lead} — ${expired}`, tone };
     }
     return { text: `${lead} — ${whose}`, tone };
   }
-  if (row.referral === "cleared") return { text: VERDICT_WORDS.cleared, tone: "plain" };
+  if (row.referral === "cleared") {
+    // R2a (stop 4 (a), (c)): what held and the version, from the row — and THE RULES NAMED as the author once the
+    // engine's affirmation landed. A row from before R2a keeps its words, with the author after them.
+    const lead = row.record ? referralRecordWords("cleared", row.record) : VERDICT_WORDS.cleared;
+    return { text: row.holder.kind === "rules" ? `${lead} — decided: ${REFERRAL_WORDS.byTheRules}` : lead, tone: "plain" };
+  }
   if (!verdict) return { text: VERDICT_WORDS.notJudged, tone: "plain" };
   if (verdict.action === "INVEST" && verdict.allowed) return { text: VERDICT_WORDS.orderTime, tone: "plain" };
   return { text: verdict.allowed ? VERDICT_WORDS.settlementAllowed : `${VERDICT_WORDS.settlementRefused} · ${verdictCodes(verdict)}`, tone: "plain" };
@@ -2930,8 +3249,19 @@ function holdHolderOf(file: CaseFile): CaseHolder {
   return { kind: "not-held" };
 }
 
-/** The decision's lines, as the case file said them, the first without its label: a person's, a referred case's none yet, the engine's or the operator's. */
+/**
+ * The decision's lines, as the case file said them, the first without its label: a person's, a referred case's none
+ * yet, the engine's or the operator's — and since R2a (stop 4 (c); the reading's F4), for a cleared case NOBODY TOOK
+ * (no decision row, no hold) whose row records what held, the rules named first: who, then why; the lines follow.
+ */
 function decisionValueLines(file: CaseFile): (string | ToneLine)[] {
+  const lines = decisionLinesAsBefore(file);
+  const byTheRules = !file.personDecision && file.referral.kind === "cleared" && file.referral.record !== null && file.holds.length === 0;
+  return byTheRules && file.referral.kind === "cleared" && file.referral.record ? [clearedByTheRulesLine(file.referral.record), ...lines] : lines;
+}
+
+/** The decision's lines before R2a named the rules — `decisionValueLines`' body, unchanged. */
+function decisionLinesAsBefore(file: CaseFile): (string | ToneLine)[] {
   if (file.personDecision) {
     const [first = "", ...rest] = decisionLines(file.personDecision, file.completion);
     return [first === PARTY_WORDS.decision ? afterLabel(first, "decision: ") : afterLabel(first, "decision recorded: "), ...rest];

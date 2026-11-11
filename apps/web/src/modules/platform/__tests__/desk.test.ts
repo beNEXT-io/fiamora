@@ -51,7 +51,9 @@ import {
   landingOf,
   listDeskCards,
   listStanding,
+  parseTokenAmount,
   resolveDesk,
+  typedTokenAmount,
 } from "../index";
 
 const id = (group: string, n: string) => `c1bde5c0-${group}-4000-8000-0000000000${n}`;
@@ -539,6 +541,26 @@ describe("the formatter — (amount, decimals) through integers only (I-13)", ()
     expect(() => formatTokenAmount(1n, -1)).toThrow();
     expect(() => formatTokenAmount(1n, 1.5)).toThrow();
     expect(() => formatTokenAmount(1 as unknown as bigint, 0)).toThrow();
+  });
+
+  it("9 · R2a, the one parser (F7): whole units as typed → minor units at the exponent, and back through the field's form — anything else is null, never a guess", () => {
+    expect(parseTokenAmount("25000", 0)).toBe(25_000n);
+    expect(parseTokenAmount(" 50 ", 0), "trimmed").toBe(50n);
+    // A NUMBER FIELD POSTS DIGITS ALONE: the formatter's grouped `25,000` is the formatter's, refused as any comma is.
+    expect(parseTokenAmount("25,000", 0), "grouped as the formatter prints it").toBeNull();
+    expect(parseTokenAmount("25000", 6), "the point put back by the exponent").toBe(25_000_000_000n);
+    expect(parseTokenAmount("9223372036854775807", 0), "the column's largest").toBe(9223372036854775807n);
+    for (const typed of ["", "0x10", "-5", "+5", "1.5", "25 000", "2,50", "25,0000", "1e3", "abc", "9223372036854775808", "1".repeat(40)]) {
+      expect(parseTokenAmount(typed, 0), JSON.stringify(typed)).toBeNull();
+    }
+    // PAST THE COLUMN ONLY ONCE SCALED: whole units that fit, times the exponent, may not.
+    expect(parseTokenAmount("9223372036854775807", 1)).toBeNull();
+    expect(() => parseTokenAmount("5", -1)).toThrow();
+    // THE FIELD'S FORM, the parser's input: round trips both ways, and a count that is not whole units is no field's.
+    expect(typedTokenAmount(25_000n, 0)).toBe("25000");
+    expect(typedTokenAmount(25_000_000_000n, 6)).toBe("25000");
+    expect(parseTokenAmount(typedTokenAmount(123_456_000n, 3) ?? "", 3)).toBe(123_456_000n);
+    expect(typedTokenAmount(1_234_567n, 6), "1.234567 units is not a whole count").toBeNull();
   });
 
   it("9 · and its source reaches for no float — read from the file, comments stripped", () => {

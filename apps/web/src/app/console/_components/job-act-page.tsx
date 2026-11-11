@@ -53,7 +53,11 @@ export async function JobActPage({
         </p>
       ) : null}
       <p className="text-sm [overflow-wrap:anywhere]">{jobFactsLine(read.job)}</p>
-      <p className="text-neutral-600">{words.lead}</p>
+      {/* R2a (stop 6): WHAT THE ACT DOES, its opening phrase bold — the order's words. */}
+      <p className="text-neutral-600">
+        <strong className="font-semibold text-neutral-900">{words.lead.strong}</strong>
+        {words.lead.rest}
+      </p>
       <form action={act === "retry" ? retryStopped : retireStopped} className={formClass}>
         <input type="hidden" name="jobId" value={read.job.id} />
         <label className="flex flex-col gap-1">

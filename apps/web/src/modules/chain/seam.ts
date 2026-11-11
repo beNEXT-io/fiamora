@@ -1824,6 +1824,25 @@ export class ChainSeam {
   }
 
   /**
+   * THE ENGINE'S AFFIRMATIONS THAT LANDED, IN ONE READ (SPEC-0005 R2a, stop 4 (c); the reading's F11) — for a page
+   * of cleared cases, each settlement whose `mediate` under `<settlement>:<birth verdict>` is DONE: never one read per
+   * row. A queued, running or failed row is no landing; a job under another verdict on the same settlement is no part
+   * of it. Under the tenant, Postgres only — what the gateway wrote, never what a chain says now.
+   */
+  async mediationsLanded(tenantId: string, cases: readonly { settlementId: string; verdictId: string }[]): Promise<Set<string>> {
+    if (cases.length === 0) return new Set();
+    const referenceOf = (one: { settlementId: string; verdictId: string }) => `${domainRefOf({ tenantId, settlementId: one.settlementId })}:${one.verdictId}`;
+    return withTenant(tenantId, async (tx) => {
+      const rows = await tx
+        .select({ domainRef: chainJobs.domainRef })
+        .from(chainJobs)
+        .where(and(eq(chainJobs.kind, "mediate"), eq(chainJobs.state, "done"), inArray(chainJobs.domainRef, cases.map(referenceOf))));
+      const done = new Set(rows.map((row) => row.domainRef));
+      return new Set(cases.filter((one) => done.has(referenceOf(one))).map((one) => one.settlementId));
+    });
+  }
+
+  /**
    * A DECISION'S MEDIATE JOB, FOUND BY ITS REFERENCE — SPEC-0005 W1, addendum 2.
    *
    * The decision names no job: the settlement and the verdict it names ARE

@@ -28,6 +28,42 @@ function grouped(digits: string): string {
   return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
+/** The largest count a `bigint` column holds — `orders.tokens`, `asset_policies.referral_threshold`: a parsed count past it names nothing the database can store. */
+export const TOKEN_AMOUNT_MAX = 9223372036854775807n;
+
+/**
+ * A typed count: digits, and nothing else — no sign, no point, no space, no grouping comma. A number field posts
+ * digits alone; a count written as the formatter prints it (`25,000`) is the formatter's, not a field's.
+ */
+const WHOLE_UNITS = /^\d+$/;
+
+/**
+ * THE ONE PARSER — the formatter's other half (SPEC-0005 R2a, the reading's F7; I-13: one formatter, one parser): a
+ * count of WHOLE units as a person typed it → its minor units at the asset's exponent, `decimals` places. The
+ * policy's threshold is its first caller, and asks whole units of the asset: a point, a sign, a letter, a comma,
+ * nothing at all, or a count past the column is not understood — `null`, never a guess. Integer
+ * arithmetic on `bigint` and strings only, as the formatter's.
+ */
+export function parseTokenAmount(text: string, decimals: number): bigint | null {
+  const places = decimalsSchema.parse(decimals);
+  const typed = text.trim();
+  // A BOUND BEFORE THE BIGINT: a crafted thousand digits names nothing a column holds, and is refused unread.
+  if (typed.length > 32 || !WHOLE_UNITS.test(typed)) return null;
+  // THE POINT TAKEN OUT AS THE FORMATTER PUT IT IN — by digits: whole units are their digits with `places` zeros after.
+  const minor = BigInt(`${typed}${"0".repeat(places)}`);
+  return minor > TOKEN_AMOUNT_MAX ? null : minor;
+}
+
+/**
+ * A COUNT OF WHOLE UNITS AS A FORM'S FIELD HOLDS IT (R2a): the formatter's digits with the grouping taken out — what
+ * `parseTokenAmount` reads back to the same minor units. Null for a count that is not whole units, which no field of
+ * whole units can hold.
+ */
+export function typedTokenAmount(amount: bigint, decimals: number): string | null {
+  const [whole = "", fraction = ""] = formatTokenAmount(amount, decimals).split(".");
+  return /[^0]/.test(fraction) ? null : whole.replaceAll(",", "");
+}
+
 export function formatTokenAmount(amount: bigint, decimals: number): string {
   if (typeof amount !== "bigint") {
     throw new TypeError(`a token amount is a bigint of minor units; received ${typeof amount}`);

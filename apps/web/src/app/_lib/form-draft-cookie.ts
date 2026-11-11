@@ -19,19 +19,21 @@ import { clearCookie, hardenedCookie } from "@/auth/cookie";
  * WHAT IT HOLDS: the four fields the New operator and Invite an operator
  * forms share — a name, a slug, an owner's address, a note — or a stopped
  * job's act's reason with the job it was typed for (chain chore 5: the act
- * page reads it back only for its own job) — and which form they were typed
- * into. Not a credential, but an address a person typed on a possibly shared
+ * page reads it back only for its own job) — or, since R2a, the policy page's
+ * choices with the asset they were made for: the duties, the referral's
+ * setting, its grounds (space-separated), the threshold and the sample as
+ * typed, and the reason — and which form they were typed into. Not a credential, but an address a person typed on a possibly shared
  * machine: so `hardenedCookie`'s prefix, `Secure` and `HttpOnly`, and a row in
  * `HARDENED_COOKIES` (its membership sentence says why).
  */
 const FORM_DRAFT_TTL_SECONDS = 5 * 60;
 
-/** The forms that keep a draft — and since chain chore 5, a stopped job's two act pages. */
-export const DRAFT_FORMS = ["new-operator", "invite-operator", "retry-job", "retire-job"] as const;
+/** The forms that keep a draft — since chain chore 5, a stopped job's two act pages; since R2a, the policy page. */
+export const DRAFT_FORMS = ["new-operator", "invite-operator", "retry-job", "retire-job", "policy"] as const;
 export type DraftForm = (typeof DRAFT_FORMS)[number];
 
-/** The fields a draft carries — the operator forms' shared four; the job act's job and reason. */
-export const DRAFT_FIELDS = ["name", "slug", "ownerEmail", "note", "jobId", "reason"] as const;
+/** The fields a draft carries — the operator forms' shared four; the job act's job and reason; the policy's asset and choices. */
+export const DRAFT_FIELDS = ["name", "slug", "ownerEmail", "note", "jobId", "reason", "assetId", "duties", "referral", "grounds", "threshold", "sample"] as const;
 export type DraftValues = Partial<Record<(typeof DRAFT_FIELDS)[number], string>>;
 
 /** A value's bound in a draft: longer than any field admits, so a typed value is kept whole and a crafted cookie stays small. */
@@ -41,7 +43,7 @@ export function formDraftCookie(): { name: string; options: Record<string, unkno
   const { name, options } = hardenedCookie(
     "fiamora_form_draft",
     "a refused form's draft cookie",
-    "It holds what a person typed into a refused form — an operator's name, its slug, its owner's address and a note, or a job act's reason.",
+    "It holds what a person typed into a refused form — an operator's name, its slug, its owner's address and a note, a job act's reason, or a policy's choices and reason.",
   );
   return { name, options: { ...options, maxAge: FORM_DRAFT_TTL_SECONDS } };
 }

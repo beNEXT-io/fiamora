@@ -694,7 +694,7 @@ describe("desk chore 6 — the seats page and its two act pages: read, and the t
  * stops 3, 5, 6; addendum 1, F, I). The duties world under this file's prefix,
  * `d07e4a02` (rule 27). Asked of the markup a person sees.
  * ══════════════════════════════════════════════════════════════════════════ */
-describe("W4 — the seats page: the Duties card for the owner or an admin, the overlap said beneath the live seats, the policy's banner and its sentence", () => {
+describe("W4 — the seats page: the Policy card (R2a: both keys) for the owner or an admin, the overlap said beneath the live seats, the policy's banner and its sentence", () => {
   const W = w4World("d07e4a02");
   let w4owner: Pool;
   const slug = W.tenants.halford.slug;
@@ -746,41 +746,51 @@ describe("W4 — the seats page: the Duties card for the owner or an admin, the 
     await w4owner.end();
   });
 
-  it("(stop 3) the owner reads a fifth card, *Duties*, between Live seats and the invite form — its head the policy and *Change the policy*, its body the history; an admin the same", async () => {
+  it("(stop 3; R2a) the owner reads a fifth card, *Policy*, between Live seats and the invite form — its head *Change the policy* and *the report* alone (addendum 3), its body the history with the referral stacked and the top row *in force*; an admin the same", async () => {
     for (const person of ["martin", "rae"] as const) {
       const html = await openW(person, "a");
-      const duties = card(html, "Duties");
-      expect(duties, `${person}: the Duties card`).not.toBeNull();
-      expect(html.indexOf('<section aria-label="Live seats"'), "Live seats first").toBeLessThan(html.indexOf('<section aria-label="Duties"'));
-      expect(html.indexOf('<section aria-label="Duties"'), "then Duties, then the invite form").toBeLessThan(html.indexOf('<section aria-label="Invite to a seat"'));
-      const head = headOf(duties as string);
-      expect(head.words).toBe("permit with warning · v1 · the default · Change the policy");
-      expect(head.links).toEqual([[`${seatsAt("a")}/policy`, "Change the policy"]]);
-      const history = tableIn(html, "Duties");
-      expect(history.heads).toEqual(["Version", "Duties", "By", "Reason", "Recorded"]);
-      expect(history.rows.map((row) => row.cells.slice(0, 4))).toEqual([["v1", "permit with warning", "the platform", '"the default, written by a test"']]);
-      expect(history.rows[0]?.cells[4]).toMatch(new RegExp(`^${CLOCK}$`));
+      const policy = card(html, "Policy");
+      expect(policy, `${person}: the Policy card`).not.toBeNull();
+      expect(card(html, "Duties"), "the card was renamed, not doubled").toBeNull();
+      expect(html.indexOf('<section aria-label="Live seats"'), "Live seats first").toBeLessThan(html.indexOf('<section aria-label="Policy"'));
+      expect(html.indexOf('<section aria-label="Policy"'), "then Policy, then the invite form").toBeLessThan(html.indexOf('<section aria-label="Invite to a seat"'));
+      const head = headOf(policy as string);
+      // ADDENDUM 3: THE HEAD KEEPS WHAT THE TABLE CANNOT SAY — the two links; the facts would repeat the top row.
+      expect(head.words).toBe("Change the policy · the report");
+      // R2a (stop 5 (d)): AND THE REPORT beside the dial.
+      expect(head.links).toEqual([
+        [`${seatsAt("a")}/policy`, "Change the policy"],
+        [`${seatsAt("a")}/policy/report`, "the report"],
+      ]);
+      const history = tableIn(html, "Policy");
+      expect(history.heads).toEqual(["Version", "Duties", "Referral", "By", "Reason", "Recorded"]);
+      // THE REFERRAL STACKED (drawing 1): the setting, and its level beneath — one cell, read as its two lines; and the
+      // version in force says so beneath its number (addendum 3).
+      expect(history.rows.map((row) => row.cells.slice(0, 5))).toEqual([["v1 in force", "permit with warning", "the offering decides level 1", "the platform", '"the default, written by a test"']]);
+      expect(history.rows[0]?.cells[5]).toMatch(new RegExp(`^${CLOCK}$`));
     }
   });
 
-  it("(stop 3) the history newest first, each version with its recorder and its reason in quotes; the head the current version and its recorder", async () => {
+  it("(stop 3) the history newest first, each version with its recorder and its reason in quotes; the top row *in force*, the second not (addendum 3)", async () => {
     await recordAsOwner(w4owner, W, "a", "forbid", "two firms now share this asset");
     try {
       const html = await openW("martin", "a");
-      expect(headOf(card(html, "Duties") as string).words).toBe("forbid · v2 · Martin H. · Change the policy");
-      expect(tableIn(html, "Duties").rows.map((row) => row.cells.slice(0, 4))).toEqual([
-        ["v2", "forbid", "Martin H.", '"two firms now share this asset"'],
-        ["v1", "permit with warning", "the platform", '"the default, written by a test"'],
+      expect(headOf(card(html, "Policy") as string).words).toBe("Change the policy · the report");
+      expect(tableIn(html, "Policy").rows.map((row) => row.cells.slice(0, 5))).toEqual([
+        ["v2 in force", "forbid", "the offering decides level 1", "Martin H.", '"two firms now share this asset"'],
+        ["v1", "permit with warning", "the offering decides level 1", "the platform", '"the default, written by a test"'],
       ]);
+      // ONLY THE TOP ROW CARRIES IT: the words nowhere else on the card.
+      expect((card(html, "Policy") as string).split("in force").length - 1, "once on the card").toBe(1);
     } finally {
       await resetPolicies(w4owner, W);
     }
   });
 
-  it("(stop 3) a seat holder reaches the seats page and reads no Duties card and no way to the policy — Priya, Tom, Nadia", async () => {
+  it("(stop 3) a seat holder reaches the seats page and reads no Policy card and no way to the policy — Priya, Tom, Nadia", async () => {
     for (const [person, asset] of [["priya", "a"], ["tom", "a"], ["nadia", "b"]] as const) {
       const html = await openW(person, asset);
-      expect(card(html, "Duties"), person).toBeNull();
+      expect(card(html, "Policy"), person).toBeNull();
       expect(anchors(html).some(([href]) => href.endsWith("/seats/policy")), `${person}: no link to the policy page`).toBe(false);
     }
   });
@@ -807,13 +817,32 @@ describe("W4 — the seats page: the Duties card for the owner or an admin, the 
     }
   });
 
-  it("(stop 3; addendum 1, I) the banner after the act reads the version from the history — *Policy recorded — v2, forbid.* — and a version that is not there prints nothing", async () => {
+  it("(stop 3; addendum 1, I; R2a) the banner after the act reads the version from the history — *Policy recorded — v2: forbid · the offering decides.* — and a version that is not there prints nothing", async () => {
     await recordAsOwner(w4owner, W, "a", "forbid", "two firms now share this asset");
     try {
-      expect(words(await openW("martin", "a", { msg: "policy_recorded", version: "2" }))).toContain("Policy recorded — v2, forbid.");
+      expect(words(await openW("martin", "a", { msg: "policy_recorded", version: "2" }))).toContain("Policy recorded — v2: forbid · the offering decides.");
       for (const version of ["9", "0", "two", ""]) {
         expect(words(await openW("martin", "a", { msg: "policy_recorded", version })).some((line) => line.startsWith("Policy recorded")), `version ${JSON.stringify(version)}`).toBe(false);
       }
+    } finally {
+      await resetPolicies(w4owner, W);
+    }
+  });
+
+  it("R2a: a version where conditions decide reads them in the stacked cell, beside *in force*, and the banner — the threshold through the one formatter", async () => {
+    await w4owner.query(
+      `insert into asset_policies (tenant_id, asset_id, version, duties, referral, referral_grounds, referral_threshold, referral_sample, author_user_id, reason)
+       values ($1, $2, 2, 'permit', 'grounds', array['first-time', 'threshold', 'sample']::text[], 25000, 20, $3, 'first ones and large ones to a person')`,
+      [W.tenants.halford.id, W.assets.a.id, W.people.martin.id],
+    );
+    try {
+      const html = await openW("martin", "a", { msg: "policy_recorded", version: "2" });
+      expect(headOf(card(html, "Policy") as string).words).toBe("Change the policy · the report");
+      expect(tableIn(html, "Policy").rows.map((row) => row.cells.slice(0, 3))).toEqual([
+        ["v2 in force", "permit with warning", "conditions decide first-time counterparty · above 25,000 units · a sample of one in 20"],
+        ["v1", "permit with warning", "the offering decides level 1"],
+      ]);
+      expect(words(html)).toContain("Policy recorded — v2: permit with warning · conditions decide.");
     } finally {
       await resetPolicies(w4owner, W);
     }

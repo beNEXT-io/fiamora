@@ -528,4 +528,47 @@ describe.runIf(UNDER_GATE)("the Settlements table on W1's desk — amber where t
     expect(head.said[1]).toMatch(/^oldest first · a case whose hold expired comes back to the top · open exceptions: [1-9]\d*$/);
     expect(head.amber, "an open exception needs a person").toBe(true);
   });
+
+  it("R2a (stop 4 (a), (c); F11): the cleared case the engine affirmed names the rules; a row that records what held leads with it — and Tom, its party, reads neither, markup or payload", async () => {
+    const B = V.assets.b.id;
+    const halford = V.tenants.halford.id;
+    const cleared = D.settlements.sCleared.id;
+    const { rows: born } = await desk.query<{ verdict_id: string }>(`select verdict_id from chain_settlements where id = $1`, [cleared]);
+    const birth = born[0]!.verdict_id;
+    // THE ENGINE'S AFFIRMATION LANDED: a done `mediate` under the case's own `<settlement>:<birth verdict>`.
+    const { rows: job } = await desk.query<{ id: string }>(
+      `insert into chain_jobs (tenant_id, kind, domain_ref, params, state, settlement_id, attempts, last_attempt_at)
+       values ($1, 'mediate', $2, $3::jsonb, 'done', $4, 1, now()) returning id`,
+      [halford, `${cleared}:${birth}`, JSON.stringify({ verdictId: birth, outcome: "approved" }), cleared],
+    );
+    await desk.query(
+      `insert into asset_policies (tenant_id, asset_id, version, duties, referral, referral_grounds, referral_threshold, reason)
+       values ($1, $2, 2, 'permit', 'grounds', array['first-time', 'threshold']::text[], 50, 'an R2a tab test''s version')`,
+      [halford, B],
+    );
+    try {
+      // BEFORE R2a'S RECORD: the row's words as they were, and the rules named after them.
+      let { rows } = await table("priya");
+      expect(verdictOf(rowOf(rows, tomCase, "10"))).toEqual({ text: "cleared — the offering does not require a mediator — decided: affirmed by the rules", amber: false });
+
+      // R2a'S RECORD ON BOTH ROWS: the referred case first-time and above 50 units; the cleared one, none held.
+      await desk.query(`update referrals set grounds = array['first-time', 'threshold']::text[], policy_asset_id = $2, policy_version = 2 where order_id = $1`, [D.orders.oReferred.id, B]);
+      await desk.query(`update referrals set grounds = '{}', policy_asset_id = $2, policy_version = 2 where order_id = $1`, [D.orders.oCleared.id, B]);
+      ({ rows } = await table("priya"));
+      expect(verdictOf(rowOf(rows, tomCase, "100"))).toEqual({ text: "referred: first-time counterparty · above 50 units · policy v2 — awaiting your decision", amber: true });
+      expect(verdictOf(rowOf(rows, tomCase, "10"))).toEqual({ text: "cleared: none of the conditions held · policy v2 — decided: affirmed by the rules", amber: false });
+
+      // TOM, THE PARTY (I-6): his rows read as they did — no grounds, no version, no author kind — and nothing of them is in the page.
+      const tom = await table("tom");
+      expect(verdictOf(rowOf(tom.rows, tomCase, "100"))).toEqual({ text: "referred — awaiting a mediator's decision", amber: false });
+      expect(verdictOf(rowOf(tom.rows, tomCase, "10"))).toEqual({ text: "cleared — the offering does not require a mediator", amber: false });
+      for (const word of ["first-time counterparty", "above 50 units", "policy v2", "by the rules"]) expect(tom.html, word).not.toContain(word);
+    } finally {
+      await desk.query(`update referrals set grounds = '{}', policy_asset_id = null, policy_version = null where order_id = any($1::uuid[])`, [
+        [D.orders.oReferred.id, D.orders.oCleared.id],
+      ]);
+      await desk.query(`delete from asset_policies where tenant_id = $1 and asset_id = $2 and version = 2`, [halford, B]);
+      await desk.query(`delete from chain_jobs where id = $1`, [job[0]!.id]);
+    }
+  });
 });

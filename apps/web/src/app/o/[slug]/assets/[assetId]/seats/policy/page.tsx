@@ -3,37 +3,54 @@ import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { getSession } from "@/auth";
-import { DUTIES, REASON_FLOOR, ownsOrAdministers, policyOf, readDeskOperator } from "@/modules/platform";
-import { ActPage } from "../../../../../_components/act-page";
+import { readFormDraft } from "@/app/_lib/form-draft-cookie";
+import {
+  DUTIES,
+  REASON_FLOOR,
+  REFERRAL_GROUNDS,
+  type ReferralSetting,
+  ownsOrAdministers,
+  policyOf,
+  readDeskOperator,
+  tokenExponentOf,
+  typedTokenAmount,
+} from "@/modules/platform";
 import { ClearFlash } from "../../../../../_components/clear-flash";
 import { assetsAt, deskAt, entitiesAt } from "../../../../../_components/offering-desk";
-import { assetPath, entitiesPath, entityPath, seatsPath } from "../../../../../_components/operator-form";
-import { ISSUER_WORDS, POLICY_WORDS, SEAT_WORDS, policyHead, policyMessageOf } from "../../../../../_components/words";
+import { assetPath, entitiesPath, entityPath, groundField, seatsPath } from "../../../../../_components/operator-form";
+import { PageHeader } from "../../../../../_components/page-header";
+import { StatusLine, cancelClass, inputClass, labelClass, submitClass } from "../../../../../_components/shared";
+import { ISSUER_WORDS, POLICY_KEEPS_DRAFT, POLICY_WORDS, REFERRAL_WORDS, SEAT_WORDS, policyFacts, policyMessageOf } from "../../../../../_components/words";
 import { recordAssetPolicy } from "../../actions";
 
 /**
- * *CHANGE THE DUTIES POLICY* (SPEC-0005 W4, ruling 6.4; the brief §3.2) — the
- * policy's form, a page of its own beneath the seats page, in `ActPage`'s shape.
+ * *CHANGE THE POLICY* (SPEC-0005 W4, ruling 6.4; the brief §3.2 — R2a, stop 2 (b); drawing 2) — the policy's form, a
+ * page of its own beneath the seats page: both keys of one record, one reason, one version.
  *
- * THE GATE, THE REVOKE PAGE'S: the session; the desk the slug names, for its
- * owner or an admin alone; the asset among the desk's (`assetsAt`), its entity
- * for the crumb. Anything else is the one 404 with the operator's own pages'
- * sentence (`not-found.tsx`): a seat holder — the issuer seat and the mediator
- * seat among them, since the policy governs them — a plain member, a stranger,
- * another operator's asset, an id that is nobody's or not one. Decided outside
- * any `try`.
+ * THE GATE, THE REVOKE PAGE'S: the session; the desk the slug names, for its owner or an admin alone; the asset among
+ * the desk's (`assetsAt`), its entity for the crumb. Anything else is the one 404 with the operator's own pages'
+ * sentence (`not-found.tsx`): a seat holder — the issuer seat and the mediator seat among them, since the policy
+ * governs them — a plain member, a stranger, another operator's asset, an id that is nobody's or not one. Decided
+ * outside any `try`.
  *
- * THE HEAD: the crumb *Legal entities › ⟨entity⟩ › ⟨asset⟩ › Seats*; the
- * heading; the facts line the policy in force — *permit with warning · v1 ·
- * the default*. THE FORM: the two words, each with its sentence, the one in
- * force checked; a reason, required; *Record policy*, and *Cancel* back to the
- * seats page.
+ * THE HEAD: the crumb *Legal entities › ⟨entity⟩ › ⟨asset⟩ › Seats*; the heading; the facts line, the policy in force
+ * — *In force: duties: permit with warning · referral: the offering decides · v1 · the default · ⟨clock⟩* — which
+ * stays: nothing stands beneath it to say the same (addendum 3).
  *
- * POSTED: `recordAssetPolicy`, unbound, the form's hidden fields its own. A
- * refusal of the form — a blank reason, a word that is neither, a version
- * recorded by someone else since this page was drawn (`basedOn`, the version
- * shown, hidden), a fault — comes back HERE with its sentence; success lands
- * on the seats page with the version recorded.
+ * THE FORM, TWO COLUMNS (drawing 2; addendum 2, B — the founder's words): on the left the duties' two words, each bold
+ * before its sentence; on the right *Referral — who decides a subscription*, four levels numbered as the charter
+ * counts them, each *Level ⟨n⟩ · ⟨name⟩* bold before its meaning: *A person decides*, *The offering decides* (the
+ * default), *Conditions decide* with its four boxes beneath — a first-time counterparty; above ⟨N⟩ units; a sample,
+ * one in every ⟨N⟩ subscriptions; an open finding by an auditor — and *An agent decides* shown, which the act refuses
+ * until R2b. Whatever the level, an offering that requires a mediator refers every subscription (the issuer's floor,
+ * addendum 2, A). What is in force checked and filled; beneath, one reason, *Record policy*, and *Cancel* back to the
+ * seats page. No script: a number beside an unticked box is the act's to ignore, a ticked box without its number the
+ * act's to refuse.
+ *
+ * POSTED: `recordAssetPolicy`, unbound, the form's hidden fields its own — never closed over (the bound-action trap).
+ * A refusal comes back HERE with its sentence and, after the reason's floor, the agent, the grounds or a fault, the
+ * form holding what was typed (R1c's draft, read back only for this asset); success lands on the seats page with the
+ * version recorded.
  *
  * Rendered on demand, never prerendered: one person's view of one tenant's data.
  */
@@ -43,6 +60,9 @@ export const metadata: Metadata = { robots: { index: false, follow: false } };
 
 /** Parsed, not indexed: the one key this page answers. */
 const policySearchParams = z.object({ msg: z.string().optional() });
+
+/** The settings drawn above the grounds' boxes, and the one drawn beneath them (drawing 2). */
+const ABOVE_THE_GROUNDS: readonly ReferralSetting[] = ["every", "offering", "grounds"];
 
 export default async function PolicyPage({
   params,
@@ -67,49 +87,148 @@ export default async function PolicyPage({
   if (!entity) notFound();
 
   // THE POLICY IN FORCE — an asset without one is a broken row, and the page fails loudly (addendum 1, A).
-  const current = await policyOf(desk.tenantId, asset.id);
+  const [current, exponent] = await Promise.all([policyOf(desk.tenantId, asset.id), tokenExponentOf(desk.tenantId, asset.id)]);
   const query = policySearchParams.safeParse(await searchParams);
   const message = policyMessageOf(query.success ? query.data.msg : undefined);
+  // WHAT WAS TYPED, after a refusal that keeps it, and only for this asset — a fresh visit opens on what is in force.
+  const held = message !== null && POLICY_KEEPS_DRAFT.includes(message) ? await readFormDraft("policy") : null;
+  const draft = held !== null && held.assetId === asset.id ? held : null;
   const seats = seatsPath(operator.slug, asset.id);
 
+  const duties = draft?.duties ?? current.duties;
+  const setting = draft?.referral ?? current.referral.setting;
+  const ticked: readonly string[] = draft ? (draft.grounds ?? "").split(" ") : current.referral.grounds;
+  const threshold = draft ? (draft.threshold ?? "") : current.referral.threshold === null ? "" : (typedTokenAmount(current.referral.threshold, exponent) ?? "");
+  const sample = draft ? (draft.sample ?? "") : current.referral.sample === null ? "" : String(current.referral.sample);
+
+  /** A radio's sentence: its lead bold, then what it means (addendum 2, B; the console's act pages, commit 5) — in the label's own colour, so the agent's stays muted. */
+  const led = (sentence: { strong: string; rest: string }) => (
+    <span>
+      <strong className="font-semibold">{sentence.strong}</strong>
+      {sentence.rest}
+    </span>
+  );
+
+  /** One setting's radio, its sentence beside it — the one chosen checked. */
+  const settingRadio = (value: ReferralSetting, muted = false) => (
+    <label key={value} className={`flex items-start gap-2${muted ? " text-neutral-600" : ""}`}>
+      <input type="radio" name="referral" value={value} required defaultChecked={value === setting} className="mt-1" />
+      {led(REFERRAL_WORDS.sentence[value])}
+    </label>
+  );
+
   return (
-    <ActPage
-      crumb={[
-        { text: ISSUER_WORDS.legalEntities, href: entitiesPath(operator.slug) },
-        { text: entity.legalName, href: entityPath(operator.slug, entity.id) },
-        { text: asset.name, href: assetPath(operator.slug, asset.id) },
-        { text: SEAT_WORDS.seats, href: seats },
-      ]}
-      heading={POLICY_WORDS.heading}
-      sentence={policyHead(current)}
-      record={null}
-      banner={message ? POLICY_WORDS[message] : null}
-      flash={
-        <Suspense fallback={null}>
-          <ClearFlash />
-        </Suspense>
-      }
-      form={{
-        action: recordAssetPolicy,
-        // `basedOn`, the version this page shows: a press after someone else recorded is refused, never obeyed.
-        hidden: { slug: operator.slug, assetId: asset.id, basedOn: String(current.version) },
-        radios: {
-          name: "duties",
-          options: DUTIES.map((duties) => ({
-            value: duties,
-            sentence: duties === "permit" ? POLICY_WORDS.permitSentence : POLICY_WORDS.forbidSentence,
-            checked: duties === current.duties,
-          })),
-        },
-        select: null,
-        note: null,
-        dates: null,
-        // THE REASON'S FLOOR AS A COURTESY (desk chore 10, ruling 3.4): the platform's own number, and the platform the gate.
-        text: { name: "reason", hint: POLICY_WORDS.reasonPlaceholder, max: 1000, min: REASON_FLOOR },
-        hours: null,
-        button: POLICY_WORDS.button,
-        cancelHref: seats,
-      }}
-    />
+    <main className="flex flex-col gap-4">
+      <PageHeader
+        crumb={[
+          { text: ISSUER_WORDS.legalEntities, href: entitiesPath(operator.slug) },
+          { text: entity.legalName, href: entityPath(operator.slug, entity.id) },
+          { text: asset.name, href: assetPath(operator.slug, asset.id) },
+          { text: SEAT_WORDS.seats, href: seats },
+        ]}
+        title={POLICY_WORDS.heading}
+        facts={policyFacts(current)}
+      />
+      <Suspense fallback={null}>
+        <ClearFlash />
+      </Suspense>
+      {message ? <StatusLine>{POLICY_WORDS[message]}</StatusLine> : null}
+
+      {/* THE ACT'S ROW, `ActPage`'s shape (`width.test.ts`): the two columns and the reason each a full line of it, the
+          button and *Cancel* side by side. EVERY VALUE FROM THE PAGE, never closed over — the action is unbound. */}
+      <form action={recordAssetPolicy} className="flex flex-wrap items-center gap-4 text-sm">
+        <input type="hidden" name="slug" value={operator.slug} />
+        <input type="hidden" name="assetId" value={asset.id} />
+        {/* `basedOn`, the version this page shows: a press after someone else recorded is refused, never obeyed. */}
+        <input type="hidden" name="basedOn" value={String(current.version)} />
+        <div className="grid w-full gap-6 md:grid-cols-2">
+          <fieldset className="flex flex-col gap-2">
+            <legend className={`${labelClass} mb-2`}>{POLICY_WORDS.dutiesLegend}</legend>
+            {DUTIES.map((word) => (
+              <label key={word} className="flex items-start gap-2">
+                <input type="radio" name="duties" value={word} required defaultChecked={word === duties} className="mt-1" />
+                {led(word === "permit" ? POLICY_WORDS.permitSentence : POLICY_WORDS.forbidSentence)}
+              </label>
+            ))}
+          </fieldset>
+          <fieldset className="flex flex-col gap-2">
+            <legend className={`${labelClass} mb-2`}>{REFERRAL_WORDS.legend}</legend>
+            {ABOVE_THE_GROUNDS.map((value) => settingRadio(value))}
+            {/* THE GROUNDS' BOXES, each by its own name (`groundField`) — the act reads them under the grounds' settings alone. */}
+            <div className="ml-6 flex flex-col gap-2">
+              {REFERRAL_GROUNDS.map((ground) => (
+                // A GROUND WITH A NUMBER wraps around its field; one without keeps its words beside its box, as a radio's do.
+                <label key={ground} className={ground === "threshold" || ground === "sample" ? "flex flex-wrap items-center gap-2" : "flex items-start gap-2"}>
+                  <input
+                    type="checkbox"
+                    name={groundField(ground)}
+                    defaultChecked={ticked.includes(ground)}
+                    className={ground === "threshold" || ground === "sample" ? undefined : "mt-1"}
+                  />
+                  {ground === "first-time" ? <span>{REFERRAL_WORDS.firstTimeBox}</span> : null}
+                  {ground === "threshold" ? (
+                    <>
+                      <span>{REFERRAL_WORDS.above}</span>
+                      <input
+                        name="threshold"
+                        type="number"
+                        min={1}
+                        step={1}
+                        inputMode="numeric"
+                        defaultValue={threshold}
+                        aria-label={REFERRAL_WORDS.thresholdField}
+                        className={`${inputClass} w-32`}
+                      />
+                      <span>{REFERRAL_WORDS.units}</span>
+                    </>
+                  ) : null}
+                  {ground === "sample" ? (
+                    <>
+                      <span>{REFERRAL_WORDS.sampleBox}</span>
+                      <input
+                        name="sample"
+                        type="number"
+                        min={2}
+                        step={1}
+                        inputMode="numeric"
+                        defaultValue={sample}
+                        aria-label={REFERRAL_WORDS.sampleField}
+                        className={`${inputClass} w-24`}
+                      />
+                      <span>{REFERRAL_WORDS.sampleBoxTail}</span>
+                    </>
+                  ) : null}
+                  {ground === "exception" ? <span>{REFERRAL_WORDS.exception}</span> : null}
+                </label>
+              ))}
+            </div>
+            {/* THE AGENT, SHOWN AND REFUSED (ruling 3.2): the whole dial drawn; the act answers it with its sentence until R2b. */}
+            {settingRadio("agent", true)}
+          </fieldset>
+        </div>
+        <label className="flex w-full flex-col gap-1">
+          <span className={labelClass}>{POLICY_WORDS.reason}</span>
+          {/* THE REASON'S FLOOR AS A COURTESY (desk chore 10, ruling 3.4): the platform's own number, and the platform the gate. */}
+          <textarea
+            name="reason"
+            required
+            minLength={REASON_FLOOR}
+            maxLength={1000}
+            rows={3}
+            aria-label={POLICY_WORDS.reasonPlaceholder}
+            placeholder={POLICY_WORDS.reasonPlaceholder}
+            defaultValue={draft?.reason ?? ""}
+            className={`${inputClass} w-full`}
+          />
+          <span className="text-xs text-neutral-600">{POLICY_WORDS.reasonHelper}</span>
+        </label>
+        <button type="submit" className={submitClass}>
+          {POLICY_WORDS.button}
+        </button>
+        <a href={seats} className={cancelClass}>
+          {ISSUER_WORDS.cancel}
+        </a>
+      </form>
+    </main>
   );
 }

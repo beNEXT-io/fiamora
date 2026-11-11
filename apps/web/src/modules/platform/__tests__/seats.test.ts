@@ -350,6 +350,9 @@ afterAll(async () => {
   }
 });
 
+/** THE SECOND KEY AS W4 FOUND IT (R2a): every W4 version carried *the offering decides* — `recordPolicy` takes both keys now. */
+const AS_W4_FOUND_IT = { setting: "offering", grounds: [], threshold: null, sample: null } as const;
+
 describe("the seat model — a person's seats, the tenant the route names (SPEC-0005 C1a)", () => {
   beforeEach(plantSeats);
 
@@ -905,6 +908,8 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
         version: 1,
         duties: "permit",
         since: 1,
+        referral: AS_W4_FOUND_IT,
+        referralSince: 1,
         author: null,
         reason: "the default, written by a test",
         recordedAt: expect.any(Date),
@@ -928,16 +933,17 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
 
   it("records the next version with its author and its reason, trimmed; the history newest first; `since` the run's first version; the event on the asset's stream", async () => {
     const desk = await deskOf("martin");
-    expect(await recordPolicy(desk, assetOf("a"), { duties: "forbid", reason: "  two firms now share this asset  ", actorUserId: W4.people.martin.id, basedOn: 1 })).toEqual({
+    expect(await recordPolicy(desk, assetOf("a"), { duties: "forbid", referral: AS_W4_FOUND_IT, reason: "  two firms now share this asset  ", actorUserId: W4.people.martin.id, basedOn: 1 })).toEqual({
       version: 2,
       duties: "forbid",
+      referral: AS_W4_FOUND_IT,
     });
     expect(await policyOf(W4_TENANT, assetOf("a"))).toMatchObject({ version: 2, duties: "forbid", since: 2, author: "Martin H.", reason: "two firms now share this asset" });
     // A second forbid is v3 — and it forbids SINCE v2: the run began there.
-    await recordPolicy(desk, assetOf("a"), { duties: "forbid", reason: "the auditor asked again", actorUserId: W4.people.martin.id, basedOn: 2 });
+    await recordPolicy(desk, assetOf("a"), { duties: "forbid", referral: AS_W4_FOUND_IT, reason: "the auditor asked again", actorUserId: W4.people.martin.id, basedOn: 2 });
     expect(await policyOf(W4_TENANT, assetOf("a"))).toMatchObject({ version: 3, duties: "forbid", since: 2 });
     // An admin records too; permit again starts a run of its own.
-    await recordPolicy(await deskOf("rae"), assetOf("a"), { duties: "permit", reason: "back to the demo's posture", actorUserId: W4.people.rae.id, basedOn: 3 });
+    await recordPolicy(await deskOf("rae"), assetOf("a"), { duties: "permit", referral: AS_W4_FOUND_IT, reason: "back to the demo's posture", actorUserId: W4.people.rae.id, basedOn: 3 });
     expect(await policyOf(W4_TENANT, assetOf("a"))).toMatchObject({ version: 4, duties: "permit", since: 4, author: "Rae R." });
     expect((await policyHistory(W4_TENANT, assetOf("a"))).map((p) => [p.version, p.duties, p.author])).toEqual([
       [4, "permit", "Rae R."],
@@ -947,9 +953,9 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
     ]);
     // ONE EVENT PER ACT, on `asset:<id>`, carrying the version, the word, the author and the reason.
     expect(await policyEvents("a")).toEqual([
-      { type: "AssetPolicyRecorded", payload: { version: 2, duties: "forbid", authorUserId: W4.people.martin.id, reason: "two firms now share this asset" } },
-      { type: "AssetPolicyRecorded", payload: { version: 3, duties: "forbid", authorUserId: W4.people.martin.id, reason: "the auditor asked again" } },
-      { type: "AssetPolicyRecorded", payload: { version: 4, duties: "permit", authorUserId: W4.people.rae.id, reason: "back to the demo's posture" } },
+      { type: "AssetPolicyRecorded", payload: { version: 2, duties: "forbid", referral: AS_W4_FOUND_IT, authorUserId: W4.people.martin.id, reason: "two firms now share this asset" } },
+      { type: "AssetPolicyRecorded", payload: { version: 3, duties: "forbid", referral: AS_W4_FOUND_IT, authorUserId: W4.people.martin.id, reason: "the auditor asked again" } },
+      { type: "AssetPolicyRecorded", payload: { version: 4, duties: "permit", referral: AS_W4_FOUND_IT, authorUserId: W4.people.rae.id, reason: "back to the demo's posture" } },
     ]);
     // B is untouched: a policy is one asset's.
     expect(await versionsOf("b")).toEqual([1]);
@@ -963,25 +969,26 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
       [assetOf("a"), 4],
       [assetOf("a"), 3],
     ]);
-    expect(await recordPolicy(desk, assetOf("b"), { duties: "forbid", reason: "B's own policy", actorUserId: W4.people.martin.id, basedOn: 1 })).toEqual({
+    expect(await recordPolicy(desk, assetOf("b"), { duties: "forbid", referral: AS_W4_FOUND_IT, reason: "B's own policy", actorUserId: W4.people.martin.id, basedOn: 1 })).toEqual({
       version: 2,
       duties: "forbid",
+      referral: AS_W4_FOUND_IT,
     });
     expect(await versionsOf("b")).toEqual([1, 2]);
   });
 
   it("refuses a form based on a version that is no longer the one in force — PolicyActRefusal('version'), nothing written: a page drawn before another's record never records over it (W4's review)", async () => {
     // Rae's page was drawn at v1; Martin records forbid (v2) before she presses.
-    await recordPolicy(await deskOf("martin"), assetOf("a"), { duties: "forbid", reason: "recorded first", actorUserId: W4.people.martin.id, basedOn: 1 });
+    await recordPolicy(await deskOf("martin"), assetOf("a"), { duties: "forbid", referral: AS_W4_FOUND_IT, reason: "recorded first", actorUserId: W4.people.martin.id, basedOn: 1 });
     for (const basedOn of [1, 3]) {
       await expect(
-        recordPolicy(await deskOf("rae"), assetOf("a"), { duties: "permit", reason: "a page drawn elsewhere", actorUserId: W4.people.rae.id, basedOn }),
+        recordPolicy(await deskOf("rae"), assetOf("a"), { duties: "permit", referral: AS_W4_FOUND_IT, reason: "a page drawn elsewhere", actorUserId: W4.people.rae.id, basedOn }),
         String(basedOn),
       ).rejects.toMatchObject({ name: "PolicyActRefusal", reason: "version" });
     }
     // A version that is not one is not a form the act understands.
     await expect(
-      recordPolicy(await deskOf("rae"), assetOf("a"), { duties: "permit", reason: "a reason", actorUserId: W4.people.rae.id, basedOn: 0 }),
+      recordPolicy(await deskOf("rae"), assetOf("a"), { duties: "permit", referral: AS_W4_FOUND_IT, reason: "a reason", actorUserId: W4.people.rae.id, basedOn: 0 }),
     ).rejects.toBeInstanceOf(InvalidRequestError);
     expect(await versionsOf("a")).toEqual([1, 2]);
     expect((await policyEvents("a")).map((event) => event.payload.version)).toEqual([2]);
@@ -990,7 +997,7 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
   it("refuses a blank reason — PolicyActRefusal('reason') — and writes nothing", async () => {
     const desk = await deskOf("martin");
     for (const reason of ["", "   "]) {
-      await expect(recordPolicy(desk, assetOf("a"), { duties: "forbid", reason, actorUserId: W4.people.martin.id, basedOn: 1 })).rejects.toMatchObject({
+      await expect(recordPolicy(desk, assetOf("a"), { duties: "forbid", referral: AS_W4_FOUND_IT, reason, actorUserId: W4.people.martin.id, basedOn: 1 })).rejects.toMatchObject({
         name: "PolicyActRefusal",
         reason: "reason",
       });
@@ -1003,14 +1010,14 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
     const desk = await deskOf("martin");
     try {
       for (const reason of ["ninechars", "         x", "  ninechars  "]) {
-        await expect(recordPolicy(desk, assetOf("a"), { duties: "forbid", reason, actorUserId: W4.people.martin.id, basedOn: 1 }), JSON.stringify(reason)).rejects.toMatchObject({
+        await expect(recordPolicy(desk, assetOf("a"), { duties: "forbid", referral: AS_W4_FOUND_IT, reason, actorUserId: W4.people.martin.id, basedOn: 1 }), JSON.stringify(reason)).rejects.toMatchObject({
           name: "PolicyActRefusal",
           reason: "reason",
         });
       }
       expect(await versionsOf("a"), "a reason under the floor wrote nothing").toEqual([1]);
       expect(await policyEvents("a")).toEqual([]);
-      expect(await recordPolicy(desk, assetOf("a"), { duties: "forbid", reason: " tenletters ", actorUserId: W4.people.martin.id, basedOn: 1 })).toEqual({ version: 2, duties: "forbid" });
+      expect(await recordPolicy(desk, assetOf("a"), { duties: "forbid", referral: AS_W4_FOUND_IT, reason: " tenletters ", actorUserId: W4.people.martin.id, basedOn: 1 })).toEqual({ version: 2, duties: "forbid", referral: AS_W4_FOUND_IT });
       expect((await policyEvents("a")).map((event) => event.payload.reason)).toEqual(["tenletters"]);
     } finally {
       await resetPolicies(w4owner, W4);
@@ -1022,7 +1029,7 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
     const desk = await deskOf("martin");
     for (const assetId of [assetOf("c"), W4.id("0004", "ee"), "not-an-id"]) {
       // A REASON PAST THE FLOOR (desk chore 10): the reason is judged before the asset is read, so a short one would answer for the reason.
-      await expect(recordPolicy(desk, assetId, { duties: "forbid", reason: "a reason of its own", actorUserId: W4.people.martin.id, basedOn: 1 }), assetId).rejects.toBeInstanceOf(DeskRefusal);
+      await expect(recordPolicy(desk, assetId, { duties: "forbid", referral: AS_W4_FOUND_IT, reason: "a reason of its own", actorUserId: W4.people.martin.id, basedOn: 1 }), assetId).rejects.toBeInstanceOf(DeskRefusal);
     }
     expect(await versionsOf("c")).toEqual([1]);
   });
@@ -1030,7 +1037,7 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
   it("refuses everyone who is not the owner or an admin — a mediator, the issuer seat, an auditor, a plain member — with the one DeskRefusal", async () => {
     for (const person of ["priya", "nadia", "tom", "lee"] as const) {
       const desk = await deskOf(person);
-      await expect(recordPolicy(desk, assetOf(person === "nadia" ? "b" : "a"), { duties: "forbid", reason: "a reason", actorUserId: W4.people[person].id, basedOn: 1 }), person).rejects.toBeInstanceOf(
+      await expect(recordPolicy(desk, assetOf(person === "nadia" ? "b" : "a"), { duties: "forbid", referral: AS_W4_FOUND_IT, reason: "a reason", actorUserId: W4.people[person].id, basedOn: 1 }), person).rejects.toBeInstanceOf(
         DeskRefusal,
       );
     }
@@ -1049,7 +1056,7 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
         [W4_TENANT, assetOf("a"), W4.people.rae.id],
       );
       // `basedOn` 1, the version this act reads: the held v2 is uncommitted, so only the key can refuse it.
-      const act = recordPolicy(await deskOf("martin"), assetOf("a"), { duties: "permit", reason: "the second to press", actorUserId: W4.people.martin.id, basedOn: 1 });
+      const act = recordPolicy(await deskOf("martin"), assetOf("a"), { duties: "permit", referral: AS_W4_FOUND_IT, reason: "the second to press", actorUserId: W4.people.martin.id, basedOn: 1 });
       const outcome = act.then(
         (value) => ({ value }),
         (error: unknown) => ({ error }),
@@ -1096,10 +1103,95 @@ describe("W4 — the asset's duties policy: policyOf, policyHistory, recordPolic
   });
 });
 
+/**
+ * SPEC-0005 R2a — THE SECOND KEY ON THE RECORD (stop 2 (a); rulings 3.1, 3.2): `recordPolicy` takes both keys in one
+ * version and judges the referral before it writes — the agent refused by name until R2b, every other shape it does
+ * not understand refused as `referral` — and `policyOf` reads the referral with its own run (`referralSince`).
+ */
+describe("R2a — the second key on the record: recordPolicy judges the referral, policyOf reads it", () => {
+  beforeAll(w4ready);
+
+  beforeEach(async () => {
+    await resetPolicies(w4owner, W4);
+    await w4owner.query(`delete from events where tenant_id = any($1::uuid[]) and type = 'AssetPolicyRecorded'`, [Object.values(W4.tenants).map((t) => t.id)]);
+  });
+
+  const grounds = (posted: string[], threshold: bigint | null, sample: number | null) => ({ setting: "grounds" as const, grounds: posted, threshold, sample });
+  const record = async (referral: { setting: "every" | "offering" | "grounds" | "agent"; grounds: readonly string[]; threshold: bigint | null; sample: number | null }, basedOn = 1, duties: "permit" | "forbid" = "permit") =>
+    recordPolicy(await deskOf("martin"), assetOf("a"), { duties, referral, reason: "first-time and large ones to a person", actorUserId: W4.people.martin.id, basedOn });
+
+  it("records both keys in one version — the grounds kept in their order, the threshold in minor units, the sample — and the event carries the threshold as its digits", async () => {
+    expect(await record(grounds(["sample", "first-time", "threshold"], 25_000n, 20))).toEqual({
+      version: 2,
+      duties: "permit",
+      referral: { setting: "grounds", grounds: ["first-time", "threshold", "sample"], threshold: 25_000n, sample: 20 },
+    });
+    expect(await policyOf(W4_TENANT, assetOf("a"))).toMatchObject({
+      version: 2,
+      duties: "permit",
+      since: 1,
+      referral: { setting: "grounds", grounds: ["first-time", "threshold", "sample"], threshold: 25_000n, sample: 20 },
+      referralSince: 2,
+    });
+    const { rows } = await w4owner.query(
+      `select referral, referral_grounds, referral_threshold::text as threshold, referral_sample from asset_policies where asset_id = $1 and version = 2`,
+      [assetOf("a")],
+    );
+    expect(rows).toEqual([{ referral: "grounds", referral_grounds: ["first-time", "threshold", "sample"], threshold: "25000", referral_sample: 20 }]);
+    expect((await policyEvents("a")).map((event) => event.payload.referral)).toEqual([
+      { setting: "grounds", grounds: ["first-time", "threshold", "sample"], threshold: "25000", sample: 20 },
+    ]);
+  });
+
+  it("`referralSince` is the referral's own run: the duties changed and the referral kept keeps it; a referral changed begins its own", async () => {
+    await record(grounds(["first-time"], null, null));
+    await record(grounds(["first-time"], null, null), 2, "forbid");
+    expect(await policyOf(W4_TENANT, assetOf("a"))).toMatchObject({ version: 3, since: 3, referralSince: 2 });
+    await record({ setting: "every", grounds: [], threshold: null, sample: null }, 3, "forbid");
+    expect(await policyOf(W4_TENANT, assetOf("a"))).toMatchObject({ version: 4, since: 3, referral: { setting: "every" }, referralSince: 4 });
+  });
+
+  it("refuses the agent by name — PolicyActRefusal('agent'): it arrives with R2b — and writes nothing", async () => {
+    await expect(record({ setting: "agent", grounds: ["first-time"], threshold: null, sample: null })).rejects.toMatchObject({ name: "PolicyActRefusal", reason: "agent" });
+    expect(await versionsOf("a")).toEqual([1]);
+    expect(await policyEvents("a")).toEqual([]);
+  });
+
+  it("refuses every referral it does not understand — PolicyActRefusal('referral') — before anything is written", async () => {
+    const refused: [string, Parameters<typeof record>[0]][] = [
+      ["the policy's grounds with none ticked", grounds([], null, null)],
+      ["a ground under the offering", { setting: "offering", grounds: ["first-time"], threshold: null, sample: null }],
+      ["a threshold under every subscription", { setting: "every", grounds: [], threshold: 10n, sample: null }],
+      ["the threshold's ground with no number", grounds(["threshold"], null, null)],
+      ["a threshold without its ground", grounds(["first-time"], 10n, null)],
+      ["a threshold of nothing", grounds(["threshold"], 0n, null)],
+      ["a threshold below nothing", grounds(["threshold"], -5n, null)],
+      // R2a's REVIEW: one past the column's bound, judged by the module and not only by the page's parser.
+      ["a threshold past the column", grounds(["threshold"], 9_223_372_036_854_775_808n, null)],
+      ["a sample of one in one", grounds(["sample"], null, 1)],
+      ["the sample's ground with no number", grounds(["sample"], null, null)],
+      ["a sample without its ground", grounds(["first-time"], null, 20)],
+      ["a ground nobody declared", grounds(["weekday"], null, null)],
+      ["a ground twice", grounds(["first-time", "first-time"], null, null)],
+    ];
+    for (const [why, referral] of refused) {
+      await expect(record(referral), why).rejects.toMatchObject({ name: "PolicyActRefusal", reason: "referral" });
+    }
+    expect(await versionsOf("a")).toEqual([1]);
+    expect(await policyEvents("a")).toEqual([]);
+  });
+
+  it("admits every subscription to a person, and the offering decides again — no grounds, no numbers", async () => {
+    expect((await record({ setting: "every", grounds: [], threshold: null, sample: null })).referral).toEqual({ setting: "every", grounds: [], threshold: null, sample: null });
+    expect((await record(AS_W4_FOUND_IT, 2)).referral).toEqual(AS_W4_FOUND_IT);
+    expect(await versionsOf("a")).toEqual([1, 2, 3]);
+  });
+});
+
 describe("W4 — the warning's one function: dutiesWarning (stop 5)", () => {
   beforeAll(w4ready);
-  const permit = { version: 1, duties: "permit" as const, since: 1, author: null, reason: "the default", recordedAt: new Date(0) };
-  const forbid = { version: 3, duties: "forbid" as const, since: 2, author: "Martin H.", reason: "two firms", recordedAt: new Date(0) };
+  const permit = { version: 1, duties: "permit" as const, since: 1, referral: { setting: "offering" as const, grounds: [], threshold: null, sample: null }, referralSince: 1, author: null, reason: "the default", recordedAt: new Date(0) };
+  const forbid = { version: 3, duties: "forbid" as const, since: 2, referral: { setting: "offering" as const, grounds: [], threshold: null, sample: null }, referralSince: 1, author: "Martin H.", reason: "two firms", recordedAt: new Date(0) };
 
   it("names each person holding the issuer and mediator seats on the asset, under the policy's word — the reader as `you`", async () => {
     const seatsOnA = await listAssetSeats(await deskOf("martin"), assetOf("a"));

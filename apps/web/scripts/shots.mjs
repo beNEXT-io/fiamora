@@ -281,7 +281,7 @@ const CC4_RUN = process.env.SHOTS_SET === "chain-chore-4";
 if (CC4_RUN && !CHAIN_RUN) throw new Error("SHOTS_SET=chain-chore-4 is the chain run's: set SHOTS_CHAIN=1, on a database with the fixture's chain layer");
 /**
  * W4 — A SET OF ITS OWN (the order §0.9; addendum 1, C, L): `SHOTS_SET=w4` on the chain run takes the duties policy's
- * nine pictures — A's Duties card, its policy page, the warning under permit and under forbid, the Overview's Seats
+ * nine pictures — A's Duties card (the Policy card since R2a), its policy page, the warning under permit and under forbid, the Overview's Seats
  * card, the case page's duties row (an issuer seat staged for Martin on B, the file named so), the invitation refused
  * by the policy, and Nadia's Desk and B's Offerings tab — into `docs/gates/w4/`.
  */
@@ -348,6 +348,15 @@ if (CC1_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=console-chore-1 is the plai
  */
 const CC5_RUN = process.env.SHOTS_SET === "chain-chore-5";
 if (CC5_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=chain-chore-5 is the plain fixture's: unset SHOTS_CHAIN — the console's pictures plant their own chain rows");
+/**
+ * R2a — A SET OF ITS OWN (the order's stop 7 (b)): `SHOTS_SET=r2a` on the PLAIN fixture takes five, as Martin H. — the
+ * Policy card's history, the top row in force (r2a-01); the policy page, the dial at conditions decide (r2a-02); the
+ * Settlements tab with the conditions that held and the version (r2a-03); the cleared case's decision card naming the rules
+ * (r2a-04); and the policy report (r2a-05). Its world planted on B in the namespace's unused group `0a2a` before the
+ * first and taken back after the last, at the run's start and in its finally, into `docs/gates/r2a/`.
+ */
+const R2A_RUN = process.env.SHOTS_SET === "r2a";
+if (R2A_RUN && CHAIN_RUN) throw new Error("SHOTS_SET=r2a is the plain fixture's: unset SHOTS_CHAIN — the set plants its own chain rows on B");
 const OUT = process.env.SHOTS_OUT
   ? path.resolve(process.env.SHOTS_OUT)
   : path.resolve(
@@ -377,7 +386,9 @@ const OUT = process.env.SHOTS_OUT
                         ? ["console-chore-1"]
                         : CC5_RUN
                           ? ["chain-chore-5"]
-                          : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
+                          : R2A_RUN
+                            ? ["r2a"]
+                            : ["desk-chore-8c", ...(CHAIN_RUN ? ["chain"] : [])]),
     );
 /** The chain run's pictures carry the database they were taken on, first. */
 const PREFIX = CHAIN_RUN ? `${databaseName(process.env.MIGRATION_DATABASE_URL ?? "postgres://unset/unset")}-` : "";
@@ -3621,7 +3632,7 @@ const CC4_PEOPLE = [
 /**
  * W4 — THE DUTIES POLICY'S TEN (the order §0.9; addendum 1, C, L; addendum 2, F), on the chain run, the fixture's A and B as it
  * plants them: Martin issuer and mediator on A, Nadia B's issuer and nothing else. Taken in the order the state
- * allows — A at v1: the Duties card (w4-01), the policy page (w4-02), the warning beneath the live seats (w4-03), the
+ * allows — A at v1: the Duties card (w4-01; the Policy card since R2a), the policy page (w4-02), the warning beneath the live seats (w4-03), the
  * Overview's Seats card with its aside and its line (w4-05); forbid recorded THROUGH THE POLICY PAGE'S FORM (v2): the
  * warning's forbid form, *revoke one* (w4-04), and Priya — A's mediator — invited to A's issuer seat under it, refused
  * by the policy's sentence beneath the form (w4-07); then permit recorded again (v3) through the same form. Martin on
@@ -3696,7 +3707,7 @@ async function restorePermit(page, where) {
     await own.goto(`${ORIGIN}${W4_A}/seats/policy`, { waitUntil: "networkidle" });
     await submit(own, { fields: { reason: "the pictures' permit, again" }, check: { duties: "permit" }, button: "Record policy", lands: "policy_recorded" }, where);
     const said = words(await own.locator("body").innerText());
-    assert(said.some((line) => line.includes("Policy recorded — v3, permit with warning.")), `${where}: permit again does not read v3 — ${JSON.stringify(said)}`);
+    assert(said.some((line) => line.includes("Policy recorded — v3: permit with warning · the offering decides.")), `${where}: permit again does not read v3 — ${JSON.stringify(said)}`);
   } finally {
     await own.close();
   }
@@ -3730,7 +3741,7 @@ const W4_PEOPLE = [
         name: "w4-01-martin-asset-a-seats-duties-card-v1",
         path: () => `${W4_A}/seats`,
         status: 200,
-        contains: ["Duties", "permit with warning · v1 · the default", "Change the policy", '"the default, written by the fixture"'],
+        contains: ["Policy", "in force", "Change the policy", '"the default, written by the fixture"'],
         anchorsInclude: [[`${W4_A}/seats/policy`, "Change the policy"]],
         never: ABC_ONLY,
       },
@@ -3739,10 +3750,10 @@ const W4_PEOPLE = [
         path: () => `${W4_A}/seats/policy`,
         status: 200,
         contains: [
-          "Change the duties policy",
-          "permit with warning · v1 · the default",
-          "permit with warning: one person may hold the issuer and mediator seats on this asset; the desk says so wherever it matters",
-          "forbid: no person may hold both; an invitation or acceptance that would make it so is refused",
+          "Change the policy",
+          "In force: duties: permit with warning · referral: the offering decides · v1 · the default",
+          "permit with warning: one person may hold the issuer and mediator seats on this asset",
+          "forbid: no person may hold both the issuer and mediator seats on this asset",
           "Record policy",
         ],
         htmlIncludes: ['name="duties"'],
@@ -3763,7 +3774,7 @@ const W4_PEOPLE = [
         path: () => `${W4_A}/seats/policy`,
         status: 200,
         submit: { fields: { reason: "the pictures' forbid" }, check: { duties: "forbid" }, button: "Record policy", lands: "policy_recorded" },
-        contains: ["Policy recorded — v2, forbid.", W4_FORBID_YOU, "forbid · v2 · Martin H."],
+        contains: ["Policy recorded — v2: forbid · the offering decides.", W4_FORBID_YOU, "in force"],
         never: ABC_ONLY,
       },
       {
@@ -5018,7 +5029,7 @@ const CC5_PEOPLE = [
           "Retire",
           `${B} at Halford Demo Ltd · affirm · stopped on`,
           `after ${CC5_CAP} attempts — "${CC5.line}"`,
-          "The job is set aside for good: the gateway never runs it",
+          "This sets the job aside for good.",
           "Reason",
           "at least ten characters — why the job is set aside for good",
           "Cancel",
@@ -5069,6 +5080,215 @@ const CC5_PEOPLE = [
           const removed = await removeCc5();
           assert(removed === 8, `chain chore 5's world was not the eight rows removed after its last picture: ${removed}`);
           log("✓ chain chore 5's world removed after its last picture");
+        },
+      },
+    ],
+  },
+];
+
+/* ------------------------------------------------------------------ */
+
+/** R2a's plants take their ids from one group of the fixture's namespace, `0a2a`, which nothing else uses (rule 27). */
+const r2aId = (n) => `de5cf1a7-0a2a-4000-8000-${n.padStart(12, "0")}`;
+/**
+ * THE SET'S WORLD ON HALFORD DEMO'S B (stop 7 (b)): B's chain row, for a settlement to name; v2 of B's policy — the
+ * policy's grounds, a first-time counterparty and above 250 units, recorded by Martin a day ago; a draft tranche for two
+ * orders to stand on; Tom's two orders, each with its INVEST verdict — 300, referred above 250 units, and 50, cleared,
+ * none of the conditions held — and their referral rows judged under v2; their settlements, the referred pending with no
+ * verdict and the cleared carrying its order's; and the cleared case's `mediate`, done — the engine's affirmation landed.
+ */
+const R2A_SET = {
+  chainAsset: r2aId("f1"),
+  code: "R2ASHOT",
+  offering: r2aId("e1"),
+  referredOrder: r2aId("11"),
+  clearedOrder: r2aId("12"),
+  referredVerdict: r2aId("21"),
+  clearedVerdict: r2aId("22"),
+  referredReferral: r2aId("31"),
+  clearedReferral: r2aId("32"),
+  referredSettlement: r2aId("41"),
+  clearedSettlement: r2aId("42"),
+  mediate: r2aId("51"),
+  reason: "First subscriptions and large ones to a person; the rest the rules can clear.",
+};
+async function plantR2a() {
+  await withDatabase(async (client) => {
+    const assets = await r1cHalford(client, "assets", "name", [B]);
+    const tenant = assets[B].tenant_id;
+    const asset = assets[B].id;
+    const { rows: held } = await client.query(`select count(*)::int as n from chain_assets where asset_id = $1`, [asset]);
+    assert(held[0].n === 0, `${B} has a chain row here already — r2a plants none beside a real one`);
+    const { rows: versions } = await client.query(`select max(version)::int as v from asset_policies where asset_id = $1`, [asset]);
+    assert(versions[0].v === 1, `${B} holds policy versions to v${versions[0].v} — r2a records its v2 on the fixture's v1 alone`);
+    const { rows: people } = await client.query(
+      `select (select id from users where email = 'martin@halford.demo') as martin,
+              (select p.id from participations p join users u on u.id = p.user_id where p.tenant_id = $1 and u.email = 'tom@halford.demo' limit 1) as participation,
+              (select u.id from users u where u.email = 'tom@halford.demo') as tom,
+              (select id from marketplaces where tenant_id = $1 order by created_at limit 1) as venue`,
+      [tenant],
+    );
+    const { martin, participation, tom, venue } = people[0];
+    assert(martin && participation && tom && venue, `the plain fixture lacks Martin, Tom's participation or Halford's venue: ${JSON.stringify(people[0])}`);
+    await client.query(`insert into chain_assets (id, tenant_id, asset_id, code, supply) values ($1, $2, $3, $4, 1000)`, [R2A_SET.chainAsset, tenant, asset, R2A_SET.code]);
+    await client.query(
+      `insert into asset_policies (tenant_id, asset_id, version, duties, referral, referral_grounds, referral_threshold, author_user_id, reason, created_at)
+       values ($1, $2, 2, 'permit', 'grounds', array['first-time', 'threshold']::text[], 250, $3, $4, now() - interval '1 day')`,
+      [tenant, asset, martin, R2A_SET.reason],
+    );
+    await client.query(
+      `insert into offerings (id, tenant_id, asset_id, marketplace_id, name, status, price_per_token_minor, currency, tokens_offered, created_at)
+       values ($1, $2, $3, $4, 'Riverside Loan Notes — the pictures'' tranche', 'draft', 100, 'GBP', 500, now() - interval '20 hours')`,
+      [R2A_SET.offering, tenant, asset, venue],
+    );
+    for (const [order, verdict, referral, settlement, tokens, outcome, grounds, hours] of [
+      [R2A_SET.referredOrder, R2A_SET.referredVerdict, R2A_SET.referredReferral, R2A_SET.referredSettlement, 300, "referred", ["threshold"], 3],
+      [R2A_SET.clearedOrder, R2A_SET.clearedVerdict, R2A_SET.clearedReferral, R2A_SET.clearedSettlement, 50, "cleared", [], 2],
+    ]) {
+      await client.query(
+        `insert into verdicts (id, tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference, created_at)
+         values ($1, $2, $3, 'INVEST', true, '[]'::jsonb, 'r2a-shots.1', '{}'::jsonb, $4, now() - make_interval(hours => $5::int))`,
+        [verdict, tenant, tom, `order.evaluated:${order}`, hours],
+      );
+      await client.query(
+        `insert into orders (id, tenant_id, participation_id, offering_id, verdict_id, status, tokens, price_per_token_minor, currency, client_ref, created_at, decided_at)
+         values ($1, $2, $3, $4, $5, 'accepted', $6, 100, 'GBP', $7, now() - make_interval(hours => $8::int), now() - make_interval(hours => $8::int))`,
+        [order, tenant, participation, R2A_SET.offering, verdict, tokens, `r2a-shots-${tokens}`, hours],
+      );
+      await client.query(
+        `insert into referrals (id, tenant_id, order_id, offering_id, outcome, detail, grounds, policy_asset_id, policy_version, created_at)
+         values ($1, $2, $3, $4, $5, $6::jsonb, $7::text[], $8, 2, now() - make_interval(hours => $9::int))`,
+        [referral, tenant, order, R2A_SET.offering, outcome, JSON.stringify({ mediatorRequired: false, mediatorRequirementReason: null, verdictId: verdict }), grounds, asset, hours],
+      );
+      await client.query(
+        outcome === "cleared"
+          ? `insert into chain_settlements (id, tenant_id, origin, order_id, domain_state, chain_asset_id, verdict_id, verdict_allowed) values ($1, $2, 'platform', $3, 'pending', $4, $5, true)`
+          : `insert into chain_settlements (id, tenant_id, origin, order_id, domain_state, chain_asset_id) values ($1, $2, 'platform', $3, 'pending', $4)`,
+        outcome === "cleared" ? [settlement, tenant, order, R2A_SET.chainAsset, verdict] : [settlement, tenant, order, R2A_SET.chainAsset],
+      );
+    }
+    // THE ENGINE'S AFFIRMATION LANDED on the cleared case: its `mediate` under `<settlement>:<birth verdict>`, done.
+    await client.query(
+      `insert into chain_jobs (id, tenant_id, kind, domain_ref, params, state, attempts, last_attempt_at, settlement_id, created_at)
+       values ($1, $2, 'mediate', $3, $4::jsonb, 'done', 1, now() - interval '90 minutes', $5, now() - interval '100 minutes')`,
+      [R2A_SET.mediate, tenant, `${R2A_SET.clearedSettlement}:${R2A_SET.clearedVerdict}`, JSON.stringify({ verdictId: R2A_SET.clearedVerdict, outcome: "approved" }), R2A_SET.clearedSettlement],
+    );
+  });
+  log(`planted r2a's world on halford-demo — ${B}'s v2 (conditions decide), two of Tom's orders judged under it, their settlements, the engine's landing`);
+}
+/** Every row the set made, the dependants first, then counted again by the group's own ids — a check broader than the deletes. */
+async function removeR2a() {
+  return withDatabase(async (client) => {
+    let removed = 0;
+    const settlements = [R2A_SET.referredSettlement, R2A_SET.clearedSettlement];
+    const orders = [R2A_SET.referredOrder, R2A_SET.clearedOrder];
+    for (const [sql, params] of [
+      [`delete from chain_jobs where id = $1 or settlement_id = any($2::uuid[])`, [R2A_SET.mediate, settlements]],
+      [`delete from chain_settlements where id = any($1::uuid[])`, [settlements]],
+      [`delete from referrals where id = any($1::uuid[]) or order_id = any($2::uuid[])`, [[R2A_SET.referredReferral, R2A_SET.clearedReferral], orders]],
+      [`delete from orders where id = any($1::uuid[])`, [orders]],
+      [`delete from verdicts where id = any($1::uuid[])`, [[R2A_SET.referredVerdict, R2A_SET.clearedVerdict]]],
+      [`delete from offerings where id = $1`, [R2A_SET.offering]],
+      [`delete from asset_policies p using assets a, tenants t where a.id = p.asset_id and t.id = a.tenant_id and t.slug = 'halford-demo' and a.name = $1 and p.version = 2 and p.reason = $2`, [B, R2A_SET.reason]],
+      [`delete from chain_assets where id = $1 or code = $2`, [R2A_SET.chainAsset, R2A_SET.code]],
+    ]) {
+      removed += (await client.query(sql, params)).rowCount ?? 0;
+    }
+    const { rows } = await client.query(
+      `select (select count(*) from chain_jobs where id::text like 'de5cf1a7-0a2a-%' or settlement_id::text like 'de5cf1a7-0a2a-%')::int
+            + (select count(*) from chain_settlements where id::text like 'de5cf1a7-0a2a-%')::int
+            + (select count(*) from referrals where id::text like 'de5cf1a7-0a2a-%' or order_id::text like 'de5cf1a7-0a2a-%')::int
+            + (select count(*) from orders where id::text like 'de5cf1a7-0a2a-%')::int
+            + (select count(*) from verdicts where id::text like 'de5cf1a7-0a2a-%')::int
+            + (select count(*) from offerings where id::text like 'de5cf1a7-0a2a-%')::int
+            + (select count(*) from asset_policies where reason = $1)::int
+            + (select count(*) from chain_assets where id::text like 'de5cf1a7-0a2a-%' or code = $2)::int as n`,
+      [R2A_SET.reason, R2A_SET.code],
+    );
+    assert(rows[0].n === 0, `r2a's world outlived its pictures: ${rows[0].n} row(s) by its group or its marks`);
+    return removed;
+  });
+}
+
+const R2A_B = `/o/halford-demo/assets/${FIXTURE_W4.assets.B.id}`;
+const R2A_PEOPLE = [
+  {
+    who: "martin",
+    email: "martin@halford.demo",
+    landing: { path: "/o/halford-demo/desk", never: ABC_ONLY },
+    shots: [
+      {
+        name: "r2a-01-martin-asset-b-seats-policy-card",
+        before: plantR2a,
+        path: () => `${R2A_B}/seats`,
+        status: 200,
+        contains: [
+          "Policy",
+          "in force",
+          "conditions decide",
+          "Change the policy",
+          "the report",
+          "first-time counterparty · above 250 units",
+          "the offering decides",
+          "level 1",
+        ],
+        anchorsInclude: [
+          [`${R2A_B}/seats/policy`, "Change the policy"],
+          [`${R2A_B}/seats/policy/report`, "the report"],
+        ],
+        never: ABC_ONLY,
+        frame: 'section[aria-label="Policy"]',
+      },
+      {
+        name: "r2a-02-martin-asset-b-policy-page",
+        path: () => `${R2A_B}/seats/policy`,
+        status: 200,
+        contains: [
+          "Change the policy",
+          "In force: duties: permit with warning · referral: conditions decide · v2 · Martin H.",
+          "Referral — who decides a subscription",
+          "Level 2 · Conditions decide — those, and any subscription where a ticked condition holds:",
+          "a first-time counterparty — the investor's first subscription on this asset",
+          "an open finding on this asset by an auditor",
+          "Record policy",
+        ],
+        htmlIncludes: ['name="ground-threshold"', 'value="250"'],
+        never: ABC_ONLY,
+      },
+      {
+        name: "r2a-03-martin-asset-b-settlements-grounds",
+        path: () => `${R2A_B}?tab=settlements`,
+        status: 200,
+        contains: ["referred: above 250 units · policy v2", "cleared: none of the conditions held · policy v2 — decided: affirmed by the rules"],
+        never: ABC_ONLY,
+      },
+      {
+        name: "r2a-04-martin-asset-b-case-cleared-by-the-rules",
+        path: () => `${R2A_B}/cases/${R2A_SET.clearedSettlement}`,
+        status: 200,
+        contains: ["cleared by the rules — none of the conditions held (policy v2)", "cleared: none of the conditions held · policy v2"],
+        never: ABC_ONLY,
+      },
+      {
+        name: "r2a-05-martin-asset-b-policy-report",
+        path: () => `${R2A_B}/seats/policy/report?version=2&period=all`,
+        status: 200,
+        contains: [
+          "Policy report",
+          "2 subscriptions under policy v2 in all: 1 cleared by the rules, 1 referred to a person — 1 still open · no holds.",
+          "Why cases were referred",
+          "above 250 units",
+          "How the referred cases closed",
+          "Time in queue",
+          "Holds",
+          "The cases",
+          "cleared by the rules",
+          "CSV",
+        ],
+        never: ABC_ONLY,
+        after: async () => {
+          const removed = await removeR2a();
+          log(`✓ r2a's world removed after its last picture (${removed} rows), its group asked again — none`);
         },
       },
     ],
@@ -5296,6 +5516,8 @@ try {
   }
   // CHAIN CHORE 5: the set's world on B, left by a run interrupted before its last picture's `after`: removed first.
   if (CC5_RUN && (await removeCc5()) > 0) log("removed chain chore 5's world, left by an interrupted run");
+  // R2a: the set's world on B, left by a run interrupted before its last picture's `after`: removed first.
+  if (R2A_RUN && (await removeR2a()) > 0) log("removed r2a's world, left by an interrupted run");
   if (CHAIN_RUN) {
     // THE EXCEPTION ON B, left by a run interrupted before its picture's `after` (desk chore 7, dc7-07): put right first, and said.
     const put = await unplantException();
@@ -5331,7 +5553,7 @@ try {
   /** The pictures showing a record list at its default key column (desk chore 8a, A3). */
   let recorded = 0;
 
-  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : W4_RUN ? W4_PEOPLE : DC10_RUN ? DC10_PEOPLE : R1A_RUN ? R1A_PEOPLE : R1B_RUN ? R1B_PEOPLE : R1C_RUN ? R1C_PEOPLE : CC1_RUN ? CC1_PEOPLE : CC5_RUN ? CC5_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
+  for (const person of CC3_RUN ? CC3_PEOPLE : DC9_RUN ? DC9_PEOPLE : CC4_RUN ? CC4_PEOPLE : W4_RUN ? W4_PEOPLE : DC10_RUN ? DC10_PEOPLE : R1A_RUN ? R1A_PEOPLE : R1B_RUN ? R1B_PEOPLE : R1C_RUN ? R1C_PEOPLE : CC1_RUN ? CC1_PEOPLE : CC5_RUN ? CC5_PEOPLE : R2A_RUN ? R2A_PEOPLE : CHAIN_RUN ? CHAIN_PEOPLE : PEOPLE) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
 
     // THE LANDING — checked, not photographed: C1b's pictures stand; this is
@@ -5464,6 +5686,10 @@ try {
     // CHAIN CHORE 5's SET IS ITS OWN: four pictures on the plain fixture, all Sam's — a stopped job offered, its retire page, retired, retried.
     assert(taken === 4, `chain chore 5's set took ${taken} pictures, expected four`);
     console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — chain chore 5's set; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`);
+  } else if (R2A_RUN) {
+    // R2a's SET IS ITS OWN: five pictures on the plain fixture, all Martin's — the Policy card, the policy page, the Settlements tab, the case, the report.
+    assert(taken === 5, `R2a's set took ${taken} pictures, expected five`);
+    console.log(`\n✓ shots taken: ${taken}, under ${SHOWN}/ — R2a's set; ${measured} of them show a card at the one measure, ${recorded} a record list at its default key column\n`);
   } else {
     // ONE REFUSAL. Every one taken above — ABC's asset under Halford's address,
     // an id that is nobody's, Halford's asset under ABC's address, an asset the
@@ -5595,6 +5821,20 @@ try {
           process.exitCode = 1;
         });
     }
+  }
+  // R2a: the set's world on B, whatever happened — removed, and said.
+  if (R2A_RUN) {
+    await removeR2a()
+      .then((left) => {
+        if (left > 0) {
+          console.error("✗ r2a's world outlived its last picture — taken back by the run's finally");
+          process.exitCode = 1;
+        }
+      })
+      .catch((cause) => {
+        console.error(`✗ r2a's world may outlive the run: ${cause instanceof Error ? cause.message : cause}`);
+        process.exitCode = 1;
+      });
   }
   // CHAIN CHORE 5: the set's world on B, whatever happened — removed, and said.
   if (CC5_RUN) {

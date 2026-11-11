@@ -49,6 +49,7 @@ import {
   newRulesetPath,
   offeringPath,
   orderPath,
+  policyReportPath,
   publishPath,
   recordExceptionPath,
   rulesetsPath,
@@ -407,12 +408,18 @@ export default async function AssetPage({
 
   // THE AUDIT TAB, FINISHED ON THE SERVER (desk chore 8b, §3.4; rule 19): the four cards and the two tables in the
   // reader's words — each exception's acts and the two heads' links to their pages, the attestations newest first.
+  // R2a (stop 5 (d); F10): THE POLICY REPORT'S LINE, for its readers — and every reader of the Audit tab is one: the
+  // tab is the auditor seat's (`TAB_RULES.audit`), the report the owner's, an admin's, the mediator seat's and the
+  // auditor seat's. The issuer seat, which reads neither, meets the tab as a ghost. No check here that could only ever
+  // say yes.
+  const reportHref = policyReportPath(operator.slug, asset.assetId);
   const auditTab: AuditTabView | null = !audit
     ? null
     : !audit.tokenised
-      ? { tokenised: false }
+      ? { tokenised: false, reportHref }
       : {
           tokenised: true,
+          reportHref,
           // THE TWO REFERENCES OPEN THE CASE (desk chore 8c, §4; ruling 6.1): the coverage table's and the exceptions'.
           // THE CAP TABLE'S FOOT, THE HOLDERS TAB (desk chore 9, addendum 1, G) — live for the auditor, whose tab this is.
           cards: { capTable: capTableCard(audit, now, href("holders")), supply: supplyCard(audit), coverage: coverageCard(audit, caseOf), evidence: evidenceCard(audit) },

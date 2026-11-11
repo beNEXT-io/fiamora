@@ -64,7 +64,7 @@ import { type W4Asset, type W4Person, leftOfW4World, plantW4ChainHalf, plantW4Wo
 // THE COPY CONTROL'S ROUTE, read from the control (rule 15).
 import { INVITE_LINK_ROUTE } from "../_components/copy-invite-link";
 import { BANNERS } from "../_components/shared";
-import { ASSET_WORDS, ISSUER_WORDS, MARKETPLACE_ERRORS, SEAT_WORDS, cardLine, clock } from "../_components/words";
+import { ASSET_WORDS, ISSUER_WORDS, MARKETPLACE_ERRORS, POLICY_WORDS, REFERRAL_WORDS, SEAT_WORDS, cardLine, clock } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "", jar: new Map<string, string>() }));
 
@@ -1043,10 +1043,12 @@ describe("desk chore 4 — the tree's new pages and their forms", () => {
 
 /* ══════════════════════════════════════════════════════════════════════════
  * SPEC-0005 W4 — THE POLICY PAGE AND ITS ACT (the order's stop 3; ruling 6.4;
- * addendum 1, I). `…/seats/policy`, in `act-page.tsx`'s shape: the crumb, the
- * heading, the current policy, two radios with the brief's sentences, a
- * reason, *Record policy*, *Cancel*. Its act answers a refusal on the form and
- * a success on the seats page. The duties world under `d07e4a04` (rule 27).
+ * addendum 1, I — R2a, stop 2 (b): both keys, drawing 2's two columns).
+ * `…/seats/policy`: the crumb, the heading, the policy in force, the duties'
+ * two radios and the referral's four with the grounds' boxes, a reason,
+ * *Record policy*, *Cancel*. Its act answers a refusal on the form — holding
+ * what was typed — and a success on the seats page. The duties world under
+ * `d07e4a04` (rule 27).
  * ══════════════════════════════════════════════════════════════════════════ */
 
 /** A page's radios, as a browser reads them: each value, whether it is checked, and the sentence in its label (the policy page's; the publish page's, addendum 2). */
@@ -1059,6 +1061,21 @@ const radiosOf = (html: string): { value: string; checked: boolean; sentence: st
       checked: /<input[^>]*\schecked=""/.test(label),
       sentence: words(label).join(" "),
     }));
+
+/** A page's checkboxes, as a browser reads them: each name, whether it is ticked (R2a's grounds). */
+const boxesOf = (html: string): { name: string; checked: boolean }[] =>
+  [...html.matchAll(/<input\b[^>]*type="checkbox"[^>]*>/g)].map((m) => ({
+    name: /name="([^"]*)"/.exec(m[0])?.[1] ?? "",
+    checked: /\schecked=""/.test(m[0]),
+  }));
+
+/** A named input's value as the page fills it — the threshold, the sample — or the textarea's. */
+const valueOf = (html: string, name: string): string | null => {
+  const input = new RegExp(`<input(?=[^>]*\\bname="${name}")[^>]*>`).exec(html)?.[0];
+  if (input) return /\bvalue="([^"]*)"/.exec(input)?.[1] ?? "";
+  const area = new RegExp(`<textarea(?=[^>]*\\bname="${name}")[^>]*>([\\s\\S]*?)</textarea>`).exec(html);
+  return area ? (area[1] ?? "") : null;
+};
 
 describe("W4 — the policy page: read, and its act posted from its own form", () => {
   const W = w4World("d07e4a04");
@@ -1113,7 +1130,7 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
     await w4owner.end();
   });
 
-  it("the owner reads it: the crumb to the seats page, the heading, the current policy, two radios with their sentences — the current one checked — a reason required, *Record policy*, *Cancel*", async () => {
+  it("the owner reads it: the crumb to the seats page, the heading, the policy in force, both columns' radios with their sentences — what is in force checked — the four boxes, a reason required, *Record policy*, *Cancel*", async () => {
     const html = await openPolicy("martin");
     expect(crumbOf(html)).toEqual([
       [`/o/${slug}/entities`, ISSUER_WORDS.legalEntities],
@@ -1121,16 +1138,31 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
       [assetUrl, W.assets.a.name],
       [seatsUrl, "Seats"],
     ]);
-    expect(html).toMatch(/<h1[^>]*>Change the duties policy<\/h1>/);
-    expect(words(html)).toContain("permit with warning · v1 · the default");
+    expect(html).toMatch(/<h1[^>]*>Change the policy<\/h1>/);
+    expect(words(html).join("\n")).toMatch(/^In force: duties: permit with warning · referral: the offering decides · v1 · the default · \d+ \w+ \d+, \d+:\d+ UTC$/m);
+    // R2a ADDENDUM 2, B — THE FOUNDER'S WORDS: each radio's lead bold, then what it means, read as one sentence.
+    const said = (sentence: { strong: string; rest: string }) => `${sentence.strong}${sentence.rest}`;
     expect(radiosOf(html)).toEqual([
-      {
-        value: "permit",
-        checked: true,
-        sentence: "permit with warning: one person may hold the issuer and mediator seats on this asset; the desk says so wherever it matters",
-      },
-      { value: "forbid", checked: false, sentence: "forbid: no person may hold both; an invitation or acceptance that would make it so is refused" },
+      { value: "permit", checked: true, sentence: "permit with warning: one person may hold the issuer and mediator seats on this asset" },
+      { value: "forbid", checked: false, sentence: "forbid: no person may hold both the issuer and mediator seats on this asset" },
+      // R2a: THE REFERRAL'S COLUMN — the four levels, *the offering decides* in force, the agent's drawn last and refused by the act.
+      { value: "every", checked: false, sentence: "Level 0 · A person decides — every subscription is decided by a mediator" },
+      { value: "offering", checked: true, sentence: said(REFERRAL_WORDS.sentence.offering) },
+      { value: "grounds", checked: false, sentence: said(REFERRAL_WORDS.sentence.grounds) },
+      { value: "agent", checked: false, sentence: said(REFERRAL_WORDS.sentence.agent) },
     ]);
+    // THE LEADS BOLD, each its own element — the six, in the page's order.
+    expect([...html.matchAll(/<strong class="font-semibold">([^<]*)<\/strong>/g)].map((m) => m[1])).toEqual([
+      "permit with warning:",
+      "forbid:",
+      "Level 0 · A person decides",
+      "Level 1 · The offering decides",
+      "Level 2 · Conditions decide",
+      "Level 3 · An agent decides",
+    ]);
+    // THE GROUNDS' BOXES, each by its own name, none ticked under the offering; their numbers empty.
+    expect(boxesOf(html)).toEqual(["first-time", "threshold", "sample", "exception"].map((ground) => ({ name: `ground-${ground}`, checked: false })));
+    expect([valueOf(html, "threshold"), valueOf(html, "sample")]).toEqual(["", ""]);
     expect(html).toMatch(/<textarea[^>]*name="reason"[^>]*required=""/);
     // THE FLOOR'S COURTESY (desk chore 10, ruling 3.4): ten characters at least — the platform is the gate.
     expect(html).toMatch(/<textarea(?=[^>]*\bname="reason")(?=[^>]*\bminLength="10")[^>]*>/);
@@ -1144,16 +1176,16 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
     const stale = formOf(await openPolicy("rae"));
     const fresh = formOf(await openPolicy("martin"));
     try {
-      expect(await postPolicy("martin", { ...fresh, duties: "forbid", reason: "recorded first" })).toBe(`${seatsUrl}?msg=policy_recorded&version=2`);
+      expect(await postPolicy("martin", { ...fresh, referral: "offering", duties: "forbid", reason: "recorded first" })).toBe(`${seatsUrl}?msg=policy_recorded&version=2`);
       // Rae's page still shows v1: her press is refused, never recorded as v3 over a forbid she never saw.
-      expect(await postPolicy("rae", { ...stale, duties: "permit", reason: "a page drawn at v1" })).toBe(`${policyUrl}?msg=policy_version`);
+      expect(await postPolicy("rae", { ...stale, referral: "offering", duties: "permit", reason: "a page drawn at v1" })).toBe(`${policyUrl}?msg=policy_version`);
       expect(words(await openPolicy("rae", W.assets.a.id, { msg: "policy_version" }))).toContain(
         "someone recorded a policy since this page was drawn — the one in force is above; choose again",
       );
       // A CRAFTED POST that names no version, or a version that is not one, is not understood.
       const unversioned = Object.fromEntries(Object.entries(stale).filter(([name]) => name !== "basedOn"));
-      expect(await postPolicy("martin", { ...unversioned, duties: "permit", reason: "a reason" })).toBe(`${policyUrl}?msg=policy_invalid`);
-      expect(await postPolicy("martin", { ...stale, basedOn: "two", duties: "permit", reason: "a reason" })).toBe(`${policyUrl}?msg=policy_invalid`);
+      expect(await postPolicy("martin", { ...unversioned, referral: "offering", duties: "permit", reason: "a reason" })).toBe(`${policyUrl}?msg=policy_invalid`);
+      expect(await postPolicy("martin", { ...stale, basedOn: "two", referral: "offering", duties: "permit", reason: "a reason" })).toBe(`${policyUrl}?msg=policy_invalid`);
       expect(await versions()).toEqual([
         { version: 1, duties: "permit", reason: "the default, written by a test" },
         { version: 2, duties: "forbid", reason: "recorded first" },
@@ -1168,13 +1200,13 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
     // A REGRESSION HERE WRITES (rule 10): a reason the floor should refuse would record a version — so whatever this
     // test reaches, it leaves A at v1 for the next.
     try {
-      expect(await postPolicy("martin", { ...carried, duties: "forbid", reason: "   " })).toBe(`${policyUrl}?msg=policy_reason`);
+      expect(await postPolicy("martin", { ...carried, referral: "offering", duties: "forbid", reason: "   " })).toBe(`${policyUrl}?msg=policy_reason`);
       expect(words(await openPolicy("martin", W.assets.a.id, { msg: "policy_reason" }))).toContain(
         "a reason is required — at least ten characters; nothing was recorded",
       );
       // NINE CHARACTERS, THE SAME ANSWER (desk chore 10, ruling 3.4): the platform's floor, said by the same sentence.
-      expect(await postPolicy("martin", { ...carried, duties: "forbid", reason: "ninechars" })).toBe(`${policyUrl}?msg=policy_reason`);
-      expect(await postPolicy("martin", { ...carried, duties: "allow", reason: "a reason" })).toBe(`${policyUrl}?msg=policy_invalid`);
+      expect(await postPolicy("martin", { ...carried, referral: "offering", duties: "forbid", reason: "ninechars" })).toBe(`${policyUrl}?msg=policy_reason`);
+      expect(await postPolicy("martin", { ...carried, referral: "offering", duties: "allow", reason: "a reason" })).toBe(`${policyUrl}?msg=policy_invalid`);
       expect(await versions()).toEqual([{ version: 1, duties: "permit", reason: "the default, written by a test" }]);
     } finally {
       await resetPolicies(w4owner, W);
@@ -1184,7 +1216,7 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
   it("success lands on the seats page with the banner's code and the version — the record is the act's, the recorder the session's", async () => {
     const carried = formOf(await openPolicy("martin"));
     try {
-      expect(await postPolicy("martin", { ...carried, duties: "forbid", reason: "two firms now share this asset" })).toBe(`${seatsUrl}?msg=policy_recorded&version=2`);
+      expect(await postPolicy("martin", { ...carried, referral: "offering", duties: "forbid", reason: "two firms now share this asset" })).toBe(`${seatsUrl}?msg=policy_recorded&version=2`);
       expect(await versions()).toEqual([
         { version: 1, duties: "permit", reason: "the default, written by a test" },
         { version: 2, duties: "forbid", reason: "two firms now share this asset" },
@@ -1193,7 +1225,107 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
       expect(radiosOf(await openPolicy("rae")).map((radio) => [radio.value, radio.checked])).toEqual([
         ["permit", false],
         ["forbid", true],
+        ["every", false],
+        ["offering", true],
+        ["grounds", false],
+        ["agent", false],
       ]);
+    } finally {
+      await resetPolicies(w4owner, W);
+    }
+  });
+
+  it("R2a: conditions decide (level 2), recorded through the form — first-time and above 25,000 units — both keys in one version; the page reads them back ticked and filled", async () => {
+    const carried = formOf(await openPolicy("martin"));
+    try {
+      expect(
+        await postPolicy("martin", {
+          ...carried,
+          duties: "permit",
+          referral: "grounds",
+          "ground-first-time": "on",
+          "ground-threshold": "on",
+          threshold: "25000",
+          // A NUMBER BESIDE AN UNTICKED BOX is not a ground: the sample is typed and left unticked.
+          sample: "20",
+          reason: "first subscriptions and large ones to a person",
+        }),
+      ).toBe(`${seatsUrl}?msg=policy_recorded&version=2`);
+      const { rows } = await w4owner.query(
+        `select referral, referral_grounds, referral_threshold::text as threshold, referral_sample from asset_policies where asset_id = $1 and version = 2`,
+        [W.assets.a.id],
+      );
+      expect(rows).toEqual([{ referral: "grounds", referral_grounds: ["first-time", "threshold"], threshold: "25000", referral_sample: null }]);
+      const html = await openPolicy("martin");
+      expect(radiosOf(html).find((radio) => radio.value === "grounds")?.checked).toBe(true);
+      expect(boxesOf(html).filter((box) => box.checked).map((box) => box.name)).toEqual(["ground-first-time", "ground-threshold"]);
+      expect([valueOf(html, "threshold"), valueOf(html, "sample")]).toEqual(["25000", ""]);
+      expect(words(html).join(" ")).toContain("In force: duties: permit with warning · referral: conditions decide · v2 · ");
+    } finally {
+      await resetPolicies(w4owner, W);
+    }
+  });
+
+  it("R2a: a box the chosen setting does not read is not a ground — *every* recorded with first-time left ticked records no grounds", async () => {
+    const carried = formOf(await openPolicy("martin"));
+    try {
+      expect(await postPolicy("martin", { ...carried, duties: "permit", referral: "every", "ground-first-time": "on", threshold: "", sample: "", reason: "manual until the first month's cases are read" })).toBe(
+        `${seatsUrl}?msg=policy_recorded&version=2`,
+      );
+      expect((await w4owner.query(`select referral, referral_grounds from asset_policies where asset_id = $1 and version = 2`, [W.assets.a.id])).rows).toEqual([
+        { referral: "every", referral_grounds: [] },
+      ]);
+    } finally {
+      await resetPolicies(w4owner, W);
+    }
+  });
+
+  it("R2a: the grounds refused with their sentence — the threshold ticked with no number, a sample of one, no ground at all — the form holding what was typed, and nothing recorded", async () => {
+    const carried = formOf(await openPolicy("martin"));
+    // A REGRESSION HERE WRITES (rule 10): whatever this test reaches, it leaves A at v1 for the next.
+    try {
+      const typed = { ...carried, duties: "forbid", referral: "grounds", "ground-first-time": "on", "ground-threshold": "on", threshold: "", sample: "", reason: "first ones and large ones to a person" };
+      expect(await postPolicy("martin", typed)).toBe(`${policyUrl}?msg=policy_referral`);
+      const refused = await openPolicy("martin", W.assets.a.id, { msg: "policy_referral" });
+      expect(words(refused)).toContain(POLICY_WORDS.policy_referral);
+      // THE FORM HOLDING WHAT WAS TYPED (R1c's draft): the duties, the setting, the two boxes, the reason — not v1's.
+      expect(radiosOf(refused).filter((radio) => radio.checked).map((radio) => radio.value)).toEqual(["forbid", "grounds"]);
+      expect(boxesOf(refused).filter((box) => box.checked).map((box) => box.name)).toEqual(["ground-first-time", "ground-threshold"]);
+      expect(valueOf(refused, "reason")).toBe("first ones and large ones to a person");
+      // A FRESH VISIT opens on what is in force, draft or no draft.
+      expect(radiosOf(await openPolicy("martin")).filter((radio) => radio.checked).map((radio) => radio.value)).toEqual(["permit", "offering"]);
+      // THE DRAFT IS A's: B's page, under the same `?msg=`, opens on B's own policy — another asset's choices are not its.
+      const onB = await openPolicy("martin", W.assets.b.id, { msg: "policy_referral" });
+      expect(radiosOf(onB).filter((radio) => radio.checked).map((radio) => radio.value), "B under A's draft").toEqual(["permit", "offering"]);
+      expect(valueOf(onB, "reason"), "B's reason empty").toBe("");
+      expect(await postPolicy("martin", { ...typed, threshold: "0" }), "a threshold of nothing").toBe(`${policyUrl}?msg=policy_referral`);
+      expect(await postPolicy("martin", { ...typed, threshold: "1.5" }), "a fraction of a unit").toBe(`${policyUrl}?msg=policy_referral`);
+      const sampled = Object.fromEntries(Object.entries(typed).filter(([name]) => name !== "ground-threshold"));
+      expect(await postPolicy("martin", { ...sampled, "ground-sample": "on", sample: "1" }), "a sample of one in one").toBe(`${policyUrl}?msg=policy_referral`);
+      const none = Object.fromEntries(Object.entries(typed).filter(([name]) => !name.startsWith("ground-")));
+      expect(await postPolicy("martin", none), "conditions decide with none ticked").toBe(`${policyUrl}?msg=policy_referral`);
+      expect(await versions()).toEqual([{ version: 1, duties: "permit", reason: "the default, written by a test" }]);
+    } finally {
+      await resetPolicies(w4owner, W);
+    }
+  });
+
+  it("R2a: the agent refused with its sentence — it arrives with R2b — the form holding what was typed, and nothing recorded; a setting that is none is not understood", async () => {
+    const carried = formOf(await openPolicy("martin"));
+    try {
+      expect(await postPolicy("martin", { ...carried, duties: "permit", referral: "agent", "ground-first-time": "on", threshold: "", sample: "", reason: "let the agent take the first ones" })).toBe(
+        `${policyUrl}?msg=policy_agent`,
+      );
+      const refused = await openPolicy("martin", W.assets.a.id, { msg: "policy_agent" });
+      expect(words(refused)).toContain(POLICY_WORDS.policy_agent);
+      expect(radiosOf(refused).filter((radio) => radio.checked).map((radio) => radio.value)).toEqual(["permit", "agent"]);
+      // THE AGENT FIRST, whatever else the form got wrong: a ticked threshold with no number still reads as the agent.
+      expect(await postPolicy("martin", { ...carried, duties: "permit", referral: "agent", "ground-threshold": "on", threshold: "", sample: "", reason: "let the agent take the first ones" })).toBe(
+        `${policyUrl}?msg=policy_agent`,
+      );
+      expect(await postPolicy("martin", { ...carried, duties: "permit", referral: "lottery", threshold: "", sample: "", reason: "a setting nobody declared" })).toBe(`${policyUrl}?msg=policy_invalid`);
+      expect(await postPolicy("martin", { ...carried, duties: "permit", reason: "no referral posted at all" }), "a post that chooses no setting").toBe(`${policyUrl}?msg=policy_invalid`);
+      expect(await versions()).toEqual([{ version: 1, duties: "permit", reason: "the default, written by a test" }]);
     } finally {
       await resetPolicies(w4owner, W);
     }
@@ -1202,7 +1334,7 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
   it("a seat holder's crafted post is answered on the seats page with the owner-only sentence, and nothing is recorded", async () => {
     const carried = formOf(await openPolicy("martin"));
     for (const person of ["priya", "nadia", "tom"] as const) {
-      expect(await postPolicy(person, { ...carried, duties: "forbid", reason: "a reason" }), person).toBe(`${seatsUrl}?msg=seat_owner_only`);
+      expect(await postPolicy(person, { ...carried, referral: "offering", duties: "forbid", reason: "a reason" }), person).toBe(`${seatsUrl}?msg=seat_owner_only`);
     }
     expect(await versions()).toEqual([{ version: 1, duties: "permit", reason: "the default, written by a test" }]);
   });

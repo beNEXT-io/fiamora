@@ -250,7 +250,12 @@ describe("security substrate", () => {
         "decisions.decisions_person_names_its_seat: CHECK (((author_kind <> 'person'::text) OR ((seat_id IS NOT NULL) AND (user_id IS NOT NULL))))",
         "decisions.decisions_seat_with_its_person: CHECK (((seat_id IS NULL) = (user_id IS NULL)))",
         "holds.holds_expiry_after_creation: CHECK ((expires_at > created_at))",
+        // R2a (0070): the grounds a referral recorded, from the closed list; agreeing with its outcome where the row
+        // names its version, and none on a row from before R2a, which names none (the reading's F1); the version pair.
+        "referrals.referrals_grounds_known: CHECK ((grounds <@ ARRAY['every'::text, 'offering'::text, 'first-time'::text, 'threshold'::text, 'sample'::text, 'exception'::text]))",
+        "referrals.referrals_grounds_with_outcome: CHECK ((((policy_version IS NULL) AND (cardinality(grounds) = 0)) OR ((policy_version IS NOT NULL) AND ((outcome = 'referred'::text) = (cardinality(grounds) > 0)))))",
         "referrals.referrals_outcome_check: CHECK ((outcome = ANY (ARRAY['cleared'::text, 'referred'::text])))",
+        "referrals.referrals_policy_both_or_neither: CHECK (((policy_asset_id IS NULL) = (policy_version IS NULL)))",
       ]);
     });
   });
@@ -355,6 +360,13 @@ describe("security substrate", () => {
       );
       expect(rows.map((r) => r.def)).toEqual([
         "asset_policies_duties_check: CHECK ((duties = ANY (ARRAY['permit'::text, 'forbid'::text])))",
+        // R2a (0070): THE SECOND KEY — four settings; grounds from the closed list, under grounds and agent and nothing
+        // else; a threshold and a sample exactly when their grounds are ticked, above zero and two or more.
+        "asset_policies_referral_check: CHECK ((referral = ANY (ARRAY['every'::text, 'offering'::text, 'grounds'::text, 'agent'::text])))",
+        "asset_policies_referral_grounds_known: CHECK ((referral_grounds <@ ARRAY['first-time'::text, 'threshold'::text, 'sample'::text, 'exception'::text]))",
+        "asset_policies_referral_grounds_with_setting: CHECK (((referral = ANY (ARRAY['grounds'::text, 'agent'::text])) = (cardinality(referral_grounds) > 0)))",
+        "asset_policies_referral_sample_with_ground: CHECK (((('sample'::text = ANY (referral_grounds)) = (referral_sample IS NOT NULL)) AND ((referral_sample IS NULL) OR (referral_sample >= 2))))",
+        "asset_policies_referral_threshold_with_ground: CHECK (((('threshold'::text = ANY (referral_grounds)) = (referral_threshold IS NOT NULL)) AND ((referral_threshold IS NULL) OR (referral_threshold > 0))))",
         "asset_policies_version_key: UNIQUE (tenant_id, asset_id, version)",
         "asset_policies_version_positive: CHECK ((version >= 1))",
       ]);
@@ -3062,6 +3074,9 @@ describe("security substrate", () => {
         "participations: FOREIGN KEY (tenant_id, marketplace_id) REFERENCES marketplaces(tenant_id, id)",
         "referrals: FOREIGN KEY (tenant_id, offering_id) REFERENCES offerings(tenant_id, id)",
         "referrals: FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id)",
+        // R2a (0070): a referral names the policy version it was evaluated under — one its asset's own tenant had.
+        // MATCH SIMPLE: a row from before R2a names none and checks nothing, which is what it is.
+        "referrals: FOREIGN KEY (tenant_id, policy_asset_id, policy_version) REFERENCES asset_policies(tenant_id, asset_id, version)",
         // SPEC-0005 W3 (0060) — a seat invitation is for an asset of its own
         // tenant, and the seat it became is that tenant's AND THE ACCEPTING
         // PERSON'S: the house's three columns against `seats_tenant_id_user_key`

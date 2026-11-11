@@ -14,14 +14,15 @@ import {
   readSeatLinkInvitation,
   readSeatStrip,
   resolveAsset,
+  tokenExponentOf,
 } from "@/modules/platform";
 import { Toned } from "../../../../_components/toned";
 import { ClearFlash } from "../../../../_components/clear-flash";
 import { deskAt, entitiesAt, refusalToNull } from "../../../../_components/offering-desk";
-import { assetPath, entitiesPath, entityPath, policyPath, revokeSeatPath, withdrawInvitationPath } from "../../../../_components/operator-form";
+import { assetPath, entitiesPath, entityPath, policyPath, policyReportPath, revokeSeatPath, withdrawInvitationPath } from "../../../../_components/operator-form";
 import { PageHeader } from "../../../../_components/page-header";
 import { Card, StatusLine, inputClass, submitClass } from "../../../../_components/shared";
-import { Table, type TableColumn } from "../../../../_components/table";
+import { Table, type TableColumn, stackedCell } from "../../../../_components/table";
 import {
   ISSUER_WORDS,
   POLICY_COLUMNS,
@@ -30,7 +31,6 @@ import {
   SEAT_WORDS,
   dutiesWarningLines,
   policyCells,
-  policyHead,
   policyRecordedBanner,
   grantedCell,
   invitationStateCell,
@@ -106,8 +106,8 @@ const columns = (labels: readonly string[], widths: readonly (string | undefined
 const LIVE = columns(SEAT_COLUMNS.live, ["300px", "100px", "320px"]);
 const INVITATIONS = columns(SEAT_COLUMNS.invitations, ["200px", "90px", "308px", "176px"]);
 const REVOKED = columns(SEAT_COLUMNS.revoked, ["200px", "90px", "300px"]);
-/** W4: the Duties card's history — the reason the column that takes the rest, the clock the When column's measure. */
-const POLICY = columns(POLICY_COLUMNS, ["60px", "150px", "160px", undefined, "176px"]);
+/** W4: the Policy card's history — the reason the column that takes the rest, the clock the When column's measure; R2a's Referral, stacked, beside the duties. */
+const POLICY = columns(POLICY_COLUMNS, ["60px", "150px", "240px", "140px", undefined, "176px"]);
 
 export default async function SeatsPage({
   params,
@@ -156,9 +156,9 @@ export default async function SeatsPage({
   const inviteAnswer = message !== null && (SEAT_INVITE_ANSWERS as readonly string[]).includes(message) ? message : null;
   const headAnswer = message !== null && inviteAnswer === null ? message : null;
 
-  // THE DUTIES POLICY (W4, ruling 6.4): every version, newest first — the Duties card's, and the banner's word after the
+  // THE POLICY (W4, ruling 6.4; R2a's second key): every version, newest first — the Policy card's, and the banner's words after the
   // act. An asset without one is a broken row, and the page fails loudly (addendum 1, A).
-  const history = await policyHistory(desk.tenantId, asset.assetId);
+  const [history, exponent] = await Promise.all([policyHistory(desk.tenantId, asset.assetId), tokenExponentOf(desk.tenantId, asset.assetId)]);
   const [current] = history;
   if (!current) throw new AssetPolicyMissing(asset.assetId);
   // THE BANNER AFTER THE ACT READS THE VERSION FROM THE HISTORY, never its word from the address (addendum 1, I): a
@@ -176,7 +176,7 @@ export default async function SeatsPage({
         <ClearFlash />
       </Suspense>
       {headAnswer ? <StatusLine>{SEAT_WORDS[headAnswer]}</StatusLine> : null}
-      {recorded ? <StatusLine>{policyRecordedBanner(recorded.version, recorded.duties)}</StatusLine> : null}
+      {recorded ? <StatusLine>{policyRecordedBanner(recorded)}</StatusLine> : null}
 
       <Card title={SEAT_WORDS.liveSeats}>
         {strip.live.length === 0 ? (
@@ -203,21 +203,34 @@ export default async function SeatsPage({
         ))}
       </Card>
 
-      {/* W4 (ruling 6.4): THE FIFTH CARD, *DUTIES*, for the owner or an admin — between the seats it governs and the form
-          that grants them. Its head the policy in force and the way to change it; its body every version, newest first. */}
+      {/* W4 (ruling 6.4): THE FIFTH CARD, *POLICY* since R2a — both keys — for the owner or an admin, between the seats
+          it governs and the form that grants them. Its head the way to change it and the report — what the table cannot
+          say (R2a addendum 3: the facts would repeat the top row); its body every version, newest first, the referral
+          stacked over its conditions (drawing 1), and the version in force saying so beneath its number. */}
       {holdsOperator ? (
         <Card
           title={POLICY_WORDS.card}
           aside={
             <>
-              <span>{policyHead(current)}</span> ·{" "}
               <a href={policyPath(operator.slug, asset.assetId)} className="text-neutral-900 underline underline-offset-4">
                 {POLICY_WORDS.change}
+              </a>{" "}
+              {/* R2a (stop 5 (d); F10): THE REPORT, beside the dial — the card is the owner's or an admin's, both its readers. */}
+              ·{" "}
+              <a href={policyReportPath(operator.slug, asset.assetId)} className="text-neutral-900 underline underline-offset-4">
+                {POLICY_WORDS.report}
               </a>
             </>
           }
         >
-          <Table cols={POLICY} rows={history.map((policy) => ({ key: String(policy.version), cells: policyCells(policy) }))} />
+          <Table
+            cols={POLICY}
+            rows={history.map((policy) => ({
+              key: String(policy.version),
+              // THE ROW IN FORCE by its version, the policy the page read — the top one, the history newest first.
+              cells: policyCells(policy, exponent, policy.version === current.version).map((cell) => (typeof cell === "string" ? cell : stackedCell(cell))),
+            }))}
+          />
         </Card>
       ) : null}
 

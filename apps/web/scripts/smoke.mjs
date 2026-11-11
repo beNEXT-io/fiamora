@@ -282,12 +282,34 @@ const DUTIES = (() => {
     forbid,
     card: sentenceFrom(words, /^ {2}card: "([^"]+)",$/m),
     change: sentenceFrom(words, /^ {2}change: "([^"]+)",$/m),
-    theDefault: sentenceFrom(words, /^ {2}theDefault: "([^"]+)",$/m),
     recorded: sentenceFrom(words, /^ {2}policy_recorded: "([^"]+)",$/m),
+    // R2a ADDENDUM 3: THE POLICY CARD'S TOP ROW says *in force* beneath its version — the card's head is its two links.
+    inForceRow: sentenceFrom(words, /^ {2}inForceRow: "([^"]+)",$/m),
+    offering: sentenceFrom(words, /setting: \{\n\s+every: "[^"]+",\n\s+offering: "([^"]+)",/),
+    levelOne: sentenceFrom(words, /level: \{ every: "[^"]+", offering: "([^"]+)",/),
     refusal: sentenceFrom(words, /^ {2}seat_duties: "([^"]+)",$/m),
     aside: `${sentenceFrom(words, /return `(duties: )\$\{DUTIES_WORDS\[duties\]\}`;/)}${permit}`,
     warningYou: `you hold${overlap}${permitTail}`,
     caseRow: sentenceFrom(words, /duties\.duties === "permit"\n\s+\? "([^"]+)"/),
+  };
+})();
+/**
+ * R2a'S WORDS — the dial's setting, the grounds and their numbers' frame, the refusal, the rules' line, the report's
+ * file header — read from their home (rule 30), so a word changed there is a word changed here.
+ */
+const R2A = (() => {
+  const words = "../src/app/o/_components/words.ts";
+  return {
+    grounds: sentenceFrom(words, /setting: \{\n\s+every: "[^"]+",\n\s+offering: "[^"]+",\n\s+grounds: "([^"]+)",/),
+    firstTime: sentenceFrom(words, /^ {2}firstTime: "([^"]+)",$/m),
+    above: sentenceFrom(words, /^ {2}above: "([^"]+)",$/m),
+    units: sentenceFrom(words, /^ {2}units: "([^"]+)",$/m),
+    noneHeld: sentenceFrom(words, /^ {2}noneHeld: "([^"]+)",$/m),
+    offeringRequires: sentenceFrom(words, /^ {2}offeringRequires: "([^"]+)",$/m),
+    clearedByTheRules: sentenceFrom(words, /^ {2}clearedByTheRules: "([^"]+)",$/m),
+    byTheRules: sentenceFrom(words, /^ {2}byTheRules: "([^"]+)",$/m),
+    refused: sentenceFrom(words, /^ {2}policy_referral:\s*\n\s*"([^"]+)",$/m),
+    reportHeader: JSON.parse(sentenceFrom(words, /columns: (\["Settlement"[^\]]*\]) as readonly string\[\]/)).join(","),
   };
 })();
 /** R-55's sentence (W4, addendum 2, C, E), read from the offerings' map: the issuer seat's publish page draws it, and its crafted *not required* is answered by its code. */
@@ -3296,6 +3318,10 @@ try {
   // planted, as the stranger's settlement above is: the platform settlement the
   // gateway's `settle` would write (no gateway runs in a deterministic smoke),
   // and the mediator seat (no form grants one yet).
+  /** W1's planted settlement, BY ITS ID — chain chore 5 plants its stopped jobs on it; a newest-first pick reached R2a's (rule 16; R2a's review). */
+  let w1Settlement = null;
+  /** W1's reviewed tranche, BY ITS ID — published requiring a mediator; R2a orders on it again under v2 to prove the issuer's floor (addendum 2, C). */
+  let w1Reviewed = null;
   if (smokeChainAsset) {
     const w1Cursor = output.length;
     const reviewedName = `${offeringName} reviewed tranche`;
@@ -3360,6 +3386,7 @@ try {
       [reviewed.id],
     );
     assert(referred?.outcome === "referred", `the order on a tranche that requires a mediator was not referred: ${JSON.stringify(referred)}`);
+    w1Reviewed = reviewed.id;
     log("a tranche published as requiring a mediator refers the order placed on it");
 
     // W3, ON THE DESK SINCE DESK CHORE 3 — WHAT AWAITS YOU, EMPTY: the owner
@@ -3406,6 +3433,7 @@ try {
        returning id`,
       [referred.tenant_id, referred.id, smokeChainAsset.id],
     );
+    w1Settlement = planted.id;
     // DESK CHORE 8c (§0.1, §0.2): THE OWNER READS THE CASE BEFORE HE HOLDS THE SEAT — the settlements' reader is the
     // operator's owner too, so the case opens for him; and it offers no act, its last row the gate's own sentence: the
     // acts are the mediator seat's, which the next statement plants.
@@ -4019,12 +4047,193 @@ try {
   }
   log("completing a sign-in on a browser holding another session writes exactly one");
 
+  // ─── SPEC-0005 R2a — the dial: the referral policy turned through its page; its grounds on the row, the queue, the case, the report ───
+  //
+  // ON THIS RUN'S ASSET, BEFORE W4 RECORDS ITS DUTIES — so the dial's version is v2, as the order and its addendum read
+  // it (addendum 1, C): the Policy card at v1; a threshold ticked with no number refused by the grounds' sentence, the
+  // form holding what was typed; the dial turned to conditions decide — first-time and above 50 units — through the
+  // page's own form, its banner and head; two orders on the run's first tranche, which requires no mediator: 60
+  // referred above 50 units — first-time ticked and NOT holding, the investor's earlier orders its decoy — and 40
+  // cleared, none of the grounds held; then the issuer's floor (addendum 2): 40 on W1's reviewed tranche, which requires
+  // a mediator, referred by that alone; their settlements planted as the gateway would write them (no gateway runs in a
+  // deterministic smoke); the Settlements tab's, the case file's and the decision card's words; the report's sentence,
+  // its card by ground, and its file's header and three rows. Every check asks the markup a person sees (gate chore 3).
+  if (smokeChainAsset) {
+    const r2aCursor = output.length;
+    const seatsUrl = `${assetUrl}/seats`;
+    const policyUrl = `${seatsUrl}/policy`;
+    const reportUrl = `${policyUrl}/report`;
+    const dialReason = "first subscriptions and large ones to a person";
+    const pageWith = async (url, jar) => {
+      const response = await fetch(`${ORIGIN}${url}`, { headers: { cookie: jar } });
+      assert(response.status === 200, `${url} answered ${response.status}`);
+      const html = await response.text();
+      assertActionsUnbound(html, url);
+      return html;
+    };
+
+    // THE POLICY CARD'S ROWS, newest first, each as its markup — and a stacked cell's two lines as the table draws them
+    // (`stackedCell`): the card's head is its two links alone, and the row in force says so beneath its version
+    // (R2a addendum 3).
+    const policyRowsOf = (html) => {
+      const page = markupOf(html);
+      const card = page.slice(page.indexOf(`<section aria-label="${DUTIES.card}"`));
+      return card.slice(card.indexOf("<tbody"), card.indexOf("</tbody>")).split(/<tr\b/).slice(1);
+    };
+    const stacked = (line, beneath) => `<span>${asMarkup(line)}</span><span class="text-neutral-600">${asMarkup(beneath)}</span>`;
+
+    // 1 · THE POLICY CARD AT v1 (W4's first line, moved here, before the dial turns): its one row the offering decides, in force.
+    const v1Rows = policyRowsOf(await readPage(seatsUrl));
+    assert(v1Rows.length === 1, `the Policy card draws ${v1Rows.length} rows at v1`);
+    assert(v1Rows[0].includes(stacked("v1", DUTIES.inForceRow)), `the Policy card's row does not say v1 / ${DUTIES.inForceRow}`);
+    assert(v1Rows[0].includes(stacked(DUTIES.offering, DUTIES.levelOne)), `the Policy card's row does not say ${DUTIES.offering} / ${DUTIES.levelOne}`);
+    log(`the seats page's Policy card at v1: its row v1 / ${DUTIES.inForceRow}, ${DUTIES.permit}, ${DUTIES.offering} / ${DUTIES.levelOne} (W4; R2a, addendum 3)`);
+
+    // 2 · THE GROUNDS REFUSED — the threshold's box ticked with no number: the sentence, and the form holding what was typed.
+    const dial = await readPage(policyUrl);
+    assert(/<input(?=[^>]*type="radio")(?=[^>]*name="referral")(?=[^>]*value="offering")(?=[^>]*checked="")[^>]*>/.test(markupOf(dial)), "the policy page does not check the referral in force");
+    const typed = { duties: "permit", referral: "grounds", "ground-first-time": "on", "ground-threshold": "on", threshold: "", reason: dialReason };
+    const refusedDial = await submitForm(dial, cookie, typed, policyUrl);
+    assert(refusedDial.location === `${policyUrl}?msg=policy_referral`, `a threshold ticked with no number redirected to ${refusedDial.location}`);
+    const draftJar = (cookieNamed(refusedDial.cookies, "fiamora_form_draft") ?? "").split(";")[0];
+    assert(draftJar !== "", "the refused policy set no draft cookie — the form cannot keep what was typed");
+    const held = markupOf(await pageWith(`${policyUrl}?msg=policy_referral`, `${cookie}; ${draftJar}`));
+    assert(held.includes(asMarkup(R2A.refused)), "the policy page does not say the grounds' refusal");
+    assert(/<input(?=[^>]*type="radio")(?=[^>]*name="referral")(?=[^>]*value="grounds")(?=[^>]*checked="")[^>]*>/.test(held), "the refused form does not hold conditions decide");
+    assert(/<input(?=[^>]*type="checkbox")(?=[^>]*name="ground-threshold")(?=[^>]*checked="")[^>]*>/.test(held), "the refused form does not hold the threshold's box");
+    assert(held.includes(`>${dialReason}</textarea>`), "the refused form does not hold the reason typed");
+    const [{ n: versionsRefused }] = await sql(`select count(*)::int as n from asset_policies where asset_id = $1`, [assetId]);
+    assert(versionsRefused === 1, `a refused dial recorded a policy: ${versionsRefused} versions`);
+    log("a threshold ticked with no number is refused by the grounds' sentence, the form holding what was typed — nothing recorded (R2a)");
+
+    // 3 · RECORDED through the page's own form: conditions decide, first-time and above 50 units — v2, its banner, and the
+    // card's top row v2 / in force over the dial's cell; the second row, v1, no longer in force (addendum 3).
+    const recordedDial = await submitForm(await readPage(policyUrl), cookie, { ...typed, threshold: "50" }, policyUrl);
+    assert(recordedDial.location === `${seatsUrl}?msg=policy_recorded&version=2`, `turning the dial redirected to ${recordedDial.location}`);
+    const atDialV2 = await readPage(recordedDial.location);
+    const dialBanner = `${DUTIES.recorded} — v2: ${DUTIES.permit} · ${R2A.grounds}.`;
+    assert(says(atDialV2, dialBanner), `the seats page does not say ${dialBanner}`);
+    const above50 = `${R2A.above} 50 ${R2A.units}`;
+    const dialCell = `${R2A.firstTime} · ${above50}`;
+    const [topRow, secondRow] = policyRowsOf(atDialV2);
+    assert(topRow?.includes(stacked("v2", DUTIES.inForceRow)), `the Policy card's top row does not say v2 / ${DUTIES.inForceRow}`);
+    assert(topRow.includes(stacked(R2A.grounds, dialCell)), `the Policy card's top row does not say ${R2A.grounds} / ${dialCell}`);
+    assert(secondRow !== undefined && !secondRow.includes(`<span class="text-neutral-600">${asMarkup(DUTIES.inForceRow)}</span>`), `the Policy card's second row says ${DUTIES.inForceRow}`);
+    log(`the dial turned through the policy page: ${dialBanner} — the top row v2 / ${DUTIES.inForceRow}, ${R2A.grounds} / ${dialCell}; v1 beneath, not in force (R2a; addendum 3)`);
+
+    // 4 · TWO ORDERS on the run's first tranche, which requires no mediator — 60, then 40 — through the real form.
+    const [tranche] = await sql(`select id from offerings where name = $1`, [offeringName]);
+    assert(tranche, "the run's first tranche is not in the database");
+    const investAt = `/m/${venueSlug}/invest`;
+    for (const tokens of ["60", "40"]) {
+      const investPage = await (await fetch(`${ORIGIN}${investAt}`, { headers: { cookie: inviteSession } })).text();
+      assertActionsUnbound(investPage, investAt);
+      const placed = await submitForm(investPage, inviteSession, { tokens }, investAt, { near: `name="offeringId" value="${tranche.id}"` });
+      assert(placed.location === `${investAt}?msg=order_accepted`, `the order of ${tokens} did not land on the accepted banner: ${placed.location}`);
+    }
+    const judged = await sql(
+      `select o.id, o.tenant_id, o.tokens::text as tokens, o.verdict_id, r.outcome, r.grounds, r.policy_version
+         from orders o join referrals r on r.order_id = o.id
+        where o.offering_id = $1 and o.status = 'accepted' and r.policy_version = 2`,
+      [tranche.id],
+    );
+    const sixty = judged.find((row) => row.tokens === "60");
+    const forty = judged.find((row) => row.tokens === "40");
+    assert(sixty?.outcome === "referred" && JSON.stringify(sixty.grounds) === JSON.stringify(["threshold"]), `the order of 60 was not referred above the threshold alone: ${JSON.stringify(sixty)}`);
+    assert(forty?.outcome === "cleared" && forty.grounds.length === 0, `the order of 40 was not cleared with no ground: ${JSON.stringify(forty)}`);
+    log("60 units referred above 50 — first-time ticked and not holding, the investor's earlier orders — and 40 cleared, none held; each names v2 (R2a)");
+
+    // 4b · THE ISSUER'S FLOOR (addendum 2, A, C — the founder's ruling at the walk): one order on W1's reviewed tranche,
+    // published as requiring a mediator, under v2 — 40 units, under the threshold, and not first-time (the investor
+    // bought on it in W1) — so no condition holds, and the floor alone refers it.
+    assert(w1Reviewed, "W1's reviewed tranche is not known to R2a's section");
+    const reviewedPage = await (await fetch(`${ORIGIN}${investAt}`, { headers: { cookie: inviteSession } })).text();
+    assertActionsUnbound(reviewedPage, investAt);
+    const onReviewed = await submitForm(reviewedPage, inviteSession, { tokens: "40" }, investAt, { near: `name="offeringId" value="${w1Reviewed}"` });
+    assert(onReviewed.location === `${investAt}?msg=order_accepted`, `the order of 40 on the reviewed tranche did not land on the accepted banner: ${onReviewed.location}`);
+    const [floored] = await sql(
+      `select o.id, o.tenant_id, r.outcome, r.grounds, r.policy_version
+         from orders o join referrals r on r.order_id = o.id
+        where o.offering_id = $1 and o.status = 'accepted' and r.policy_version = 2`,
+      [w1Reviewed],
+    );
+    assert(
+      floored?.outcome === "referred" && JSON.stringify(floored.grounds) === JSON.stringify(["offering"]),
+      `the order of 40 on the reviewed tranche was not referred by the offering's requirement alone: ${JSON.stringify(floored)}`,
+    );
+    log("40 units on the tranche that requires a mediator referred under v2 by the offering's requirement alone — no condition held: the issuer's floor (R2a, addendum 2)");
+
+    // 5 · THEIR SETTLEMENTS, as the gateway's `settle` would write them: the referred pending with no verdict (the floor's
+    // as the threshold's); the cleared carrying its order's verdict.
+    const [referredSettlement] = await sql(
+      `insert into chain_settlements (tenant_id, origin, order_id, domain_state, chain_asset_id) values ($1, 'platform', $2, 'pending', $3) returning id`,
+      [sixty.tenant_id, sixty.id, smokeChainAsset.id],
+    );
+    const [flooredSettlement] = await sql(
+      `insert into chain_settlements (tenant_id, origin, order_id, domain_state, chain_asset_id) values ($1, 'platform', $2, 'pending', $3) returning id`,
+      [floored.tenant_id, floored.id, smokeChainAsset.id],
+    );
+    const [clearedSettlement] = await sql(
+      `insert into chain_settlements (tenant_id, origin, order_id, domain_state, chain_asset_id, verdict_id, verdict_allowed)
+       values ($1, 'platform', $2, 'pending', $3, $4, true) returning id`,
+      [forty.tenant_id, forty.id, smokeChainAsset.id, forty.verdict_id],
+    );
+
+    // 6 · THE SETTLEMENTS TAB, THE CASE FILE AND THE DECISION CARD, in the row's own words.
+    const referredWords = `referred: ${above50} · policy v2`;
+    const flooredWords = `referred: ${R2A.offeringRequires} · policy v2`;
+    const clearedWords = `cleared: ${R2A.noneHeld} · policy v2`;
+    const tab = await readPage(`${assetUrl}?tab=settlements`);
+    assert(says(tab, referredWords), `the Settlements tab does not say ${referredWords}`);
+    assert(says(tab, flooredWords), `the Settlements tab does not say ${flooredWords}`);
+    assert(says(tab, clearedWords), `the Settlements tab does not say ${clearedWords}`);
+    assert(says(await readPage(`${assetUrl}/cases/${referredSettlement.id}`), referredWords), `the referred case's file does not say ${referredWords}`);
+    assert(says(await readPage(`${assetUrl}/cases/${flooredSettlement.id}`), flooredWords), `the floor's case file does not say ${flooredWords}`);
+    log(`the Settlements tab and the floor's case file say ${flooredWords} (R2a, addendum 2)`);
+    const byTheRules = `${R2A.clearedByTheRules} — ${R2A.noneHeld} (policy v2)`;
+    assert(says(await readPage(`${assetUrl}/cases/${clearedSettlement.id}`), byTheRules), `the cleared case's decision card does not lead with ${byTheRules}`);
+    log(`the Settlements tab and the case file say ${referredWords} and ${clearedWords}; the cleared case's card leads with ${byTheRules} (R2a)`);
+    // 6b · THE ENGINE AFFIRMS THE CLEARED ONE (stop 7 (a); addendum 1, C): its `mediate` done under the settlement and its
+    // birth verdict, planted as the gateway would write it — and the tab's last cell names the rules (stop 4 (c)).
+    const decidedByTheRules = `decided: ${R2A.byTheRules}`;
+    assert(!says(tab, decidedByTheRules), `the Settlements tab says ${decidedByTheRules} before the engine's affirmation landed`);
+    await sql(
+      `insert into chain_jobs (tenant_id, kind, domain_ref, params, state, attempts, last_attempt_at, settlement_id)
+       values ($1, 'mediate', $2, $3::jsonb, 'done', 1, now(), $4)`,
+      [forty.tenant_id, `${clearedSettlement.id}:${forty.verdict_id}`, JSON.stringify({ verdictId: forty.verdict_id, outcome: "approved" }), clearedSettlement.id],
+    );
+    assert(says(await readPage(`${assetUrl}?tab=settlements`), decidedByTheRules), `the Settlements tab does not say ${decidedByTheRules} once the engine's affirmation landed`);
+    log(`the engine's affirmation landed: the Settlements tab's last cell says ${decidedByTheRules} (R2a)`);
+
+    // 7 · THE REPORT: its sentence counting the three; the referrals by ground, the floor's among them; its file's header
+    // and three rows.
+    const report = await readPage(reportUrl);
+    assert(says(report, "3 subscriptions under policy v2 in "), "the report's sentence does not count the three subscriptions under v2");
+    assert(says(report, ": 1 cleared by the rules, 2 referred to a person — 2 still open · no holds."), "the report's sentence does not say how the three stood");
+    // REACT MARKS ADJACENT TEXT with `<!-- -->` as it renders on the server: the word, then its count, either way.
+    const countedOnce = (word) => new RegExp(`${literally(asMarkup(word))}(?:<!-- -->)? <span class="font-semibold">1</span>`).test(markupOf(report));
+    assert(countedOnce(above50), `the report's card by ground does not count ${above50} once`);
+    assert(countedOnce(R2A.offeringRequires), `the report's card by ground does not count ${R2A.offeringRequires} once`);
+    const csv = await fetch(`${ORIGIN}${policyUrl}/report.csv?version=2&period=all`, { headers: { cookie } });
+    assert(csv.status === 200, `the report's file answered ${csv.status}`);
+    const lines = (await csv.text()).trimEnd().split("\r\n");
+    assert(lines[0] === R2A.reportHeader, `the report's file's header is ${lines[0]}`);
+    assert(lines.length === 4, `the report's file holds ${lines.length - 1} rows, not three`);
+    // A FILE READ AS ITS FIELDS, compared whole — never searched as text. No field of these three rows carries a comma.
+    const fields = lines.slice(1).map((line) => line.split(","));
+    assert(fields.find((row) => row[0] === referredSettlement.id)?.[2] === above50, "the report's file has no row for the referred case with its ground");
+    assert(fields.find((row) => row[0] === flooredSettlement.id)?.[2] === R2A.offeringRequires, "the report's file has no row for the floor's case with the offering's requirement");
+    assert(fields.find((row) => row[0] === clearedSettlement.id)?.[2] === R2A.noneHeld, "the report's file has no row for the cleared case");
+    log("the policy report: three subscriptions under v2 — one cleared by the rules, two referred and still open; above 50 units once, the offering's requirement once; its file's header and three rows (R2a)");
+    assertNoServerErrors(r2aCursor, "the R2a dial section");
+  }
+
   // ─── SPEC-0005 W4 — the duties policy: recorded, refused, restored; the warning; the issuer seat's own writes ───
   //
   // ON THIS RUN'S ASSET, its owner the operator and — since W1 above — its mediator (the order §0.9; addendum 1, C, L):
-  // the Duties card at v1 (`createAsset`'s, the owner's default); forbid recorded through the policy page's form, its
+  // the Policy card at v1 (`createAsset`'s, the owner's default — R2a: both keys); forbid recorded through the policy page's form, its
   // banner read back; the owner, A's mediator, invited to the issuer seat under forbid and refused by the policy's
-  // sentence; permit again (v3), the same invitation admitted and accepted through the link; the warning on the seats
+  // sentence; permit again (v4), the same invitation admitted and accepted through the link; the warning on the seats
   // page and the Overview's Seats card. Then THE ISSUER SEAT'S OWN WRITES: a per-run person invited to the issuer seat
   // and nothing else, through the real link — the fixture's Nadia's part — who drafts an offering on the asset and
   // publishes it with a mediator required, a crafted *not required* refused by R-55's code (addendum 2, E), and is
@@ -4047,22 +4256,23 @@ try {
       cookieNamed((await fetch(`${ORIGIN}/o/join?invite=${token}`, { redirect: "manual" })).headers.getSetCookie(), "fiamora_seat_hop").split(";")[0];
     const amber = (html, text) => markupOf(html).includes(`<span class="text-amber-800">${asMarkup(text)}</span>`);
     try {
-      // 1 · THE DUTIES CARD AT v1, between Live seats and the invite form, its link to the policy page.
+      // 1 · THE POLICY CARD AT v1 (R2a: both keys), between Live seats and the invite form, its link to the policy page.
       const atV1 = await readPage(seatsUrl);
       assert(atV1.includes(`<section aria-label="${DUTIES.card}"`), `${seatsUrl} draws no ${DUTIES.card} card for the owner`);
-      assert(atV1.indexOf(`<section aria-label="${DUTIES.card}"`) < atV1.indexOf(`<section aria-label="${SEAT.inviteTitle}"`), "the Duties card is not above the invite form");
-      assert(says(atV1, `${DUTIES.permit} · v1 · ${DUTIES.theDefault}`), "the Duties card's head does not say the policy in force at v1");
-      assert(atV1.includes(`href="${policyUrl}"`) && says(atV1, DUTIES.change), "the Duties card offers no way to the policy page");
-      log("the seats page's Duties card: permit with warning · v1 · the default, and Change the policy (W4)");
+      assert(atV1.indexOf(`<section aria-label="${DUTIES.card}"`) < atV1.indexOf(`<section aria-label="${SEAT.inviteTitle}"`), "the Policy card is not above the invite form");
+      // ITS HEAD AT v1 IS READ IN R2a'S FIRST STEP, before the dial turns to v2 (R2a, commit 6).
+      assert(atV1.includes(`href="${policyUrl}"`) && says(atV1, DUTIES.change), "the Policy card offers no way to the policy page");
+      log("the seats page's Policy card, between the live seats and the invite form, and Change the policy (W4)");
 
       // 1a · THE REASON'S FLOOR (desk chore 10, ruling 3.4): nine characters, past each field's `minLength` courtesy
       // (the harness posts as a forged form would), refused by the platform on the policy page and on a revoke — each
       // by its own sentence, nothing recorded, the seat still live.
-      const shortPolicy = await submitForm(await readPage(policyUrl), cookie, { duties: "forbid", reason: "ninechars" }, policyUrl);
+      const shortPolicy = await submitForm(await readPage(policyUrl), cookie, { duties: "forbid", referral: "offering", reason: "ninechars" }, policyUrl);
       assert(shortPolicy.location === `${policyUrl}?msg=policy_reason`, `a nine-character policy reason redirected to ${shortPolicy.location}`);
       assert(says(await readPage(shortPolicy.location), REASON_FLOOR_WORDS.policy), "the policy page does not say the reason's floor");
       const [{ n: policyVersions }] = await sql(`select count(*)::int as n from asset_policies where asset_id = $1`, [assetId]);
-      assert(policyVersions === 1, `a nine-character reason recorded a policy: ${policyVersions} versions`);
+      // TWO: v1 and R2a's dial at v2, recorded in its section above — and nothing more.
+      assert(policyVersions === 2, `a nine-character reason recorded a policy: ${policyVersions} versions`);
       const [auditorSeat] = await sql(
         `select s.id from seats s join users u on u.id = s.user_id where s.asset_id = $1 and u.email = $2 and s.role = 'auditor' and s.revoked_at is null`,
         [assetId, email],
@@ -4080,11 +4290,19 @@ try {
       const policyForm = await readPage(policyUrl);
       // ORDER-FREE: React writes `checked=""` before `value="…"` on an input.
       assert(/<input(?=[^>]*type="radio")(?=[^>]*value="permit")(?=[^>]*checked="")[^>]*>/.test(markupOf(policyForm)), "the policy page does not check the word in force");
-      const forbidDone = await submitForm(policyForm, cookie, { duties: "forbid", reason: "the smoke's own: forbid, then refused, then permit" }, policyUrl);
-      assert(forbidDone.location === `${seatsUrl}?msg=policy_recorded&version=2`, `recording forbid redirected to ${forbidDone.location}`);
+      // R2a: AND THE REFERRAL IN FORCE, checked — R2a's dial, conditions decide. The harness carries hidden fields
+      // only, so the post below chooses its setting as a person does: the offering again, as it records forbid.
+      assert(
+        /<input(?=[^>]*type="radio")(?=[^>]*name="referral")(?=[^>]*value="grounds")(?=[^>]*checked="")[^>]*>/.test(markupOf(policyForm)),
+        "the policy page does not check the referral in force",
+      );
+      const forbidDone = await submitForm(policyForm, cookie, { duties: "forbid", referral: "offering", reason: "the smoke's own: forbid, then refused, then permit" }, policyUrl);
+      // v3: R2a TURNED THE DIAL AT v2 (its section above); this form chooses the offering again as it records forbid.
+      assert(forbidDone.location === `${seatsUrl}?msg=policy_recorded&version=3`, `recording forbid redirected to ${forbidDone.location}`);
       const atV2 = await readPage(forbidDone.location);
-      assert(says(atV2, `${DUTIES.recorded} — v2, ${DUTIES.forbid}.`), "the seats page does not say the policy recorded, v2, forbid");
-      log("forbid recorded through the policy page; the seats page says Policy recorded — v2, forbid. (W4)");
+      const bannerAtV2 = `${DUTIES.recorded} — v3: ${DUTIES.forbid} · ${DUTIES.offering}.`;
+      assert(says(atV2, bannerAtV2), `the seats page does not say ${bannerAtV2}`);
+      log(`forbid recorded through the policy page; the seats page says ${bannerAtV2} (W4; R2a)`);
 
       // 3 · UNDER FORBID, THE OWNER — this asset's mediator — INVITED TO ITS ISSUER SEAT: refused by the policy's sentence.
       const refused = await submitForm(atV2, cookie, { email, role: "issuer" }, seatsUrl, { near: 'name="email"' });
@@ -4094,15 +4312,15 @@ try {
       assert(forbiddenRows === 0, "a forbidden invitation wrote a row");
       log("under forbid, the mediator invited to the issuer seat is refused by the policy's sentence — nothing written (W4)");
 
-      // 4 · PERMIT AGAIN (v3) — and the same invitation admitted, and accepted through the link by the owner's session.
-      const permitDone = await submitForm(await readPage(policyUrl), cookie, { duties: "permit", reason: "back to the demo's posture" }, policyUrl);
-      assert(permitDone.location === `${seatsUrl}?msg=policy_recorded&version=3`, `recording permit again redirected to ${permitDone.location}`);
+      // 4 · PERMIT AGAIN (v4) — and the same invitation admitted, and accepted through the link by the owner's session.
+      const permitDone = await submitForm(await readPage(policyUrl), cookie, { duties: "permit", referral: "offering", reason: "back to the demo's posture" }, policyUrl);
+      assert(permitDone.location === `${seatsUrl}?msg=policy_recorded&version=4`, `recording permit again redirected to ${permitDone.location}`);
       const admitted = await submitForm(await readPage(seatsUrl), cookie, { email, role: "issuer" }, seatsUrl, { near: 'name="email"' });
       assert(admitted.location === seatsUrl, `the invitation under permit redirected to ${admitted.location}`);
       const ownerToken = tokenOf((cookieNamed(admitted.cookies, "fiamora_seat_link") ?? "").split(";")[0]);
       const accepted = await fetch(`${ORIGIN}/o/join/redeem`, { headers: { cookie: `${cookie}; ${await hopFor(ownerToken)}` }, redirect: "manual" });
       assert((accepted.headers.get("location") ?? "").endsWith(assetUrl), `the owner's acceptance under permit redirected to ${accepted.headers.get("location")}`);
-      log("permit again (v3): the same invitation admitted and accepted — the owner holds the issuer and mediator seats (W4)");
+      log("permit again (v4): the same invitation admitted and accepted — the owner holds the issuer and mediator seats (W4)");
 
       // 5 · THE WARNING, where the overlap is read: beneath the live seats, and on the Overview's Seats card with its aside.
       assert(amber(await readPage(seatsUrl), DUTIES.warningYou), "the seats page does not say the overlap, amber, to the person who holds both");
@@ -4216,11 +4434,8 @@ try {
   // the copy and the acts by the run's tenant (`chain_job_acts` before `chain_jobs`).
   if (smokeChainAsset) {
     const cc5Cursor = output.length;
-    const [settlement] = await sql(
-      `select id from chain_settlements where tenant_id = $1 and origin = 'platform' order by created_at desc limit 1`,
-      [smokeChainAsset.tenant_id],
-    );
-    assert(settlement, "the run has no platform settlement to plant a stopped job on");
+    const [settlement] = await sql(`select id from chain_settlements where id = $1 and tenant_id = $2 and origin = 'platform'`, [w1Settlement, smokeChainAsset.tenant_id]);
+    assert(settlement, "the run has no W1 settlement to plant a stopped job on");
     const stoppedLine = `stopped after ${ACTS.cap} attempts: NodeUnreachable`;
     /** What the cap leaves, planted: failed, no retry, the cap's count, its line — one party's affirm on the settlement. */
     const plantStopped = async (party) =>

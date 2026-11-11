@@ -353,9 +353,14 @@ export const JOB_ACT_WORDS = {
   retriedBy: "retried by",
   newAttemptBelow: "the new attempt is below",
   /** THE ACT PAGES (stop 4 (a)): what each act does, in one paragraph; the reason's helper in the jobs' words. */
+  // R2a (stop 6; chain chore 5's walk): EACH ACT'S PARAGRAPH IN PLAIN ENGLISH, word for word the order's — its opening
+  // phrase drawn bold (`strong`), the rest after it. What it does, what stays, what to do instead.
   retryPage: {
     title: "Retry",
-    lead: "The gateway runs the job again from the start, with a fresh count of attempts; the stopped one stays in the record as retried. Use Retire instead if the cause is not fixed.",
+    lead: {
+      strong: "This runs the job again from the start",
+      rest: ", with a fresh count of attempts. The stopped job stays in the record, shown as retried. If the cause of the failure has not been fixed, the new attempt will stop in the same way — use Retire instead.",
+    },
     reasonHint: "at least ten characters — why the job runs again",
     submit: "Retry",
   },
@@ -363,7 +368,10 @@ export const JOB_ACT_WORDS = {
     title: "Retire",
     // THE JOB, NOT THE SUBJECT (the review before the PR): a subject reads by the worst of its steps, retired ranked
     // with done — so a retired affirm beside its done settle reads *done*, and only the job always reads *retired*.
-    lead: "The job is set aside for good: the gateway never runs it, the job reads retired and counts among the done. Nothing on chain changes — a retired affirm is a signature that will never be given, and the settlement stays as the chain holds it. Use Retry instead if the cause is fixed.",
+    lead: {
+      strong: "This sets the job aside for good.",
+      rest: " The gateway will not run it again; the console shows it as retired and counts it with the finished jobs. Nothing changes on the chain — whatever this job was going to do there will not happen now, and what the chain already holds stays as it is. If the cause of the failure has been fixed, use Retry instead.",
+    },
     reasonHint: "at least ten characters — why the job is set aside for good",
     submit: "Retire",
   },
