@@ -4961,8 +4961,6 @@ pub async fn sender_state(settlement_uuid: &str) -> Result<()> {
                     &catalogue,
                     tenant,
                     chain_asset_id,
-                    // THE ASSET ON CHAIN, read from its row above: the leg's own check.
-                    on_chain,
                     // ALWAYS AN ISSUER HERE. `sender_of` returns `Ours` only
                     // for a key in `chain_issuer_accounts`; an investor's key
                     // comes back `Unbuilt` and never reaches this branch. So the

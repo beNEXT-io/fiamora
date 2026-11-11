@@ -249,6 +249,25 @@ returned by `requeue_due` links nothing, signs nothing and ends — failed with
 no retry, `mediate job … yields — a person's hand on settlement …` its record —
 unless the hand is the decision that job is for.
 
+## The prover's state — one asset's history
+
+To prove its side of a settlement the gateway needs the account's private
+state in that asset, and where the cache cannot be trusted it rebuilds the
+state by replaying the operations the harvest recorded
+(`prover_state::operations_for`, then `replay`). **An account's history is per
+asset, as its state is:** the scope is the tenant's settlements in this asset
+(`chain_settlements.chain_asset_id`), and a leg counts only where it opens to
+this asset (`history_for`), since one seat opens every asset of ours. Until
+chain chore 6 the history was gathered across every asset of the operator and
+attributed by party alone, and the fold — which is the assembly's auditor —
+could not say so until an account acted in two assets: at the founder's walk of
+R2a on 11 November, Tom R., holding chain asset 40, could not receive asset 41,
+because his receiver affirmation replayed an operation of 40 into 41's state
+and the crate refused it, *Asset-id mismatch between leg config and account
+state*. The fold audits only what an account has done, so the tests that
+gather a history give an account two assets (`prover_state.rs`' two-asset
+fixtures).
+
 ## Gating against a scratch database
 
 A hand drive seals the database and the tree for everyone (canon, D·25): while
