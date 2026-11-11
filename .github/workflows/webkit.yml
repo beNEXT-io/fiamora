@@ -5,10 +5,23 @@ name: webkit
 # This check is a MEASUREMENT of Apple's behaviour, not a test of ours: it
 # re-measures that WebKit refuses `Secure` cookies over http, which is the fact
 # `src/auth/cookie.ts` branches on. No change to this repo can make that
-# measurement fail — only a WebKit release can — and it has gone red zero times.
-# The run carries more than the probe: the flash, the profile block and, since
-# gate chore 3, a seat invitation's acceptance (R-36) ride in it, so the job
-# tests ours too, and those steps can go red on a change here.
+# measurement fail — only a WebKit release can — and the measurement has not
+# gone red. The run carries more than the probe: the flash, the profile block
+# and, since gate chore 3, a seat invitation's acceptance (R-36) ride in it, so
+# the job tests ours too, and those steps can go red on a change here.
+#
+# ONE OF THEM DID, AND IT WAS OURS, NOT WEBKIT'S. The run of 9 November
+# (42610995750, `main` at `a56d21a`), the first scheduled run since R1a merged on
+# 3 November, failed in 2m50s: the measurement held — WebKit 26.5 dropped the
+# `Secure` cookies over http and stored all three over https — and then the smoke
+# stopped at its own step, *the webkit smoke seats its platform staff by SQL on
+# the shell's gate database alone, and the shell names no gate database*. R1a
+# taught `smoke-webkit.mjs` to seat its staff on the database the shell names,
+# and this job's shell named none until chain chore 6 (`CHAIN_GATE_DATABASE`
+# below). Nobody saw it for a week because this job is weekly and runs on no
+# pull request. So a pull request that changes `smoke-webkit.mjs`, or what it
+# needs from its shell, fires this workflow by dispatch on its branch before its
+# body.
 #
 # THE CONTAINER REPLACED AN APT INSTALL THAT HAD STOPPED BEING SURVIVABLE. On a
 # bare runner the job spent its life in `playwright install --with-deps`,
@@ -38,7 +51,7 @@ name: webkit
 # two drifting.
 #
 # WEEKLY, NOT NIGHTLY. What this detects moves on Safari's release cadence, not
-# ours, and it has never once been red. Monday 03:17 UTC so the week's first
+# ours, and the measurement has never once been red. Monday 03:17 UTC so the week's first
 # check is already answered by the time anyone looks. About 15 runner-minutes a
 # month, against 1,800.
 #
@@ -94,6 +107,11 @@ jobs:
       # `localhost:3000` below is correct precisely because it IS in here.
       MIGRATION_DATABASE_URL: postgres://fiamora:fiamora_ci@postgres:5432/fiamora
       APP_DATABASE_URL: postgres://fiamora_app:fiamora_app_ci@postgres:5432/fiamora
+      # THE DATABASE THIS SHELL NAMES (5(g); chain chore 6). Since R1a the webkit
+      # smoke seats its platform staff by SQL on the database the shell names, and
+      # refuses where none is named — and this job's shell is this block. The run of
+      # 9 November stopped there. `ci.yml`'s `build-test` names its own the same way.
+      CHAIN_GATE_DATABASE: fiamora
       AUTH_PROVIDER: stub
       AUTH_SECRET: ci-only-session-secret-at-least-32-chars
       AUTH_URL: http://localhost:3000
