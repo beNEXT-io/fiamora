@@ -934,6 +934,7 @@ export const REFUSE_REASON_CODES = [
  * APPENDED LAST, so the reason order every stored verdict reports in is kept (the append rule below).
  */
 export const AGENT_REASON_CODES = ["DECISION_RULES_ALLOWED", "DECISION_RULES_REFUSED"] as const;
+export type AgentReasonCode = (typeof AGENT_REASON_CODES)[number];
 export const DECISION_REASON_CODES = [...AFFIRM_REASON_CODES, ...REFUSE_REASON_CODES, ...AGENT_REASON_CODES] as const;
 export type DecisionReasonCode = (typeof DECISION_REASON_CODES)[number];
 

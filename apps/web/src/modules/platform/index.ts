@@ -113,6 +113,7 @@ import {
   users,
 } from "@/db/schema";
 import {
+  type AgentReasonCode,
   type GrantReasonCode,
   type VerdictView,
   AFFIRM_REASON_CODES,
@@ -140,6 +141,7 @@ import { ChainSeam, SUPPLY_CEILING, blockFor, isAccepted, isRefusal } from "@/mo
 import type {
   AssetSettlementView,
   ChainPartyRef,
+  HandView,
   MediateJobRead,
   RegisterPosition,
   EvidenceRow,
@@ -1908,7 +1910,8 @@ function gateOf(facts: {
   seated: boolean;
   settlement: { origin: "platform" | "external"; orderId: string | null; domainState: SettlementState; verdictId: string | null } | null;
   investorUserId: string | null;
-  actorUserId: string;
+  /** The person acting — null for an agent (R2b): I-6 is a party's rule, and an agent is no party. */
+  actorUserId: string | null;
   decided: boolean;
   referral: "cleared" | "referred" | null;
   /**
@@ -1921,7 +1924,7 @@ function gateOf(facts: {
   if (!facts.settlement) return "unknown";
   if (facts.settlement.origin !== "platform" || facts.settlement.orderId === null) return "external";
   // I-6 BEFORE "decided": a party is refused as a party, and never runs another person's heal.
-  if (facts.investorUserId === facts.actorUserId) return "party";
+  if (facts.actorUserId !== null && facts.investorUserId === facts.actorUserId) return "party";
   if (facts.decided) return "decided";
   // NOT PENDING FIRST (chain chore 4; addendum 2, B): a settled case says the true thing — before W1 or after it —
   // and only a PENDING case from before W1 reaches its sentence.
@@ -8375,6 +8378,12 @@ export const DECIDE_REFUSALS = {
   // "COMPLETE THE DECISION" ON A CASE NOBODY DECIDED (addendum 3, #3).
   "not-decided": "no decision yet — there is nothing to complete",
   ratchet: "the settlement-time verdict refused — affirm is closed; refuse or hold",
+  // R2b — THE AGENT'S THREE (`decideAsAgent`): the dial, a case a person has, a case the rules already have. The order
+  // names the third `cleared`; chain chore 4 retired that key from this map (a cleared case is a PERSON'S to take,
+  // ruling 9.4) and pins its absence, so the agent's is `not-referred` — the agent decides referred cases only.
+  "not-at-agent": "this asset's referral policy is not at level 3 — no agent decides here",
+  touched: "a person has it",
+  "not-referred": "cleared by the rules — the engine's to affirm, not the agent's",
   reason: "choose a reason from this act's own list",
   note: "a note is required when the reason is other",
   hours: "a hold lasts between 1 and 120 hours",
@@ -8450,6 +8459,27 @@ interface DecisionRecord {
   seatId: string | null;
   userId: string | null;
   note: string | null;
+  /** Its author's kind and, for an agent, its name (R2b) — what the event's `author` says. */
+  authorKind: "person" | "rule_engine" | "agent";
+  agent: string | null;
+}
+
+/** The columns a `DecisionRecord` is read from — one list, for every reader of a decided case. */
+const DECISION_RECORD = {
+  id: decisions.id, verdictId: decisions.verdictId, act: decisions.act, reasonCode: decisions.reasonCode,
+  seatId: decisions.seatId, userId: decisions.userId, note: decisions.note, authorKind: decisions.authorKind, agent: decisions.agent,
+};
+
+/**
+ * WHO DECIDED, FROM THE ROW (R2b): a person by their seat and themselves, an agent by its name. A rule engine's row is a
+ * kind the table admits and nothing writes; it has no author to name, so it is null, never guessed.
+ */
+function authorOf(decision: DecisionRecord): DecisionAuthor | null {
+  if (decision.authorKind === "agent" && decision.agent !== null) return { kind: "agent", agent: decision.agent };
+  if (decision.authorKind === "person" && decision.seatId !== null && decision.userId !== null) {
+    return { kind: "person", seatId: decision.seatId, userId: decision.userId };
+  }
+  return null;
 }
 
 /** The order behind a platform settlement, and the person who placed it. */
@@ -8562,10 +8592,7 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
   const [decided]: DecisionRecord[] = settlement
     ? await withTenant(tenantId, (tx) =>
         tx
-          .select({
-            id: decisions.id, verdictId: decisions.verdictId, act: decisions.act, reasonCode: decisions.reasonCode,
-            seatId: decisions.seatId, userId: decisions.userId, note: decisions.note,
-          })
+          .select(DECISION_RECORD)
           .from(decisions)
           .where(eq(decisions.settlementId, settlement.id))
           .limit(1),
@@ -8725,12 +8752,229 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
     settlement,
     {
       id: row.id, verdictId: recorded.verdictId, act, reasonCode: input.reasonCode, seatId: seat.id, userId: input.actorUserId,
-      note: note === "" ? null : note,
+      note: note === "" ? null : note, authorKind: "person", agent: null,
     },
     order,
   );
   return {
     act, settlementVerdictId: judged.verdictId, holdId: null, verdictId: recorded.verdictId, decisionId: row.id,
+    mediateJobId: done.jobId, owed: { raise: done.raiseOwed, money: done.moneyOwed }, faults: done.faults,
+  };
+}
+
+/** What the agent did — or, on a dry run, would do: the run's letter, its codes, and what was written. */
+export interface AgentDecideResult {
+  act: "affirm" | "refuse";
+  /** The rules' second run's codes — what a refusal's note carries; empty where the run allowed with none. */
+  codes: readonly string[];
+  /** True where nothing was written: the reading alone (`evaluateSettlement`), no verdict, no row, no hand, no job. */
+  dryRun: boolean;
+  settlementVerdictId: string | null;
+  verdictId: string | null;
+  decisionId: string | null;
+  mediateJobId: string | null;
+  owed: { raise: boolean; money: boolean };
+  faults: readonly unknown[];
+}
+
+const agentRequestSchema = z.object({ agent: z.literal(AGENT_NAME), dryRun: z.boolean().optional() });
+
+/**
+ * THE DIAL AS IT STANDS — the referral setting of the asset's highest policy version, read lean under its tenant: the
+ * one fact the agent's *seated* is (R2b). An asset with no version is `AssetPolicyMissing`, never a quiet *offering*.
+ */
+async function referralSettingNow(tenantId: string, assetId: string): Promise<ReferralSetting> {
+  const [current] = await withTenant(tenantId, (tx) =>
+    tx
+      .select({ referral: assetPolicies.referral })
+      .from(assetPolicies)
+      .where(eq(assetPolicies.assetId, assetId))
+      .orderBy(desc(assetPolicies.version))
+      .limit(1),
+  );
+  if (!current) throw new AssetPolicyMissing(assetId);
+  return current.referral;
+}
+
+/** One touch on a case: a person's hold (its holder and its `until`) or a hand that is a decision. */
+type Touch = { kind: "hold" | "decision"; userId: string | null; until: Date | null; at: Date };
+
+/**
+ * EVERY TOUCH ON A CASE (R2b) — the chain's hands (`ChainSeam.handsOn`, a hold lapsed or live, a decision) AND the
+ * desk's own `holds` rows: a hold laid before chain chore 4 laid no hand (0063 created the table and back-filled none),
+ * and it is a person's touch all the same. In the caller's transaction; with `lock`, the settlement's lock is taken first
+ * (by the seam's read), so both are read under it — a hold and its hand land together under that lock since chain
+ * chore 4. Oldest first.
+ */
+async function touchesOn(tx: TenantTx, ref: { tenantId: string; settlementId: string }, lock: boolean): Promise<Touch[]> {
+  const hands: readonly HandView[] = await new ChainSeam().handsOn(tx, ref, { lock });
+  const held = await tx
+    .select({ userId: holds.userId, expiresAt: holds.expiresAt, createdAt: holds.createdAt })
+    .from(holds)
+    .where(eq(holds.settlementId, ref.settlementId));
+  return [
+    ...hands.map((hand): Touch => ({ kind: hand.kind, userId: hand.userId, until: hand.until, at: hand.laidAt })),
+    ...held.map((hold): Touch => ({ kind: "hold", userId: hold.userId, until: hold.expiresAt, at: hold.createdAt })),
+  ].sort((a, b) => a.at.getTime() - b.at.getTime());
+}
+
+/**
+ * THE AGENT LEAVES A CASE A PERSON HAS TOUCHED (R2b), and the refusal says whose and until when, from the newest hold:
+ * *a person has it (held by ⟨name⟩ until ⟨clock⟩)* — lapsed or live, a hold is a person's touch.
+ */
+async function touchedRefusal(touches: readonly Touch[]): Promise<DecideRefusal> {
+  const newest = touches.filter((touch) => touch.kind === "hold").at(-1);
+  if (!newest || newest.userId === null || newest.until === null) return new DecideRefusal("touched");
+  const named = (await peopleOf([newest.userId])).get(newest.userId)?.name ?? "a person";
+  const clock = `${newest.until.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  return new DecideRefusal("touched", `${DECIDE_REFUSALS.touched} (held by ${named} until ${clock})`);
+}
+
+/**
+ * AN AGENT'S DECISION ON A REFERRED SETTLEMENT — SPEC-0005 R2b, ruling 3.5: an agent is an AUTHOR of decisions, never a
+ * holder of seats or keys. It goes through `decide`'s own gates, `gateOf`, with three differences and no fourth:
+ *
+ *   - SEATED IS THE DIAL: the asset's policy in force has `referral.setting === "agent"` (level 3) — no seat row is
+ *     read; where it is not, `gateOf`'s `no-seat` is refused under the agent's own key, `not-at-agent`;
+ *   - THE ACTOR IS NOBODY: `actorUserId` is null, so I-6 — a party's rule — cannot hold; an agent is no party;
+ *   - A CASE A PERSON HAS TOUCHED IS A PERSON'S: any hand on the settlement refuses `touched` — read before the rules'
+ *     second run, so the agent never makes a settlement-time verdict on a person's case (it would stand as their
+ *     second run, the reading's gap 3), and read again UNDER THE SETTLEMENT'S LOCK inside the deciding transaction,
+ *     before the agent's own hand: the authority. A hold laid between the two is caught there; the run and the
+ *     agent's verdict made before it stand inert (R-21's shape, said and not built past).
+ *
+ * And it decides REFERRED cases only: a cleared case is the engine's (`not-referred`), a case decided already is decided —
+ * refused plainly, never completed by the agent, whose path completes no person's decision.
+ *
+ * THEN AS `decide`: the rules' second run over the referral (`judgeSettlement`, recorded once under
+ * `settlement.judged:<id>`); THE ACT IS THE RUN'S LETTER — allowed, `affirm` with `DECISION_RULES_ALLOWED`; refused,
+ * `refuse` with `DECISION_RULES_REFUSED`, the run's codes joined in the note — so the ratchet (I-14) can never close on
+ * it, and it is never looser than the rules; the decision's id, then `DECIDE_SETTLEMENT` under the decision's own
+ * reference, `author: { kind: "agent", agent }` in its context; then the hand and the row in one transaction, the
+ * row `authorKind: "agent"` naming the agent and no seat or person; then `completeDecision` — the event in no person's
+ * name with the agent as its author, the `mediate` raise as a person's, a refusal's money as a person's.
+ *
+ * A DRY RUN (`dryRun: true`) meets the same gates, then reads the rules with `evaluateSettlement` — the same reading,
+ * recorded nowhere — and writes nothing at all: no verdict, no hand, no row, no job.
+ *
+ * ONE AGENT EXISTS: `agent` is `AGENT_NAME` or the request is not understood (`InvalidRequestError`) — a free-text
+ * author would be a door.
+ */
+export async function decideAsAgent(
+  tenantId: string,
+  assetId: string,
+  settlementId: string,
+  request: { agent: string; dryRun?: boolean },
+): Promise<AgentDecideResult> {
+  const tenant = parse(z.string().uuid(), tenantId);
+  const input = parse(agentRequestSchema, request);
+  const asset = z.string().uuid().safeParse(assetId);
+  if (!asset.success) throw new DecideRefusal("not-at-agent");
+  const seam = new ChainSeam();
+
+  // THE FACTS THE GATES READ — the dial, the settlement among this asset's own (through the seam), the order and its
+  // investor, the decision, the referral, the engine's fact — then the gates, in their one definition.
+  const atAgent = (await referralSettingNow(tenant, asset.data)) === "agent";
+  const wanted = z.string().uuid().safeParse(settlementId);
+  const settlement =
+    atAgent && wanted.success ? (await seam.settlementsOfAsset({ tenantId: tenant, assetId: asset.data })).find((row) => row.id === wanted.data) : undefined;
+  const order = settlement?.origin === "platform" && settlement.orderId ? await orderBehind(tenant, settlement.orderId) : null;
+  const [decided]: DecisionRecord[] = settlement
+    ? await withTenant(tenant, (tx) => tx.select(DECISION_RECORD).from(decisions).where(eq(decisions.settlementId, settlement.id)).limit(1))
+    : [];
+  const [referral] = order
+    ? await withTenant(tenant, (tx) =>
+        tx.select({ id: referrals.id, outcome: referrals.outcome }).from(referrals).where(eq(referrals.orderId, order.id)).limit(1),
+      )
+    : [];
+  const gate = gateOf({
+    seated: atAgent,
+    settlement: settlement ?? null,
+    investorUserId: order?.investorUserId ?? null,
+    actorUserId: null,
+    decided: decided !== undefined,
+    referral: referral?.outcome ?? null,
+    engineMediating: settlement ? await engineMediating(tenant, settlement, referral?.outcome ?? null) : false,
+  });
+  if (gate === "no-seat") throw new DecideRefusal("not-at-agent");
+  if (gate !== null) throw new DecideRefusal(gate);
+  if (!settlement || !order || !referral) throw new Error("the gates admitted an agent's act whose facts are missing");
+  // REFERRED CASES ONLY: a cleared case is the engine's.
+  if (referral.outcome === "cleared") throw new DecideRefusal("not-referred");
+  const ref = { tenantId: tenant, settlementId: settlement.id };
+
+  // TOUCHED — THE FIRST LOOK, before the rules' second run.
+  const seen = await withTenant(tenant, (tx) => touchesOn(tx, ref, false));
+  if (seen.length > 0) throw await touchedRefusal(seen);
+
+  // A DRY RUN: the reading alone, recorded nowhere.
+  if (input.dryRun) {
+    const evaluated = await evaluateSettlement(tenant, order.id);
+    return {
+      act: evaluated.outcome.allowed ? "affirm" : "refuse", codes: evaluated.outcome.reasons, dryRun: true,
+      settlementVerdictId: null, verdictId: null, decisionId: null, mediateJobId: null, owed: { raise: false, money: false }, faults: [],
+    };
+  }
+
+  // THE RULES' SECOND RUN, and THE ACT ITS LETTER.
+  const judged = await judgeSettlement(tenant, order.id);
+  const act: "affirm" | "refuse" = judged.allowed ? "affirm" : "refuse";
+  const reasonCode: AgentReasonCode = judged.allowed ? "DECISION_RULES_ALLOWED" : "DECISION_RULES_REFUSED";
+  const note = judged.reasons.length > 0 ? judged.reasons.join(", ") : null;
+  const author = { kind: "agent", agent: input.agent } satisfies DecisionAuthor;
+
+  // THE DECISION'S ID, then its verdict under that decision's own reference.
+  const decisionId = randomUUID();
+  const recorded = await recordVerdict({
+    tenantId: tenant,
+    subjectId: judged.subjectId,
+    action: "DECIDE_SETTLEMENT",
+    allowed: judged.allowed,
+    reasons: [reasonCode],
+    rulesetVersion: judged.rulesetVersion,
+    context: { settlementId: settlement.id, orderId: order.id, offeringId: order.offeringId, referralId: referral.id, decisionId, author, note: note ?? "" },
+    reference: decidedReference(settlement.id, decisionId),
+  });
+  if (recorded.deduplicated) throw new Error(`decision ${decisionId}'s verdict converged on one recorded before it was minted`);
+
+  // THEN THE HAND AND THE ROW, in one transaction — TOUCHED READ AGAIN FIRST, under the settlement's lock: the
+  // authority. A refusal thrown here takes the transaction back with it: no hand, no row.
+  const row = await withTenant(tenant, async (tx) => {
+    const standing = await touchesOn(tx, ref, true);
+    if (standing.length > 0) throw await touchedRefusal(standing);
+    const laid = await seam.layHand(tx, ref, { kind: "decision", verdictId: recorded.verdictId, agent: input.agent });
+    if (laid.outcome === "refused") throw new DecideRefusal(laid.code === "EngineMediating" ? "engine-mediating" : "unknown");
+    const [written] = await tx
+      .insert(decisions)
+      .values({
+        id: decisionId,
+        tenantId: tenant,
+        settlementId: settlement.id,
+        verdictId: recorded.verdictId,
+        verdictAllowed: judged.allowed,
+        authorKind: "agent",
+        agent: input.agent,
+        seatId: null,
+        userId: null,
+        act,
+        reasonCode,
+        note,
+      })
+      .onConflictDoNothing({ target: [decisions.tenantId, decisions.settlementId] })
+      .returning({ id: decisions.id });
+    if (!written) throw new DecideRefusal("decided");
+    return written;
+  });
+
+  // THEN WHAT THE DECISION OWES — its event, the raise, and for a refusal the money — as a person's.
+  const done = await completeDecision(
+    tenant,
+    settlement,
+    { id: row.id, verdictId: recorded.verdictId, act, reasonCode, seatId: null, userId: null, note, authorKind: "agent", agent: input.agent },
+    order,
+  );
+  return {
+    act, codes: judged.reasons, dryRun: false, settlementVerdictId: judged.verdictId, verdictId: recorded.verdictId, decisionId: row.id,
     mediateJobId: done.jobId, owed: { raise: done.raiseOwed, money: done.moneyOwed }, faults: done.faults,
   };
 }
@@ -8781,6 +9025,8 @@ async function completeDecision(
       payload: {
         settlementId: settlement.id, decisionId: decision.id, verdictId: decision.verdictId, act: decision.act,
         reasonCode: decision.reasonCode, seatId: decision.seatId, note: decision.note,
+        // R2b: WHO DECIDED — a person by seat and self, an agent by name; the event's actor is the person, or nobody.
+        author: authorOf(decision),
       },
       ...(decision.userId ? { actorUserId: decision.userId } : {}),
       reference: decidedEventReference(settlement.id),
@@ -8992,10 +9238,7 @@ export async function completeDecided(
   const [decided]: DecisionRecord[] = settlement
     ? await withTenant(tenantId, (tx) =>
         tx
-          .select({
-            id: decisions.id, verdictId: decisions.verdictId, act: decisions.act, reasonCode: decisions.reasonCode,
-            seatId: decisions.seatId, userId: decisions.userId, note: decisions.note,
-          })
+          .select(DECISION_RECORD)
           .from(decisions)
           .where(eq(decisions.settlementId, settlement.id))
           .limit(1),

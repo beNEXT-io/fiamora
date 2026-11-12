@@ -52,6 +52,7 @@ import type {
   JobStanding,
   JudgedExternalView,
   JudgedLegView,
+  HandView,
   LaidHand,
   MediateJobRead,
   MediationHand,
@@ -1010,6 +1011,32 @@ export class ChainSeam {
       .returning({ id: chainMediationHands.id });
     if (!laid) throw new Error(`the hand on settlement ${ref.settlementId} wrote no row`);
     return { outcome: "laid", handId: laid.id };
+  }
+
+  /**
+   * THE HANDS ON ONE SETTLEMENT, AS THEIR ROWS STAND (SPEC-0005 R2b) — every hand, a person's or an agent's, a hold
+   * lapsed or live or a decision, oldest first. A REPORT of this table and nothing more: whether a hand keeps an author
+   * off the case is `platform`'s rule (the agent's `touched`), as whether a person may act is (C28).
+   *
+   * IN THE CALLER'S TRANSACTION, as `layHand` is. With `{ lock: true }` the settlement's lock is taken first — the same
+   * `pg_advisory_xact_lock` `layHand` and the interpreter take, re-entrant within the transaction — so the answer is
+   * read under it and holds to the caller's commit: a hand another transaction lays after this read waits for this
+   * one, and one it laid before is seen. Without, it is a plain read: an early look, never the authority.
+   */
+  async handsOn(tx: TenantTx, ref: SettlementRef, options: { lock?: boolean } = {}): Promise<readonly HandView[]> {
+    if (options.lock) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${ref.settlementId}::uuid::text, 0))`);
+    return tx
+      .select({
+        kind: chainMediationHands.kind,
+        until: chainMediationHands.until,
+        verdictId: chainMediationHands.verdictId,
+        userId: chainMediationHands.userId,
+        agent: chainMediationHands.agent,
+        laidAt: chainMediationHands.laidAt,
+      })
+      .from(chainMediationHands)
+      .where(and(eq(chainMediationHands.tenantId, ref.tenantId), eq(chainMediationHands.settlementId, ref.settlementId)))
+      .orderBy(asc(chainMediationHands.laidAt), asc(chainMediationHands.id));
   }
 
   // ── Reads — Postgres only ───────────────────────────────────────────────

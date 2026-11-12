@@ -107,6 +107,7 @@ export type {
   InterpreterCursor,
   JudgedExternalView,
   JudgedLegView,
+  HandView,
   LaidHand,
   MediateJobRead,
   MediateJobView,
