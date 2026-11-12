@@ -176,15 +176,18 @@ enum Role {
     Receiver,
 }
 
-/// An account's history, assembled from the harvest — ruling 23's `ops`.
+/// An account's history IN ONE ASSET, assembled from the harvest — ruling 23's
+/// `ops`. The account's state is per asset (`init_asset_state` takes the asset),
+/// so a leg counts only where it opens to `on_chain_asset` (chain chore 6).
 ///
 /// # Empty is not unknown
 ///
 /// A returned empty list means one thing only: no harvested event touches this
-/// account, so its state is what registration produced. A payload in scope that
-/// does not DECODE returns an ERROR — a fact we hold and cannot read is not a
-/// fact we may skip. A leg that opens to another party is SKIPPED, and so is an
-/// event whose `(settlement_ref, leg_id)` is not one of ours: the query scopes
+/// account in this asset, so its state is what registration produced. A payload
+/// in scope that does not DECODE returns an ERROR — a fact we hold and cannot
+/// read is not a fact we may skip. A leg that opens to another party is SKIPPED,
+/// and so is a leg that opens to another asset, and an event whose
+/// `(settlement_ref, leg_id)` is not one of ours: the query scopes
 /// by settlement reference, and a settlement of ours can carry a leg that is
 /// not. Those skips are correct, which is why they are not errors — and the
 /// gap they cannot distinguish (a leg of ours whose `SettlementCreated` never
@@ -211,6 +214,7 @@ pub async fn history_for(
     seat: &polymesh_dart::EncryptionKeyPair,
     catalogue: &crate::watcher::SeatCatalogue,
     account_encryption_key: &[u8],
+    on_chain_asset: polymesh_dart::AssetId,
     within: &[[u8; 32]],
     opening: Option<Operation>,
 ) -> Result<Vec<Operation>> {
@@ -223,8 +227,10 @@ pub async fn history_for(
     // twice over: it is O(every settlement on the chain we hold) to answer a
     // question about one account, and one undecodable row anywhere breaks every
     // account's history. The caller supplies the settlements this account's
-    // tenant and asset could possibly appear in, and within that scope a payload
-    // that does not decode IS an assembly failure worth refusing on.
+    // tenant and asset could possibly appear in — `operations_for` names the
+    // asset since chain chore 6; before it, the tenant alone — and within that
+    // scope a payload that does not decode IS an assembly failure worth refusing
+    // on.
     let scope: Vec<Vec<u8>> = within.iter().map(|r| r.to_vec()).collect();
     let created: Vec<(i64, i32, Vec<u8>, Vec<u8>)> = db
         .untenanted_transaction(move |tx| {
@@ -254,10 +260,24 @@ pub async fn history_for(
                 .context("a harvested leg did not decode")?;
             let Some(opened) = crate::watcher::try_open_leg(seat, catalogue, &leg) else {
                 // Not one of our assets. Not an attribution failure — the
-                // harvest holds only classified settlements, but a settlement in
-                // asset A is legitimately unreadable to asset B's seat.
+                // harvest holds only classified settlements, and a leg that does
+                // not open under our seat is no asset of ours.
                 continue;
             };
+            // ONE ASSET'S HISTORY — the truth per leg (chain chore 6). One seat,
+            // through the catalogue's key indices, opens every asset of ours, so a
+            // leg of another asset OPENS — and is not this account's history in
+            // THIS asset: replayed into this asset's state, the crate refuses it
+            // (*Asset-id mismatch between leg config and account state*). The
+            // scope names the asset by the settlement's row; this names it by the
+            // leg itself, and keeps a settlement's legs of another asset out of
+            // this asset's history whatever the scope admits. (The other half of
+            // a settlement whose legs span two assets — this asset's legs in a
+            // settlement whose row names the other — the row-keyed scope does not
+            // admit at all: see `operations_for`.)
+            if opened.asset_id != on_chain_asset {
+                continue;
+            }
             let role = if opened.sender.encode() == account_encryption_key {
                 Role::Sender
             } else if opened.receiver.encode() == account_encryption_key {
@@ -1382,6 +1402,25 @@ pub async fn resolve_for_proof(
 ///
 /// One definition because two callers need it, and two copies of the scope query
 /// would agree with each other forever.
+///
+/// # One asset's history (chain chore 6)
+///
+/// An account's state is per asset, so its history is too. The scope names the
+/// asset by the settlement's row (`chain_asset_id`), and `history_for` checks
+/// each opened leg against the asset as the chain names it — read here from the
+/// chain asset's own row, so the two can never disagree. Until 11 November the
+/// scope was every settlement the tenant held, and attribution was by party
+/// alone: an investor in two assets had the first's operations replayed into
+/// the second's state, and the crate refused (*Asset-id mismatch between leg
+/// config and account state*, the founder's console at R2a's walk). Every test
+/// before it gave an account one asset, which is why none could see it.
+///
+/// A settlement whose legs span two assets of ours is in scope only for the
+/// asset its row names (the ingest names it after the first leg that opens):
+/// there the per-leg check keeps the other asset's legs out, and for the other
+/// asset the settlement is out of scope. No runner acts on such a settlement
+/// today — each takes the row's one asset for every leg — and the day one does,
+/// the scope must name each leg's asset rather than the row's.
 pub async fn operations_for(
     db: &ChainDb,
     account: &crate::keys::ConfidentialKeys,
@@ -1392,25 +1431,44 @@ pub async fn operations_for(
     is_issuer: bool,
 ) -> Result<Vec<Operation>> {
     // 1 — SCOPE, from our own rows. Which settlements could this account appear
-    //     in at all. Caller-supplied scope is what keeps the assembly from
-    //     sweeping every settlement we hold to answer one account's question.
-    let scope: Vec<[u8; 32]> = db
+    //     in at all: this tenant's, IN THIS ASSET. Caller-supplied scope is what
+    //     keeps the assembly from sweeping every settlement we hold to answer one
+    //     account's question about one asset. And the asset as the chain names
+    //     it, from the same row — one source, never a second argument that could
+    //     name another asset (chain chore 6's review).
+    let (rows, on_chain) = db
         .with_tenant(tenant_id, move |tx| {
             Box::pin(async move {
+                let on_chain: Option<Option<i64>> =
+                    sqlx::query_scalar("select on_chain_asset_id from chain_assets where id = $1")
+                        .bind(chain_asset_id)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .context("read the chain asset's on-chain id")?;
                 let rows: Vec<(Vec<u8>,)> = sqlx::query_as(
                     "select cs.settlement_ref
                        from chain_settlements cs
                        join chain_settlement_legs l
                          on l.tenant_id = cs.tenant_id and l.settlement_id = cs.id
-                      where cs.settlement_ref is not null",
+                      where cs.settlement_ref is not null
+                        and cs.chain_asset_id = $1",
                 )
+                .bind(chain_asset_id)
                 .fetch_all(&mut **tx)
                 .await
                 .context("read the settlements this account could appear in")?;
-                Ok(rows)
+                Ok((rows, on_chain.flatten()))
             })
         })
-        .await?
+        .await?;
+    let Some(on_chain) = on_chain else {
+        anyhow::bail!(
+            "chain asset {chain_asset_id} has no on-chain id — its burst never reached \
+             create_asset, so no settlement of it can have a history to gather"
+        );
+    };
+    let on_chain_asset = crate::widths::asset_id(on_chain)?;
+    let scope: Vec<[u8; 32]> = rows
         .into_iter()
         .filter_map(|(r,)| <[u8; 32]>::try_from(r.as_slice()).ok())
         .collect();
@@ -1423,9 +1481,19 @@ pub async fn operations_for(
         None
     };
 
-    // 3 — THE HISTORY, from the harvest, attributed by decrypted parties.
+    // 3 — THE HISTORY, from the harvest, attributed by decrypted parties and by
+    //     the asset each leg opens to.
     let (_account_key, account_enc) = account.public_key_bytes()?;
-    history_for(db, seat, catalogue, &account_enc, &scope, opening).await
+    history_for(
+        db,
+        seat,
+        catalogue,
+        &account_enc,
+        on_chain_asset,
+        &scope,
+        opening,
+    )
+    .await
 }
 
 /// WRITES THE CACHE, AFTER THE CHAIN HAS SAID YES.
@@ -2684,6 +2752,7 @@ mod tests {
             &seat.inner().enc,
             &catalogue,
             &enc_of(&sender),
+            ASSET,
             &[reference],
             None,
         )
@@ -2706,6 +2775,7 @@ mod tests {
             &seat.inner().enc,
             &catalogue,
             &enc_of(&receiver),
+            ASSET,
             &[reference],
             None,
         )
@@ -2723,6 +2793,7 @@ mod tests {
             &seat.inner().enc,
             &catalogue,
             &enc_of(&stranger),
+            ASSET,
             &[reference],
             None,
         )
@@ -2741,6 +2812,7 @@ mod tests {
             &seat.inner().enc,
             &catalogue,
             &enc_of(&sender),
+            ASSET,
             &[reference],
             Some(Operation::Mint { amount: 5_000 }),
         )
@@ -2893,5 +2965,888 @@ mod tests {
             format!("{err:#}").contains("no pending advance"),
             "and it must say why: {err:#}"
         );
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // CHAIN CHORE 6 — AN ACCOUNT IN TWO ASSETS (the founder's console at R2a's
+    // walk, 11 November 2026). An investor holding one asset could not receive a
+    // second: the account's history was gathered across every asset of the
+    // tenant, so an operation of the first was replayed into the second's state,
+    // and the crate refused — *Asset-id mismatch between leg config and account
+    // state: leg config = 40, account = 41*. Every test above gives an account
+    // one asset, which is why none of them could see it.
+    //
+    // THE NAMESPACE (rule 27): ids `cc6a0000-{n:04}-…`, on-chain asset ids
+    // `9600 + 10n` and `9601 + 10n` — used nowhere else in the crate — for n in
+    // 1 to 5 (`LAST_N`, asserted); accounts and settlement references fresh per
+    // run from a free block a million past the max, a lane of a hundred per n
+    // (`LANE`, asserted), since `chain_events` is append-only and nobody deletes
+    // from it; every other row swept at each test's start and end.
+    // ══════════════════════════════════════════════════════════════════════
+
+    /// Which of the tenant's two assets.
+    #[derive(Clone, Copy, Debug)]
+    enum Which {
+        A,
+        B,
+    }
+
+    /// Each asset's supply — and, for an issuer whose mint is recorded, the
+    /// opening `opening_for` reads from it. TWO FIGURES, so a test can tell which
+    /// asset's mint opened a history (rule 20: the pair that diverges); one figure
+    /// for both would pass an opening read from the wrong asset (the review's 5).
+    fn supply_of(which: Which) -> u64 {
+        match which {
+            Which::A => 5_000,
+            Which::B => 7_000,
+        }
+    }
+
+    /// THE NAMESPACE'S CEILINGS, stated and asserted (rule 27): n in 1 to 5, and a
+    /// settlement's offset under a hundred — the lane each n holds.
+    const LAST_N: u8 = 5;
+    const LANE: i64 = 100;
+
+    /// Every row a two-asset test plants, by its tenant — at its start and again
+    /// at its end, so a green run leaves nothing (the review's 8); a red run's
+    /// rows go at the next start. Broader than the plants (rule 3): the account
+    /// states and evidence a test never writes are swept too.
+    async fn sweep_two_assets(owner: &sqlx::PgPool, tenant: &str) {
+        for t in [
+            "chain_settlement_legs",
+            "chain_settlements",
+            "chain_account_states",
+            "chain_evidence",
+            "chain_assets",
+            "assets",
+            "legal_entities",
+            "tenants",
+        ] {
+            let col = if t == "tenants" { "id" } else { "tenant_id" };
+            sqlx::query(&format!("delete from {t} where {col} = $1::uuid"))
+                .bind(tenant)
+                .execute(owner)
+                .await
+                .unwrap_or_else(|e| panic!("sweep {t}: {e}"));
+        }
+    }
+
+    /// One tenant holding two assets on chain, the platform seat that opens the
+    /// legs of both, and the means to plant settlements in either as the
+    /// harvest records them.
+    struct TwoAssets {
+        owner: sqlx::PgPool,
+        db: ChainDb,
+        tenant: Uuid,
+        /// `(chain_assets.id, its on-chain id)` — asset A's, then B's.
+        a: (Uuid, u32),
+        b: (Uuid, u32),
+        n: u8,
+        block: i64,
+        seat: crate::keys::ConfidentialKeys,
+        catalogue: crate::watcher::SeatCatalogue,
+    }
+
+    async fn two_assets(n: u8) -> Option<TwoAssets> {
+        assert!(
+            (1..=LAST_N).contains(&n),
+            "the two-asset namespace holds n in 1 to {LAST_N} (rule 27): {n}"
+        );
+        let (chain_url, owner_url) = urls()?;
+        crate::warm_dart_parameters();
+        let owner = sqlx::PgPool::connect(&owner_url).await.expect("owner pool");
+        let db = ChainDb::connect(&chain_url)
+            .await
+            .expect("connect as fiamora_chain");
+        let f = |slot: u8| format!("cc6a0000-{n:04}-4000-8000-{slot:012}");
+        let tenant = f(1);
+        sweep_two_assets(&owner, &tenant).await;
+        sqlx::query("insert into tenants (id, name, slug) values ($1::uuid, 'Two Assets Co', $2)")
+            .bind(&tenant)
+            .bind(format!("cc6-two-{n}"))
+            .execute(&owner)
+            .await
+            .expect("tenant");
+        sqlx::query(
+            "insert into legal_entities (id, tenant_id, legal_name, entity_kind, jurisdiction, registration_ref)
+             values ($1::uuid, $2::uuid, 'Two Assets Ltd', 'company', 'GB', $3)",
+        )
+        .bind(f(2))
+        .bind(&tenant)
+        .bind(format!("CC6TWO{n:02}"))
+        .execute(&owner)
+        .await
+        .expect("entity");
+        let mut chain_assets = Vec::new();
+        for (slot, which, name) in [(3u8, Which::A, "A"), (4u8, Which::B, "B")] {
+            let supply = i64::try_from(supply_of(which)).expect("a supply");
+            sqlx::query(
+                "insert into assets (id, tenant_id, legal_entity_id, name, instrument_type, total_supply)
+                 values ($1::uuid, $2::uuid, $3::uuid, $4, 'equity_share', $5)",
+            )
+            .bind(f(slot))
+            .bind(&tenant)
+            .bind(f(2))
+            .bind(format!("Two {name}"))
+            .bind(supply)
+            .execute(&owner)
+            .await
+            .expect("asset");
+            let on_chain = 9600 + 10 * u32::from(n) + u32::from(slot - 3);
+            let id: Uuid = sqlx::query_scalar(
+                "insert into chain_assets (tenant_id, asset_id, code, supply, burst_state, on_chain_asset_id)
+                 values ($1::uuid, $2::uuid, $3, $4, 'complete', $5) returning id",
+            )
+            .bind(&tenant)
+            .bind(f(slot))
+            .bind(format!("ZZCC6{n:02}{name}"))
+            .bind(supply)
+            .bind(i64::from(on_chain))
+            .fetch_one(&owner)
+            .await
+            .expect("chain asset");
+            chain_assets.push((id, on_chain));
+        }
+        // A FREE BLOCK, past every other fixture's (the review's 2). The crate's
+        // fixtures each add a constant to the `max(block_number)` they read —
+        // the interpreter's lanes 1,000 + 300n, its +14,800 and +7,000, this
+        // file's +5,000 — at most about fifteen thousand. Ours adds a million, so
+        // no other fixture's block can meet one of ours whichever read the max
+        // first; and a lane of a hundred per n, so these five never meet.
+        let block: i64 = sqlx::query_scalar(
+            "select coalesce(max(block_number), 0) + 1000000 + $2 * $1 from chain_events",
+        )
+        .bind(i64::from(n))
+        .bind(LANE)
+        .fetch_one(&owner)
+        .await
+        .expect("a free block");
+        let seat = EnvMasterSeed::new(MASTER.into())
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("the platform seat");
+        let (a, b) = (chain_assets[0], chain_assets[1]);
+        // ONE SEAT OPENS BOTH: one key index, and the bounds cover both assets.
+        let catalogue = crate::watcher::SeatCatalogue {
+            key_indices: vec![0],
+            max_asset_id: Some(b.1),
+            supplies: [(a.1, 1_000_000), (b.1, 1_000_000)].into(),
+        };
+        Some(TwoAssets {
+            owner,
+            db,
+            tenant: tenant.parse().expect("a uuid"),
+            a,
+            b,
+            n,
+            block,
+            seat,
+            catalogue,
+        })
+    }
+
+    impl TwoAssets {
+        /// The test's end: its rows swept, so a green run leaves nothing.
+        async fn sweep(&self) {
+            sweep_two_assets(&self.owner, &self.tenant.to_string()).await;
+        }
+
+        fn on_chain(&self, which: Which) -> u32 {
+            match which {
+                Which::A => self.a.1,
+                Which::B => self.b.1,
+            }
+        }
+
+        fn chain_asset(&self, which: Which) -> Uuid {
+            match which {
+                Which::A => self.a.0,
+                Which::B => self.b.0,
+            }
+        }
+
+        /// A fresh account for this run — an investor's or an issuer's.
+        fn account(&self, investor: bool, who: &str) -> crate::keys::ConfidentialKeys {
+            let label = format!("cc6-{who}-{}-{}", self.n, self.block);
+            let label = if investor {
+                crate::keys::DerivationLabel::investor(&label)
+            } else {
+                crate::keys::DerivationLabel::issuer(&label)
+            };
+            EnvMasterSeed::new(MASTER.into())
+                .confidential(&label)
+                .expect("an account")
+        }
+
+        /// The account's registered state in one asset, its leaf in the tree.
+        fn registered(
+            &self,
+            account: &crate::keys::ConfidentialKeys,
+            which: Which,
+            tree: &mut Replica,
+        ) -> AccountAssetState {
+            // AT THIS DOOR, as everywhere that can reach proving (`dart_gate`).
+            crate::warm_dart_parameters();
+            let (state, _) = account
+                .inner()
+                .init_asset_state(self.on_chain(which), 0, &DID)
+                .expect("the registered state");
+            insert_leaf(tree, &state);
+            state
+        }
+
+        /// An issuer's registered and minted states in one asset, both leaves in
+        /// the tree — as the live replica holds them before the first send.
+        fn minted(&self, issuer: &crate::keys::ConfidentialKeys, which: Which, tree: &mut Replica) {
+            self.registered(issuer, which, tree);
+            let after = replay(
+                issuer,
+                &DID,
+                self.on_chain(which),
+                tree,
+                &[Operation::Mint {
+                    amount: supply_of(which),
+                }],
+            )
+            .expect("the mint folds");
+            insert_leaf(tree, &after);
+        }
+
+        /// The mint landed: its evidence row is what opens an issuer's history
+        /// (ruling 28).
+        async fn mint_recorded(&self, which: Which) {
+            let mut extrinsic = vec![0xc6, self.n, which as u8];
+            extrinsic.extend_from_slice(&self.block.to_be_bytes());
+            sqlx::query(
+                "insert into chain_evidence
+                     (tenant_id, chain_asset_id, step, extrinsic_hash, block_number, block_hash,
+                      events, observed_at)
+                 values ($1, $2, 'mint_asset', $3, 1, decode('cd', 'hex'), 'MintAsset', now())",
+            )
+            .bind(self.tenant)
+            .bind(self.chain_asset(which))
+            .bind(extrinsic)
+            .execute(&self.owner)
+            .await
+            .expect("the mint's evidence");
+        }
+
+        /// A harvested event, which must be new: a silent `on conflict` would be
+        /// another test's row standing in for this one's.
+        async fn plant(
+            &self,
+            block: i64,
+            index: i32,
+            kind: &str,
+            reference: [u8; 32],
+            leg: Option<i32>,
+            body: Vec<u8>,
+        ) {
+            let done = sqlx::query(
+                "insert into chain_events
+                     (block_number, event_index, kind, settlement_ref, leg_id, payload)
+                 values ($1, $2, $3, $4, $5, $6) on conflict do nothing",
+            )
+            .bind(block)
+            .bind(index)
+            .bind(kind)
+            .bind(reference.to_vec())
+            .bind(leg)
+            .bind(body)
+            .execute(&self.owner)
+            .await
+            .expect("plant a harvested event");
+            assert_eq!(
+                done.rows_affected(),
+                1,
+                "a harvested event met one already planted at block {block} — the namespace is not free (rule 27)"
+            );
+        }
+
+        /// A settlement of one leg in one asset, `offset` blocks after this run's
+        /// first: its harvested `SettlementCreated` with the leg encrypted to the
+        /// seat, the per-leg events named, and its row and leg under the tenant
+        /// (external and pending — the scope reads no more). Returns the leg as an
+        /// operation acts on it: its reference, its index and its ciphertext.
+        #[allow(clippy::too_many_arguments)]
+        async fn settle(
+            &self,
+            which: Which,
+            offset: i64,
+            sender: &crate::keys::ConfidentialKeys,
+            receiver: &crate::keys::ConfidentialKeys,
+            amount: u64,
+            kinds: &[&str],
+        ) -> LegOperand {
+            let encrypted = self.encrypt(which, sender, receiver, amount);
+            let (block, reference) = self.reference(offset);
+            self.created(block, reference, std::slice::from_ref(&encrypted))
+                .await;
+            for (i, kind) in kinds.iter().enumerate() {
+                let index = i32::try_from(i + 1).expect("a small index");
+                self.plant(block, index, kind, reference, Some(0), vec![70, 8])
+                    .await;
+            }
+            self.row(which, reference, amount).await;
+            LegOperand {
+                settlement_ref: reference,
+                leg_id: 0,
+                encrypted,
+            }
+        }
+
+        /// ONE SETTLEMENT, TWO LEGS IN TWO ASSETS — leg 0 in A, leg 1 in B, the
+        /// same two parties on each (the review's 6). The case the per-leg check
+        /// exists for: one `SettlementCreated`, so one reference for both legs,
+        /// and only the leg's own asset tells them apart. Each leg's events are
+        /// planted under its own leg id; no row is planted, since `history_for`
+        /// is handed its scope and this settlement is read through it alone.
+        /// Returns the reference.
+        async fn settle_across(
+            &self,
+            offset: i64,
+            sender: &crate::keys::ConfidentialKeys,
+            receiver: &crate::keys::ConfidentialKeys,
+            kinds: &[&str],
+        ) -> [u8; 32] {
+            let legs = [
+                self.encrypt(Which::A, sender, receiver, 60),
+                self.encrypt(Which::B, sender, receiver, 70),
+            ];
+            let (block, reference) = self.reference(offset);
+            self.created(block, reference, &legs).await;
+            let mut index = 1;
+            for leg in 0..2 {
+                for kind in kinds {
+                    self.plant(block, index, kind, reference, Some(leg), vec![70, 8])
+                        .await;
+                    index += 1;
+                }
+            }
+            reference
+        }
+
+        /// A leg in one asset, encrypted to the seat, as encoded bytes.
+        fn encrypt(
+            &self,
+            which: Which,
+            sender: &crate::keys::ConfidentialKeys,
+            receiver: &crate::keys::ConfidentialKeys,
+            amount: u64,
+        ) -> Vec<u8> {
+            let asset = self.on_chain(which);
+            let p = self.seat.inner().public_keys();
+            let state = polymesh_dart::AssetState::new::<polymesh_dart::PolymeshLimits>(
+                asset,
+                &[(p.acct, p.enc)],
+                &[p.enc],
+            )
+            .expect("the asset's keys");
+            let (enc_keys, med_keys) = state
+                .get_encryption_and_mediator_keys()
+                .expect("encryption and mediator keys");
+            let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+            // THE LEG NAMES ITS ASSET, as the platform's own legs do (ruling 22,
+            // `burst.rs`' `reveal_asset_id`). Hidden, the crate cannot compare the
+            // leg's asset with the account's, and the misattribution passes the
+            // first fold to fail one later, at the tree, as `LeafNotFound` — not
+            // the founder's line. The first draft of these tests hid it, and met
+            // exactly that.
+            let config = polymesh_dart::LegConfig {
+                reveal_asset_id: true,
+                ..Default::default()
+            };
+            let (_, encrypted, _) = polymesh_dart::Leg::new(
+                sender.inner().public_keys().enc,
+                receiver.inner().public_keys().enc,
+                asset,
+                amount,
+            )
+            .expect("a leg")
+            .encrypt(&mut rng, config.into(), enc_keys, med_keys, Vec::new())
+            .expect("encrypt the leg");
+            encrypted.encode()
+        }
+
+        /// THE HARVESTED `SettlementCreated`, in the shape the watcher records:
+        /// the reference, then the legs, each already encoded.
+        async fn created(&self, block: i64, reference: [u8; 32], legs: &[Vec<u8>]) {
+            let mut fields = reference.to_vec();
+            fields.push(0);
+            fields.extend_from_slice(&7u32.encode());
+            fields.extend_from_slice(
+                &codec::Compact(u32::try_from(legs.len()).expect("a few legs")).encode(),
+            );
+            for leg in legs {
+                fields.extend_from_slice(leg);
+            }
+            let mut payload = vec![70u8, 7];
+            payload.extend_from_slice(&fields);
+            self.plant(
+                block,
+                0,
+                "ConfidentialAssets.SettlementCreated",
+                reference,
+                None,
+                payload,
+            )
+            .await;
+        }
+
+        /// A settlement's block and reference, `offset` blocks after this run's
+        /// first — the test's number and the block in it, so no two runs or tests
+        /// share one.
+        fn reference(&self, offset: i64) -> (i64, [u8; 32]) {
+            assert!(
+                (0..LANE).contains(&offset),
+                "a settlement's offset stays inside its test's lane of {LANE} (rule 27): {offset}"
+            );
+            let block = self.block + offset;
+            let mut reference = [0u8; 32];
+            reference[0] = 0xc6;
+            reference[1] = self.n;
+            reference[2] = u8::try_from(offset).expect("a small offset");
+            reference[24..32].copy_from_slice(&block.to_be_bytes());
+            (block, reference)
+        }
+
+        /// A settlement's row and its one leg under the tenant, in one asset —
+        /// external and pending: the scope reads no more.
+        async fn row(&self, which: Which, reference: [u8; 32], amount: u64) {
+            let id: Uuid = sqlx::query_scalar(
+                "insert into chain_settlements (tenant_id, origin, settlement_ref, domain_state, chain_asset_id)
+                 values ($1, 'external', $2, 'pending', $3) returning id",
+            )
+            .bind(self.tenant)
+            .bind(reference.to_vec())
+            .bind(self.chain_asset(which))
+            .fetch_one(&self.owner)
+            .await
+            .expect("the settlement's row");
+            sqlx::query(
+                "insert into chain_settlement_legs
+                     (tenant_id, settlement_id, leg_id, sender_account_key, receiver_account_key,
+                      amount, sender_status, receiver_status, mediator_status)
+                 values ($1, $2, 0, decode(repeat('a2', 32), 'hex'), decode(repeat('b3', 32), 'hex'),
+                         $3, 'pending', 'pending', 'pending')",
+            )
+            .bind(self.tenant)
+            .bind(id)
+            .bind(i64::try_from(amount).expect("an amount"))
+            .execute(&self.owner)
+            .await
+            .expect("the settlement's leg");
+        }
+
+        /// A settlement in one asset whose harvested `SettlementCreated` does not
+        /// decode — its row and leg as any other's, its payload no event.
+        async fn unreadable(&self, which: Which, offset: i64) {
+            let (block, reference) = self.reference(offset);
+            self.plant(
+                block,
+                0,
+                "ConfidentialAssets.SettlementCreated",
+                reference,
+                None,
+                vec![70, 7, 0xde, 0xad],
+            )
+            .await;
+            self.row(which, reference, 1).await;
+        }
+
+        /// `operations_for` as the prover and the reader call it, for one asset.
+        async fn ops(
+            &self,
+            which: Which,
+            account: &crate::keys::ConfidentialKeys,
+            is_issuer: bool,
+        ) -> Vec<Operation> {
+            operations_for(
+                &self.db,
+                account,
+                &self.seat.inner().enc,
+                &self.catalogue,
+                self.tenant,
+                self.chain_asset(which),
+                is_issuer,
+            )
+            .await
+            .expect("the recorded history reads")
+        }
+    }
+
+    /// The settlement each operation acted on — `None` for the mint, which acts
+    /// on none.
+    fn refs(ops: &[Operation]) -> Vec<Option<[u8; 32]>> {
+        legs(ops)
+            .into_iter()
+            .map(|leg| leg.map(|(reference, _)| reference))
+            .collect()
+    }
+
+    /// The leg each operation acted on, by its settlement and its leg id — `None`
+    /// for the mint.
+    fn legs(ops: &[Operation]) -> Vec<Option<([u8; 32], u8)>> {
+        ops.iter()
+            .map(|op| match op {
+                Operation::Mint { .. } => None,
+                Operation::SenderAffirmation { leg, .. }
+                | Operation::ReceiverAffirmation { leg }
+                | Operation::ReceiverClaim { leg, .. }
+                | Operation::SenderRevert { leg, .. }
+                | Operation::ReceiverRevert { leg }
+                | Operation::SenderCounterUpdate { leg }
+                | Operation::InstantSenderAffirmation { leg, .. }
+                | Operation::InstantReceiverAffirmation { leg, .. } => {
+                    Some((leg.settlement_ref, leg.leg_id))
+                }
+            })
+            .collect()
+    }
+
+    /// THE INVESTOR — Tom's case. A receiver in a settlement of asset A, then in
+    /// one of asset B. B's history must be B's: on `ef22415` it held A's
+    /// affirmation first, and the fold refused it at operation 0 with the
+    /// crate's own words, the founder's console line. A's history must be A's.
+    #[tokio::test]
+    async fn an_investor_in_two_assets_has_one_history_in_each() {
+        let Some(w) = two_assets(1).await else {
+            return;
+        };
+        let issuer = w.account(false, "issuer");
+        let tom = w.account(true, "tom");
+        // A FIRST, THEN B — chain order, as Tom bought Walkthrough Ordinaries
+        // before Riverside Loan Notes.
+        let in_a = w
+            .settle(
+                Which::A,
+                0,
+                &issuer,
+                &tom,
+                600,
+                &["ConfidentialAssets.ReceiverAffirmed"],
+            )
+            .await;
+        let in_b = w
+            .settle(
+                Which::B,
+                1,
+                &issuer,
+                &tom,
+                170,
+                &["ConfidentialAssets.ReceiverAffirmed"],
+            )
+            .await;
+        let mut tree = Replica::new(1).expect("an account tree");
+        w.registered(&tom, Which::A, &mut tree);
+        w.registered(&tom, Which::B, &mut tree);
+
+        // B'S HISTORY FOLDS INTO B'S STATE — the receiver's job on its next attempt.
+        let in_b_ops = w.ops(Which::B, &tom, false).await;
+        replay(&tom, &DID, w.on_chain(Which::B), &tree, &in_b_ops)
+            .expect("B's recorded history folds into B's state");
+        assert_eq!(
+            refs(&in_b_ops),
+            vec![Some(in_b.settlement_ref)],
+            "B's history holds B's affirmation alone — not A's, harvested before it"
+        );
+        let in_a_ops = w.ops(Which::A, &tom, false).await;
+        replay(&tom, &DID, w.on_chain(Which::A), &tree, &in_a_ops).expect("and A's into A's");
+        assert_eq!(
+            refs(&in_a_ops),
+            vec![Some(in_a.settlement_ref)],
+            "A's history holds A's affirmation alone — not B's, harvested since"
+        );
+
+        // THE FOUNDER'S LINE, PINNED BY ITS TEXT: an operation of A folded into
+        // B's state is what the crate refuses — the guard that caught this.
+        let refused = replay(&tom, &DID, w.on_chain(Which::B), &tree, &in_a_ops)
+            .expect_err("an operation of asset A, folded into asset B's state");
+        assert!(
+            format!("{refused:#}")
+                .contains("Asset-id mismatch between leg config and account state"),
+            "the crate's own refusal, as the founder's console read it: {refused:#}"
+        );
+        w.sweep().await;
+    }
+
+    /// THE ISSUER'S MIRROR — the sender's side. One issuer account sends in
+    /// asset A, then in asset B. B's history is B's mint, then B's affirmation,
+    /// and its fold sends from B's supply alone.
+    #[tokio::test]
+    async fn an_issuer_in_two_assets_sends_in_each_from_its_own_history() {
+        let Some(w) = two_assets(2).await else {
+            return;
+        };
+        let issuer = w.account(false, "issuer");
+        let investor = w.account(true, "investor");
+        w.mint_recorded(Which::A).await;
+        w.mint_recorded(Which::B).await;
+        w.settle(
+            Which::A,
+            0,
+            &issuer,
+            &investor,
+            600,
+            &["ConfidentialAssets.SenderAffirmed"],
+        )
+        .await;
+        let in_b = w
+            .settle(
+                Which::B,
+                1,
+                &issuer,
+                &investor,
+                170,
+                &["ConfidentialAssets.SenderAffirmed"],
+            )
+            .await;
+        let mut tree = Replica::new(1).expect("an account tree");
+        w.minted(&issuer, Which::A, &mut tree);
+        w.minted(&issuer, Which::B, &mut tree);
+
+        let in_b_ops = w.ops(Which::B, &issuer, true).await;
+        // B'S OWN MINT, FIRST: B's supply is not A's, so an opening read from A
+        // shows here, by name, before the fold could fail on it as a stray leaf.
+        assert_eq!(
+            in_b_ops.first(),
+            Some(&Operation::Mint {
+                amount: supply_of(Which::B)
+            }),
+            "B's history opens with B's mint"
+        );
+        let state = replay(&issuer, &DID, w.on_chain(Which::B), &tree, &in_b_ops)
+            .expect("B's recorded history folds into B's state");
+        assert_eq!(
+            refs(&in_b_ops),
+            vec![None, Some(in_b.settlement_ref)],
+            "B's mint, then B's affirmation — not A's, harvested before it"
+        );
+        assert_eq!(
+            (state.current_state.balance, state.current_state.counter),
+            (supply_of(Which::B) - 170, 1),
+            "B's balance is B's supply less B's send"
+        );
+        w.sweep().await;
+    }
+
+    /// THE READER'S PATH — `chain.rs`' `sender_state` on an absent cache, its
+    /// shape exactly: `operations_for` as an issuer, `replay` in memory with the
+    /// on-chain id read from the chain asset's row. The holdings of asset A, read
+    /// after the account has since sent in asset B.
+    #[tokio::test]
+    async fn a_reader_reads_the_first_asset_after_the_account_acted_in_a_second() {
+        let Some(w) = two_assets(3).await else {
+            return;
+        };
+        let issuer = w.account(false, "issuer");
+        let investor = w.account(true, "investor");
+        w.mint_recorded(Which::A).await;
+        w.mint_recorded(Which::B).await;
+        let in_a = w
+            .settle(
+                Which::A,
+                0,
+                &issuer,
+                &investor,
+                600,
+                &["ConfidentialAssets.SenderAffirmed"],
+            )
+            .await;
+        w.settle(
+            Which::B,
+            1,
+            &issuer,
+            &investor,
+            170,
+            &["ConfidentialAssets.SenderAffirmed"],
+        )
+        .await;
+        let mut tree = Replica::new(1).expect("an account tree");
+        w.minted(&issuer, Which::A, &mut tree);
+        w.minted(&issuer, Which::B, &mut tree);
+        // AND THE LEAF A'S SEND LEFT, as the chain's tree holds it: the reader
+        // reads the state the account is in, after everything it did in A.
+        let sent = replay(
+            &issuer,
+            &DID,
+            w.on_chain(Which::A),
+            &tree,
+            &[
+                Operation::Mint {
+                    amount: supply_of(Which::A),
+                },
+                Operation::SenderAffirmation {
+                    leg: in_a.clone(),
+                    amount: 600,
+                },
+            ],
+        )
+        .expect("A's mint and send fold");
+        insert_leaf(&mut tree, &sent);
+
+        // THE ON-CHAIN ID FROM THE ROW, as the reader reads it.
+        let on_chain: i64 =
+            sqlx::query_scalar("select on_chain_asset_id from chain_assets where id = $1")
+                .bind(w.chain_asset(Which::A))
+                .fetch_one(&w.owner)
+                .await
+                .expect("the chain asset's row");
+        let on_chain = crate::widths::asset_id(on_chain).expect("an asset id");
+
+        let ops = w.ops(Which::A, &issuer, true).await;
+        let state = replay(&issuer, &DID, on_chain, &tree, &ops)
+            .expect("A's holdings read after the account acted in B");
+        assert_eq!(
+            refs(&ops),
+            vec![None, Some(in_a.settlement_ref)],
+            "A's mint, then A's affirmation — not B's, harvested since"
+        );
+        assert_eq!(
+            (state.current_state.balance, state.current_state.counter),
+            (supply_of(Which::A) - 600, 1),
+            "A's balance is A's supply less A's send"
+        );
+        w.sweep().await;
+    }
+
+    /// THE TRUTH PER LEG — `history_for`'s own check, proven alone. Handed a
+    /// scope holding a settlement of each asset, it returns the asking asset's
+    /// legs only; and handed ONE settlement whose two legs are in two assets —
+    /// the ingest records every leg that opens, so such a settlement has one
+    /// reference for both — it returns the asking asset's leg of it, by its leg
+    /// id (the review's 6). One seat opens both assets, so opening is no test of
+    /// the asset; the leg's own `asset_id` is. The scope's predicate cannot do
+    /// this, which is why both are kept: with the check dropped and the predicate
+    /// in place, the three tests above stay green and this one alone goes red.
+    /// (Through `operations_for`, the two-leg settlement is in scope only for the
+    /// asset its row names — the half no runner reaches today; see there.)
+    #[tokio::test]
+    async fn a_leg_of_another_asset_opens_and_is_not_this_assets_history() {
+        let Some(w) = two_assets(4).await else {
+            return;
+        };
+        let issuer = w.account(false, "issuer");
+        let tom = w.account(true, "tom");
+        let in_a = w
+            .settle(
+                Which::A,
+                0,
+                &issuer,
+                &tom,
+                600,
+                &["ConfidentialAssets.ReceiverAffirmed"],
+            )
+            .await;
+        let in_b = w
+            .settle(
+                Which::B,
+                1,
+                &issuer,
+                &tom,
+                170,
+                &["ConfidentialAssets.ReceiverAffirmed"],
+            )
+            .await;
+        // THE ACCOUNT'S KEY AS `operations_for` READS IT.
+        let (_, enc) = tom.public_key_bytes().expect("the account's keys");
+        let both = [in_a.settlement_ref, in_b.settlement_ref];
+        for (which, own) in [(Which::B, &in_b), (Which::A, &in_a)] {
+            let ops = history_for(
+                &w.db,
+                &w.seat.inner().enc,
+                &w.catalogue,
+                &enc,
+                w.on_chain(which),
+                &both,
+                None,
+            )
+            .await
+            .expect("the history reads");
+            assert_eq!(
+                refs(&ops),
+                vec![Some(own.settlement_ref)],
+                "asset {which:?}'s history, from a scope holding both assets' settlements, \
+                 holds its own leg alone"
+            );
+        }
+
+        // ONE SETTLEMENT, A LEG IN EACH ASSET — leg 0 in A, leg 1 in B.
+        let across = w
+            .settle_across(2, &issuer, &tom, &["ConfidentialAssets.ReceiverAffirmed"])
+            .await;
+        for (which, leg) in [(Which::B, 1u8), (Which::A, 0u8)] {
+            let ops = history_for(
+                &w.db,
+                &w.seat.inner().enc,
+                &w.catalogue,
+                &enc,
+                w.on_chain(which),
+                &[across],
+                None,
+            )
+            .await
+            .expect("the history reads");
+            assert_eq!(
+                legs(&ops),
+                vec![Some((across, leg))],
+                "asset {which:?}'s history, from one settlement with a leg in each asset, \
+                 holds its own leg — leg {leg} — alone"
+            );
+        }
+        w.sweep().await;
+    }
+
+    /// THE SCOPE NAMES THE ASSET — its own predicate, proven alone. An
+    /// undecodable `SettlementCreated` in a settlement of asset A is A's to
+    /// refuse: B's history reads as if it were not there. While the scope was the
+    /// tenant's every settlement, one unreadable payload anywhere in the tenant
+    /// broke the history of every account of the tenant, in every asset — the
+    /// failure the scope was written to contain (`history_for`'s own reason). The per-leg check cannot do this: an
+    /// undecodable payload never reaches a leg. With the predicate dropped and the
+    /// check in place, the three tests above stay green and this one goes red.
+    #[tokio::test]
+    async fn an_unreadable_settlement_in_one_asset_leaves_anothers_history_readable() {
+        let Some(w) = two_assets(5).await else {
+            return;
+        };
+        let issuer = w.account(false, "issuer");
+        let tom = w.account(true, "tom");
+        w.unreadable(Which::A, 0).await;
+        let in_b = w
+            .settle(
+                Which::B,
+                1,
+                &issuer,
+                &tom,
+                170,
+                &["ConfidentialAssets.ReceiverAffirmed"],
+            )
+            .await;
+        let mut tree = Replica::new(1).expect("an account tree");
+        w.registered(&tom, Which::B, &mut tree);
+
+        let in_b_ops = w.ops(Which::B, &tom, false).await;
+        assert_eq!(
+            refs(&in_b_ops),
+            vec![Some(in_b.settlement_ref)],
+            "B's history is B's, A's unreadable settlement outside its scope"
+        );
+        replay(&tom, &DID, w.on_chain(Which::B), &tree, &in_b_ops)
+            .expect("and it folds into B's state");
+
+        // A'S OWN HISTORY STILL REFUSES IT: within the scope, a fact we hold and
+        // cannot read is not one we may skip.
+        operations_for(
+            &w.db,
+            &tom,
+            &w.seat.inner().enc,
+            &w.catalogue,
+            w.tenant,
+            w.chain_asset(Which::A),
+            false,
+        )
+        .await
+        .expect_err("A's own unreadable settlement, in A's scope");
+        w.sweep().await;
     }
 }

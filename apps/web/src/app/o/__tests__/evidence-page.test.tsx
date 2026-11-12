@@ -281,7 +281,8 @@ describe("desk chore 7 — the evidence page: the gate, the head, the burst, the
         ENTITY.cinecity, TENANT.abc, ENTITY_NAME.cinecity,
       ],
     );
-    // THE DECOY FIRST, so a heap read meets it before B.
+    // THE DECOY FIRST, planted before B — though nothing here relies on the heap's order: the decoys' test asks what
+    // stands under the tenant, never which row comes first (chain chore 6).
     for (const [assetId, tenantId, entityId, name, supply] of [
       [ASSET.decoy, TENANT.halford, ENTITY.riverside, ASSET_NAME.decoy, 1000],
       [ASSET.b, TENANT.halford, ENTITY.walkthrough, ASSET_NAME.b, 5000],
@@ -598,15 +599,30 @@ describe("desk chore 7 — the evidence page: the gate, the head, the burst, the
     expect(anchors(onChain as string)).toContainEqual([evidenceUrl(SLUG.halford, ASSET.b), ON_CHAIN_WORDS.evidence]);
   });
 
-  it("the decoys would win an unordered pick — so the reads' own conditions are what keep them out (rule 16)", async () => {
-    // THE HEAP'S FIRST ROW — what a scan, by the table or by its tenant index, meets first among equal keys.
-    const { rows: asset } = await owner.query(`select id from chain_assets where tenant_id = $1 order by ctid limit 1`, [TENANT.halford]);
-    expect(asset[0]?.id, "an unfiltered chain-asset pick lands on the decoy").toBe(CHAIN.decoy);
-    const { rows: account } = await owner.query(`select legal_entity_id from chain_issuer_accounts where tenant_id = $1 order by ctid limit 1`, [TENANT.halford]);
-    expect(account[0]?.legal_entity_id, "an unfiltered issuer-account pick lands on the decoy's entity").toBe(ENTITY.riverside);
-    const { rows: seat } = await owner.query(`select chain_asset_id from chain_asset_seats where tenant_id = $1 order by ctid limit 1`, [TENANT.halford]);
-    expect(seat[0]?.chain_asset_id, "an unfiltered seat pick lands on the decoy's").toBe(CHAIN.decoy);
-    const { rows: evidence } = await owner.query(`select chain_asset_id from chain_evidence where tenant_id = $1 order by ctid limit 1`, [TENANT.halford]);
-    expect(evidence[0]?.chain_asset_id, "an unfiltered evidence pick lands on the decoy's").toBe(CHAIN.decoy);
+  it("the decoys would reach a read that kept the tenant alone — so the reads' own conditions are what keep them out (rule 16)", async () => {
+    // FREE OF THE HEAP'S ORDER (chain chore 6; its order's addendum 1, C). This asked `order by ctid limit 1` — which
+    // row the heap gives first — and Postgres promises no such order once another file's sweep has freed space in an
+    // earlier page: it failed at R2a's commit 7 gate and on main's push run 43109636006, the decoy's row second. What
+    // the test is FOR is that each decoy is potent: under the tenant alone, the decoy's rows stand beside this asset's,
+    // so a read that dropped its own condition would reach the decoy. That is asked of the set, never of an order.
+    const holds = async (table: string, column: string, decoy: string, own: string) => {
+      const { rows } = await owner.query(`select ${column}::text as v from ${table} where tenant_id = $1`, [TENANT.halford]);
+      const under = new Set(rows.map((row) => String(row.v)));
+      return { decoy: under.has(decoy), own: under.has(own) };
+    };
+    expect(
+      {
+        chain_assets: await holds("chain_assets", "id", CHAIN.decoy, CHAIN.b),
+        chain_issuer_accounts: await holds("chain_issuer_accounts", "legal_entity_id", ENTITY.riverside, ENTITY.walkthrough),
+        chain_asset_seats: await holds("chain_asset_seats", "chain_asset_id", CHAIN.decoy, CHAIN.b),
+        chain_evidence: await holds("chain_evidence", "chain_asset_id", CHAIN.decoy, CHAIN.b),
+      },
+      "under the tenant alone, each table holds the decoy's rows beside this asset's",
+    ).toEqual({
+      chain_assets: { decoy: true, own: true },
+      chain_issuer_accounts: { decoy: true, own: true },
+      chain_asset_seats: { decoy: true, own: true },
+      chain_evidence: { decoy: true, own: true },
+    });
   });
 });
