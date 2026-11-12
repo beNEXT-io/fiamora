@@ -16,26 +16,34 @@ path = "src/main.rs"
 # linked into `apps/web`. The obligation attaches on distribution; the boundary
 # is the socket, and nothing in `apps/web` imports from here.
 #
-# PINNED BY SHA, NOT BY BRANCH (C59). The deployed testnet verifier matches
-# branch `dart-v0.1.0`, confirmed with the Confidential Assets team on 23 Aug —
-# so that is what we build against, by its commit rather than its branch name,
-# because a branch moves and a moving prover against a fixed verifier is the bug
-# SPIKE-0001 already paid for. Pinning to main @ 175cbcfce1c4 produced
-# `InvalidProof` against the deployed verifier, and four hypotheses were
-# eliminated before version skew turned out to be the answer.
+# PINNED BY SHA, NOT BY BRANCH (C59). The prover is the verifier's own
+# revision, named by its commit rather than its branch, because a branch moves
+# and a moving prover against a fixed verifier is the bug SPIKE-0001 already
+# paid for. Pinning to main @ 175cbcfce1c4 produced `InvalidProof` against the
+# deployed verifier, and four hypotheses were eliminated before version skew
+# turned out to be the answer.
 #
-# dart-v0.1.0: bbfb31e3b1edacb860ba87d5862437b67aac391a ("Dart v0.1.0") was the
-# pin from SPIKE-0001 to PR 10; 76f766f732fbf290525fce663487d3c7fcc910c8 ("Add
-# is_party method", 16 Sep 2026) since PR 11 (R1) — the testnet runtime v8.1.2
-# pins 9df3109 on the same branch, and 76f766f is that commit plus two
-# wrapper-API commits (is_party, asset_id, max_amount) with nothing under
-# dart-bp/ changed, so the leg and proof formats are the verifier's.
+# dart-v1.0.0: 406b8349e9cffeaaa48b854573f62286d6b37b7c ("Separate bound for
+# keys in distribution proof (#28)", 6 Nov 2026) since chain chore 7 — the
+# revision Polymesh v8.2.0 (spec 8002000) pins in its own Cargo.lock at
+# develop 5a69307 (PolymeshAssociation/Polymesh#2012, merged 11 Nov 2026), and
+# confirmed with the Confidential Assets team on 10 November 2026 as what
+# v8.2.0 pins. It does not descend from the v0.1.0 line below: the two
+# branches forked at c9dc01d.
+#
+# dart-v0.1.0 before it: bbfb31e3b1edacb860ba87d5862437b67aac391a ("Dart
+# v0.1.0") from SPIKE-0001 to PR 10, then 76f766f732fbf290525fce663487d3c7fcc910c8
+# ("Add is_party method") from PR 11 (R1) to chain chore 6, while testnet ran
+# v8.1.x, whose runtimes pinned 9df3109 on that branch.
 #
 # The workspace root's `[patch.crates-io]` block is the other half of this pin
-# and is not optional — see the comment there.
-polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", rev = "76f766f732fbf290525fce663487d3c7fcc910c8", features = [
+# and is not optional — see the comment there. `host_proofs` is named because
+# v1.0.0 puts every proof behind it; it is a default feature, named because we
+# rely on it.
+polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", rev = "406b8349e9cffeaaa48b854573f62286d6b37b7c", features = [
   "std",
   "backend_bp",
+  "host_proofs",
   "serde",
 ] }
 
