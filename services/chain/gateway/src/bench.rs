@@ -229,7 +229,13 @@ pub fn warm_up() -> Result<()> {
     let leg = bench_leg(1, false)?;
     let (opened, _) = leg
         .encrypted
-        .try_decrypt_with_key(&leg.seat.inner().enc, Some(0), Some(BENCH_ASSET_ID), None)
+        .try_decrypt_with_key(
+            &leg.seat.inner().enc,
+            Some(0),
+            None,
+            Some(BENCH_ASSET_ID),
+            None,
+        )
         .map_err(|e| anyhow::anyhow!("the warm-up decryption failed: {e:?}"))?;
     anyhow::ensure!(
         opened.amount == 1,
@@ -268,7 +274,7 @@ pub fn run() -> Result<()> {
         // EACH VANTAGE MUST OPEN THE LEG TO THE AMOUNT before its time counts:
         // a timing of a failed decryption is a timing of nothing.
         let (opened, _) = encrypted
-            .try_decrypt_with_key(&seat.inner().enc, Some(0), Some(BENCH_ASSET_ID), None)
+            .try_decrypt_with_key(&seat.inner().enc, Some(0), None, Some(BENCH_ASSET_ID), None)
             .map_err(|e| anyhow::anyhow!("the mediator cannot open a leg of {amount}: {e:?}"))?;
         anyhow::ensure!(
             opened.amount == amount,
@@ -294,7 +300,13 @@ pub fn run() -> Result<()> {
 
         let n = iterations_for(amount);
         let mediator = time(n, || {
-            encrypted.try_decrypt_with_key(&seat.inner().enc, Some(0), Some(BENCH_ASSET_ID), None)
+            encrypted.try_decrypt_with_key(
+                &seat.inner().enc,
+                Some(0),
+                None,
+                Some(BENCH_ASSET_ID),
+                None,
+            )
         });
         let sender_t = time(n, || encrypted.decrypt(LegRole::sender(), sender.inner()));
         let receiver_t = time(n, || {

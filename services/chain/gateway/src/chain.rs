@@ -2457,15 +2457,25 @@ pub async fn read_asset_back(api: &Api, asset_id: u32) -> Result<AssetReadback> 
         .context("read ConfidentialAssets::Keys")?
         .with_context(|| format!("the chain has no key set for asset {asset_id}"))?;
 
-    // The seats, as the CHAIN holds them. `mediators` is a map of account key →
-    // key_index; `auditors` is a set of encryption keys. One key commonly holds
-    // both roles at one index, costing one slot rather than two — so the seats
-    // are assembled by index and the roles are flags on the slot.
+    // The seats, as the CHAIN holds them. One key commonly holds both roles at
+    // one index, costing one slot rather than two — so the seats are assembled
+    // by index and the roles are flags on the slot.
+    //
+    // SINCE 8002000 (DART v1.0.0, chain chore 7) `mediators` is a SET of
+    // affirmation keys, where it was a map of affirmation key → encryption-key
+    // index (`polymesh-dart@406b834` `src/bp/asset.rs` 110–116; the upgrade's
+    // migration converts each asset's legacy keys). A mediator's index is now its
+    // POSITION in that set — the `key_index` a revealed leg's affirmation names
+    // (`src/bp/leg/proofs.rs` 121–128) — and the chain no longer records which
+    // encryption key it holds. So the slot pairs the mediator at position n with
+    // the encryption key at position n: exact for every asset of ours, which
+    // `create_asset` registers with one platform seat holding both roles at 0,
+    // and only the chain's sort order for an asset with several.
     let mut seats: std::collections::BTreeMap<i16, crate::reconcile::Seat> =
         std::collections::BTreeMap::new();
 
-    for (account_key, key_index) in keys.mediators.iter() {
-        let index = i16::from(*key_index);
+    for (position, account_key) in keys.mediators.iter().enumerate() {
+        let index = i16::try_from(position).unwrap_or(i16::MAX);
         let entry = seats
             .entry(index)
             .or_insert_with(|| crate::reconcile::Seat {
@@ -6092,12 +6102,15 @@ async fn run_affirm_job(
                 crate::burst::submit_sender_affirmation(&mut ctx, proof).await?
             }
             AffirmSide::Receiver => {
-                // NO AMOUNT. `ReceiverAffirmationProof` proves against what the
-                // leg carries rather than a figure we supply — see its builder.
+                // THE LEG'S OWN AMOUNT, since v1.0.0: the proof ties it to what
+                // the leg carries, so it is the order's figure or nothing proves
+                // — see its builder. The balance does not move.
+                let tokens = crate::widths::tokens(amount)?;
                 let proof = crate::burst::build_receiver_affirmation(
                     &ctx.subject_keys,
                     &leg_ref,
                     &leg,
+                    tokens,
                     &mut resolved.state,
                     &tree,
                 )?;
@@ -6450,10 +6463,12 @@ async fn custody_act(
                 crate::burst::submit_receiver_claim(&mut ctx, proof).await?
             }
             CustodyAct::CounterUpdate => {
+                let tokens = crate::widths::tokens(amount)?;
                 let proof = crate::burst::build_sender_counter_update(
                     &ctx.subject_keys,
                     &leg_ref,
                     &leg,
+                    tokens,
                     &mut resolved.state,
                     &tree,
                 )?;
@@ -6754,15 +6769,15 @@ async fn run_revert_job(
                 crate::burst::submit_sender_revert(&mut ctx, proof).await?
             }
             AffirmSide::Receiver => {
-                // WITHOUT ONE: the receiver never held the tokens, so there is
-                // no balance to put back and only the counter comes down
-                // (`no_balance!`). The amount is read above for the sender's
-                // arm and deliberately unused here.
-                let _ = amount;
+                // NO BALANCE PUT BACK: the receiver never held the tokens, so
+                // only the counter comes down (`no_balance!`). Since v1.0.0 the
+                // proof is still handed the leg's amount, which it ties to the
+                // leg without moving the balance — see its builder.
                 let proof = crate::burst::build_receiver_revert(
                     &ctx.subject_keys,
                     &leg_ref,
                     &leg,
+                    amount,
                     &mut resolved.state,
                     &tree,
                 )?;

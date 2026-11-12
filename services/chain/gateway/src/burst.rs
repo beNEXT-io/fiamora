@@ -1142,9 +1142,15 @@ pub async fn register_account_assets(
 
     // BUILT HERE (C29). The returned state is not incidental — the mint needs it,
     // which is why this returns it rather than dropping it.
+    // NO FORCE-TRANSFER KEY (`pk_t`, v1.0.0): it escrows the account's
+    // `rho`/`randomness` to an issuer key for freezing and force transfers —
+    // out of this platform (chain chore 7's order, §5). It is also the only
+    // value the chain accepts today: Polymesh 8002000 verifies every
+    // registration against an EMPTY force-transfer lookup
+    // (`pallets/confidential-assets/src/lib.rs` 1721–1724 at 5a69307).
     let (proof, state) = BatchedAccountAssetRegistrationProof::<PolymeshLimits>::new(
         &mut rng,
-        &[(ctx.subject_keys.inner().clone(), asset_id, 0)],
+        &[(ctx.subject_keys.inner().clone(), asset_id, 0, None)],
         &ctx.did,
         params,
     )
@@ -1384,6 +1390,26 @@ pub async fn run(
 /// `chain_asset_seats` rather than writing `0` here — the seats rider, and the
 /// reason an asset registered differently would otherwise affirm as the wrong
 /// mediator or fail to decrypt at all.
+///
+/// # Revealed, because our legs reveal their asset id (chain chore 7, F2)
+///
+/// At v1.0.0 the proof's `inner` is `MediatorAffirmationInner`, `Hidden` or
+/// `Revealed` (`polymesh-dart@406b834` `src/bp/leg/proofs.rs` 105–116):
+///
+/// - `Hidden` is a ring affirmation over the leg's own mediator entry — and a
+///   leg that reveals its asset id has NO mediator entry (`dart-bp/src/leg/mod.rs`
+///   483–490). Its mediators are the asset's registered affirmation keys, which
+///   the chain stores per leg at `create_settlement` (`LegMediators`) and checks
+///   the proof against (`pallets/confidential-assets/src/settlement.rs` 373–384
+///   at 5a69307).
+/// - `Revealed` is a proof of knowledge of that affirmation key, and its
+///   `key_index` is the seat's position among the asset's registered
+///   mediators. For our assets that is the same index `chain_asset_seats`
+///   holds: `create_asset` registers one platform seat, at 0 in both lists.
+///
+/// Every leg we make reveals its asset id (ruling 22), so every proof we send
+/// is `Revealed`. A leg that hides it — none of ours — still gets the ring form
+/// over its mediator entry, so this builds what the chain verifies either way.
 pub fn build_mediator_affirmation(
     leg_ref: &polymesh_dart::LegRef,
     leg: &polymesh_dart::LegEncrypted,
@@ -1392,18 +1418,31 @@ pub fn build_mediator_affirmation(
     accept: bool,
 ) -> Result<polymesh_dart::MediatorAffirmationProof<polymesh_dart::PolymeshLimits>> {
     crate::warm_dart_parameters();
+    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
 
-    // THE MEDIATOR'S OWN SLICE OF THE LEG. A leg carries an encryption per
-    // registered mediator; this takes ours by index, and fails rather than
-    // guessing if the asset has no seat there.
+    let revealed = leg
+        .is_asset_id_revealed()
+        .map_err(|e| anyhow::anyhow!("the leg did not decode: {e:?}"))?;
+    if revealed {
+        return polymesh_dart::MediatorAffirmationProof::new_revealed(
+            &mut rng,
+            leg_ref,
+            seat.inner(),
+            key_index,
+            accept,
+        )
+        .map_err(|e| anyhow::anyhow!("build the mediator affirmation: {e:?}"));
+    }
+
+    // A HIDDEN ASSET ID: THE MEDIATOR'S OWN SLICE OF THE LEG. Such a leg carries
+    // an encryption per registered mediator; this takes ours by index, and fails
+    // rather than guessing if the asset has no seat there.
     let mine = leg.mediator_encryption(key_index).map_err(|e| {
         anyhow::anyhow!(
             "the leg carries no mediator encryption at seat {key_index}: {e:?} — the asset's \
              registered seats and the index we affirmed under disagree"
         )
     })?;
-
-    let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
     polymesh_dart::MediatorAffirmationProof::new(
         &mut rng,
         leg_ref,
@@ -1510,29 +1549,48 @@ pub fn build_sender_affirmation(
 
 /// BUILDS THE RECEIVER'S AFFIRMATION — pure, and it advances the state too.
 ///
-/// NO AMOUNT ARGUMENT, and that is not an omission. The receiver does not state
-/// what it is receiving: the amount is inside the leg, and the receiver proves
-/// against what the sender encrypted rather than against a number it supplies.
-/// A receiver that could name its own amount could name a different one.
+/// The receiver does not CHOOSE what it is receiving: the amount is inside the
+/// leg, and the receiver proves against what the sender encrypted. Until v1.0.0
+/// the proof took no amount at all; a receiver that could name its own amount
+/// could name a different one.
+///
+/// # Since v1.0.0 it is handed the leg's amount — and still cannot choose it
+///
+/// `no_balance!` at v1.0.0 links the proof to the leg's amount
+/// (`LegProverConfig { amount, has_balance_changed: false, .. }`,
+/// `polymesh-dart@406b834` `src/bp/affirmation_proofs.rs` 564–620): the
+/// receiver shows the leg ENCRYPTS `amount`, so the figure is the one the
+/// sender encrypted, read from our own records of the leg, and any other fails
+/// the proof. The balance does not move.
 pub fn build_receiver_affirmation(
     keys: &crate::keys::ConfidentialKeys,
     leg_ref: &polymesh_dart::LegRef,
     leg: &polymesh_dart::LegEncrypted,
+    amount: u64,
     state: &mut polymesh_dart::AccountAssetState,
     tree: &crate::chain::Replica,
 ) -> Result<polymesh_dart::ReceiverAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>> {
     crate::warm_dart_parameters();
     let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
-    polymesh_dart::ReceiverAffirmationProof::new(&mut rng, keys.inner(), leg_ref, leg, state, tree)
-        .map_err(|e| anyhow::anyhow!("build the receiver affirmation: {e:?}"))
+    polymesh_dart::ReceiverAffirmationProof::new(
+        &mut rng,
+        keys.inner(),
+        leg_ref,
+        leg,
+        amount,
+        state,
+        tree,
+    )
+    .map_err(|e| anyhow::anyhow!("build the receiver affirmation: {e:?}"))
 }
 
 /// BUILDS THE RECEIVER'S CLAIM — pure, and it advances the state like the rest.
 ///
-/// # The receiver names an amount here, having named none when it affirmed
+/// # The receiver's balance moves here, and did not when it affirmed
 ///
-/// `ReceiverAffirmationProof` takes no amount: the receiver proves against what
-/// the SENDER encrypted, so it cannot name a different one. The claim is the
+/// `ReceiverAffirmationProof` moves no balance: the receiver proves against
+/// what the SENDER encrypted (since v1.0.0 handed that amount, which the proof
+/// ties to the leg), so it cannot name a different one. The claim is the
 /// other side of that — by now the receiver has decrypted the leg and is taking
 /// a specific quantity into its own balance, and the verifier checks the balance
 /// went UP and the counter came DOWN. Naming it is how the claim says what it is
@@ -1787,15 +1845,26 @@ pub fn build_sender_counter_update(
     keys: &crate::keys::ConfidentialKeys,
     leg_ref: &polymesh_dart::LegRef,
     leg: &polymesh_dart::LegEncrypted,
+    amount: u64,
     state: &mut polymesh_dart::AccountAssetState,
     tree: &crate::chain::Replica,
 ) -> Result<polymesh_dart::SenderCounterUpdateProof<polymesh_dart::PolymeshLimits, AccountTree>> {
     crate::warm_dart_parameters();
     let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
-    // NO AMOUNT. `no_balance!` proofs take none at the pinned rev — the counter
-    // is the only thing being proved down, and there is no balance to range.
-    polymesh_dart::SenderCounterUpdateProof::new(&mut rng, keys.inner(), leg_ref, leg, state, tree)
-        .map_err(|e| anyhow::anyhow!("build the sender counter update: {e:?}"))
+    // THE LEG'S AMOUNT, NOT A BALANCE CHANGE. At v0.1.0 `no_balance!` proofs
+    // took none; at v1.0.0 they link the leg's amount (`polymesh-dart@406b834`
+    // `src/bp/affirmation_proofs.rs` 564–620) while the balance stays where it
+    // is — the counter is still the only thing proved down.
+    polymesh_dart::SenderCounterUpdateProof::new(
+        &mut rng,
+        keys.inner(),
+        leg_ref,
+        leg,
+        amount,
+        state,
+        tree,
+    )
+    .map_err(|e| anyhow::anyhow!("build the sender counter update: {e:?}"))
 }
 
 /// Submits the sender's counter update and confirms it.
@@ -1847,17 +1916,19 @@ pub async fn submit_sender_revert(
 /// a refusal that leaves a counter raised is not a refusal — the same argument
 /// C40 makes for the sender, one side across.
 ///
-/// # It takes no amount
+/// # It returns no amount
 ///
 /// `no_balance!` with `verifier_has_counter_decreased: Some(true)` and no
 /// balance predicate: the receiver never held the tokens, so there is no balance
-/// to put back. Only the counter comes down. That is why this signature differs
-/// from `build_sender_revert`, which is `with_balance!` and takes the amount it
-/// is returning.
+/// to put back. Only the counter comes down. At v1.0.0 the proof is nonetheless
+/// HANDED the leg's amount, which it links to the leg without moving the
+/// balance (`polymesh-dart@406b834` `src/bp/affirmation_proofs.rs` 564–620) —
+/// where `build_sender_revert`, `with_balance!`, puts its amount back.
 pub fn build_receiver_revert(
     keys: &crate::keys::ConfidentialKeys,
     leg_ref: &polymesh_dart::LegRef,
     leg: &polymesh_dart::LegEncrypted,
+    amount: u64,
     state: &mut polymesh_dart::AccountAssetState,
     tree: &crate::chain::Replica,
 ) -> Result<polymesh_dart::ReceiverRevertAffirmationProof<polymesh_dart::PolymeshLimits, AccountTree>>
@@ -1869,6 +1940,7 @@ pub fn build_receiver_revert(
         keys.inner(),
         leg_ref,
         leg,
+        amount,
         state,
         tree,
     )
@@ -2706,9 +2778,15 @@ mod tests {
         );
 
         // THE RECEIVER, against the same leg.
-        let receiver_proof =
-            build_receiver_affirmation(&receiver, &leg_ref, &encrypted, &mut receiver_state, &tree)
-                .expect("the receiver affirmation builds");
+        let receiver_proof = build_receiver_affirmation(
+            &receiver,
+            &leg_ref,
+            &encrypted,
+            AMOUNT,
+            &mut receiver_state,
+            &tree,
+        )
+        .expect("the receiver affirmation builds");
         receiver_proof
             .verify(&encrypted, &root, &mut rng)
             .expect("and verifies");
@@ -2785,7 +2863,7 @@ mod tests {
 
         // STEP 1 — affirm. The successor is pending; current has not moved.
         let affirmation =
-            build_receiver_affirmation(&receiver, &leg_ref, &encrypted, &mut state, &tree)
+            build_receiver_affirmation(&receiver, &leg_ref, &encrypted, AMOUNT, &mut state, &tree)
                 .expect("the receiver affirmation builds");
         affirmation
             .verify(&encrypted, tree.root().expect("root"), &mut rng)

@@ -200,30 +200,26 @@ pub(crate) fn trial_died() -> String {
         .to_string()
 }
 
-/// THE INVESTOR'S DOOR (PR 11, item 5(c); R26): `is_party` with the key's
-/// ENCRYPTION public key as the account — the leg's `ct_s`/`ct_r` encrypt
-/// the parties' encryption keys, so that is the point the decrypted element
-/// is compared to (`AccountPublicKey::from_affine(enc.get_affine())`; the
-/// signing key would never match). Two decryptions of one element each and
-/// a comparison, no search: `Some(role)` for a party, `None` for anyone
-/// else, in milliseconds. `max_asset_id` and `auditor_check` are `None`, as
-/// the crate says an investor's call is; the closure type is named because
-/// a bare `None` cannot infer it.
+/// THE INVESTOR'S DOOR (PR 11, item 5(c); R26): `is_party` asked as an
+/// investor. At v0.1.0 the call took the key's ENCRYPTION public key as an
+/// account to compare against; at v1.0.0 it takes `is_investor: true` and
+/// settles the role itself from the key pair — `identify_role`, two scalar
+/// multiplications, no search (`polymesh-dart@406b834` `src/bp/leg.rs`
+/// 1688–1705). `Some(role)` for a party, `None` for anyone else, in
+/// milliseconds. `max_asset_id` and `auditor_check` are `None`, as the crate
+/// says an investor's call is; the closure type is named because a bare
+/// `None` cannot infer it.
 pub fn party_door(
     leg: &polymesh_dart::LegEncrypted,
     keys: &crate::keys::ConfidentialKeys,
 ) -> anyhow::Result<Option<polymesh_dart::LegRole>> {
-    let enc = &keys.inner().enc;
-    let affine = keys
-        .inner()
-        .public_keys()
-        .enc
-        .get_affine()
-        .map_err(|e| anyhow::anyhow!("the encryption public key's point: {e:?}"))?;
-    let account = polymesh_dart::AccountPublicKey::from_affine(affine)
-        .map_err(|e| anyhow::anyhow!("the account point: {e:?}"))?;
-    leg.is_party(enc, Some(account), None, None::<fn(&u32) -> Option<u64>>)
-        .map_err(|e| anyhow::anyhow!("is_party: {e:?}"))
+    leg.is_party(
+        &keys.inner().enc,
+        true,
+        None,
+        None::<fn(&u32) -> Option<u64>>,
+    )
+    .map_err(|e| anyhow::anyhow!("is_party: {e:?}"))
 }
 
 /// THE SEAT'S DOOR (5(c)): the same pre-filter the watcher's tier 2 applies
@@ -248,7 +244,7 @@ pub fn seat_door(
     let supplies = catalogue.supplies.clone();
     leg.is_party(
         &seat.inner().enc,
-        None,
+        false,
         catalogue.max_asset_id,
         Some(move |id: &u32| supplies.get(id).copied()),
     )
@@ -310,16 +306,35 @@ pub fn open_as_seat(
         Ok(crate::watcher::Prefilter::Try { max_amount }) => max_amount,
         _ => None,
     };
-    let (leg, enc, indices, max) = (
+    let (leg, enc, indices, max, mediators, affirmation) = (
         leg.clone(),
         seat.inner().enc.clone(),
         catalogue.key_indices.clone(),
         catalogue.max_asset_id,
+        catalogue.mediator_indices.clone(),
+        seat.inner().public_keys().acct,
     );
     match bounded(limit, move || {
+        // THE ROLE, AS TODAY'S LINE NAMES IT (chain chore 7, G5a). The seat's
+        // account key lets the crate find a hidden leg's mediator entry. A leg
+        // that REVEALS its asset id — every leg we make, ruling 22 — has none
+        // at v1.0.0, so the crate can only answer `auditor n` for it; the role
+        // there is the one our registration gives that index
+        // (`chain_asset_seats.is_mediator`, read into the catalogue).
+        let revealed = matches!(leg.asset_id(), Ok(Some(_)));
         for index in indices {
-            if let Ok(found) = leg.try_decrypt_with_key(&enc, Some(index), max, max_amount) {
-                return Some(found);
+            if let Ok((opened, role)) =
+                leg.try_decrypt_with_key(&enc, Some(index), Some(&affirmation), max, max_amount)
+            {
+                let role = match (role.kind, role.index) {
+                    (polymesh_dart::LegRoleKind::Auditor, Some(i))
+                        if revealed && mediators.contains(&usize::from(i)) =>
+                    {
+                        polymesh_dart::LegRole::mediator(i)
+                    }
+                    _ => role,
+                };
+                return Some((opened, role));
             }
         }
         None
