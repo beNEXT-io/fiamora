@@ -6,5 +6,5 @@
  "file": "testnet-8001030.bin",
  "bytes": 2170731,
  "sha256": "6a40922db20812fcc22e2a43c99cdc2a418169e12ca0de1d43a3ada7ef5c2772",
- "purpose": "chain chore 7, F4 and addendum 4, A (c): the cache Testnet will still hold after the 8002000 upgrade until Polymesh refreshes it — the bytes this pin's load_params refuses, so the refusal's words are pinned on the real thing rather than a truncation"
+ "purpose": "chain chore 7, F4 and addenda 4 and 6: the real bytes a v1.0.0 pin refuses, so the refusal's words are pinned on the real thing rather than a truncation. At Polymesh 5a69307 an upgrade left an existing cache in place, so these are what Testnet would have held after it; since df73b93 (#2031) an upgrade regenerates a cache that the current protocol version did not write"
 }

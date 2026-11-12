@@ -139,12 +139,14 @@ async fn main() -> Result<()> {
 
 /// THE GENESIS ENTRY FOR THE PARAMETER CACHE (F4). The gateway proves with the
 /// chain's own parameters, `ConfidentialAssets::CachedDartParameters`, and a
-/// chain built from genesis never caches them: only `on_runtime_upgrade` does,
-/// and only while the asset tree's height is 0. This writes `{key, value}`:
-/// the storage key, and the SCALE value of `polymesh_dart::init::save_params`
-/// at this pin. Those are the bytes `load_params` reads, and what Testnet holds
-/// once refreshed. Add the pair to `genesis.raw.top` of `build-spec --chain
-/// testnet-dev --raw`.
+/// chain built from genesis never caches them: only `on_runtime_upgrade` does
+/// (measured at `5a69307` and at `df73b93`). At `5a69307` an upgrade left an
+/// existing cache in place; since `df73b93` (#2031) an upgrade regenerates a
+/// cache that the current protocol version did not write. This writes
+/// `{key, value}`: the storage key, and the SCALE value of
+/// `polymesh_dart::init::save_params` at this pin — the bytes `load_params`
+/// reads, and what an upgrade of the matching protocol version writes. Add the
+/// pair to `genesis.raw.top` of `build-spec --chain testnet-dev --raw`.
 fn params(out: &str) -> Result<()> {
     let mut bytes = Vec::new();
     polymesh_dart::init::save_params(&mut bytes)

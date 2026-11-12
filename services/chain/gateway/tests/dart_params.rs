@@ -1,19 +1,25 @@
-//! CHAIN CHORE 7, ADDENDUM 4, A (c) — A CACHE THIS PIN REFUSES IS NAMED FOR
-//! WHOSE IT IS (F4).
+//! CHAIN CHORE 7, ADDENDUM 4, A (c), AS ADDENDUM 6, A CORRECTS IT — A CACHE
+//! THIS PIN REFUSES IS STATED AS A FACT, WITH BOTH CAUSES, OURS FIRST (F4).
 //!
 //! Pinned on TESTNET'S OWN BYTES (`tests/fixtures/dart_params/`, 2,170,731 B,
-//! read at #26680725 under 8001030), not on a truncation: the case is the
-//! upgrade day's, when Polymesh 8002000 has left that cache in place. The gate
-//! sets no size limit, and gitleaks reads patches, not binaries, so the fixture
-//! costs the repository two megabytes and nothing else.
+//! read at #26680725 under 8001030), not on a truncation: the real bytes a
+//! v1.0.0 pin refuses. At Polymesh `5a69307` an upgrade left an existing cache
+//! in place, so these were what Testnet would have held after it; since
+//! `df73b93` (#2031) an upgrade regenerates a cache that the current protocol
+//! version did not write. So on the day a refusal has two possible causes, and
+//! the words give both. The gate sets no size limit, and gitleaks reads
+//! patches, not binaries, so the fixture costs the repository two megabytes and
+//! nothing else.
 //!
-//! A binary of its own, and ONE test: `load_params` sets the process's
-//! parameters one at a time, and this attempts a load that is refused on
-//! purpose — so no other test may share its process, and its own steps must
-//! not race each other.
+//! A binary of its own: `load_params` sets the process's parameters one at a
+//! time, and the first test attempts a load that is refused on purpose — so no
+//! test of another binary may share its process, and its own steps are one
+//! test, not racing each other. The second test reads source files only.
 use sha2::{Digest as _, Sha256};
 
-use fiamora_chain_gateway::dart_params::{load_from_chain, NOT_THIS_BUILDS, NO_CACHE};
+use fiamora_chain_gateway::dart_params::{
+    load_from_chain, CAUSE_OURS, CAUSE_POLYMESH, DOES_NOT_LOAD, NO_CACHE,
+};
 
 fn testnets_cache() -> Vec<u8> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -39,13 +45,13 @@ fn this_pins_own() -> Vec<u8> {
     own
 }
 
-/// Testnet's v0.1.0 cache is refused in the precondition's words — whose it is
-/// and that nothing was proved — never as version skew. The refused load leaves
-/// the process with this pin's own parameters, so a reader that refused can
-/// load a refreshed cache later. This pin's own bytes load, and an empty cache
-/// is named as one.
+/// Testnet's v0.1.0 cache is refused stating the fact and BOTH causes, ours
+/// first, neither given as the only one — never as version skew alone, never as
+/// Polymesh's alone. The refused load leaves the process with this pin's own
+/// parameters, so a reader that refused can load a refreshed cache later. This
+/// pin's own bytes load, and an empty cache is named as one.
 #[test]
-fn testnets_v0_cache_is_refused_naming_whose_it_is_and_this_pins_own_loads() {
+fn testnets_v0_cache_is_refused_with_both_causes_and_this_pins_own_loads() {
     fiamora_chain_gateway::warm_dart_parameters();
     let own = this_pins_own();
     assert_eq!(
@@ -60,17 +66,31 @@ fn testnets_v0_cache_is_refused_naming_whose_it_is_and_this_pins_own_loads() {
     println!("{words}");
     for needle in [
         "REFUSING: ",
-        NOT_THIS_BUILDS,
-        "It is Polymesh's to refresh",
-        "the chain holds 2170731 bytes",
+        DOES_NOT_LOAD,
+        "The chain holds 2170731 bytes",
         fiamora_chain_gateway::version::DART_REV,
+        "InvalidData",
     ] {
         assert!(words.contains(needle), "{needle:?} not in: {words}");
     }
+    // BOTH CAUSES, OURS FIRST, NEITHER THE ONLY ONE: each is there, joined as
+    // alternatives, ours before Polymesh's.
+    let either = format!("Either {CAUSE_OURS} — or {CAUSE_POLYMESH}");
     assert!(
-        !words.contains("version-skew") && !words.contains("rejected by the pinned revision"),
-        "not the version-skew words, which send the reader to our pin: {words}"
+        words.contains(&either),
+        "the two causes, ours first, as alternatives — {either:?} not in: {words}"
     );
+    for single in [
+        "version-skew",
+        "rejected by the pinned revision",
+        "Polymesh has not refreshed",
+        "It is Polymesh's to refresh",
+    ] {
+        assert!(
+            !words.contains(single),
+            "{single:?} gives one cause as the only one: {words}"
+        );
+    }
 
     assert!(
         this_pins_own() == own,

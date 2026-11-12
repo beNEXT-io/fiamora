@@ -4743,8 +4743,10 @@ mod tests {
             .expect("and the crate's own verifier accepts it");
     }
 
-    /// The golden's seat catalogue: the platform seat at index 0 on both assets,
-    /// each bounded by the issuer's mint.
+    /// The golden's seat catalogue: the platform seat at index 0 on both
+    /// assets, each asset's amount search bounded at 5,000 — not each issuer's
+    /// mint (9700's is 5,000, 9701's is 7,000). The bound serves because it only
+    /// has to cover the golden's legs, 300 in 9700 and 100 in 9701.
     fn golden_catalogue() -> crate::watcher::SeatCatalogue {
         crate::watcher::SeatCatalogue {
             key_indices: vec![0],
