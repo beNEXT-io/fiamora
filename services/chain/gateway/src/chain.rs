@@ -3105,9 +3105,16 @@ fn report_cycle(report: &crate::watcher::ScanReport) {
     }
     // THE COST FIGURE IS MEASURED (P31): milliseconds, per block, and the node
     // round trips the cycle made — so the next figure is a measurement.
+    // THE PREVIOUS FORMAT ONLY WHEN MET (chain chore 7, stop 2 (b)): a cycle
+    // that met none prints the line it always printed, word for word.
+    let previous = if report.previous_format > 0 {
+        format!(", previous format {}", report.previous_format)
+    } else {
+        String::new()
+    };
     println!(
         "watcher: blocks {}..{} ({} consumed) — harvested {} (ours {}, external {}, \
-         undecided {}), foreign {} dropped — {}",
+         undecided {}), foreign {} dropped{previous} — {}",
         report.from,
         report.to,
         report.blocks,

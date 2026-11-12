@@ -4193,8 +4193,15 @@ mod tests {
         format!("fields that differ from the recorded state: {differ:?}")
     }
 
-    /// Writes the fixture: on `main`'s tree, at v0.1.0, once.
+    /// Writes the fixture: on `main`'s tree, at v0.1.0, once — and on no other
+    /// build. The golden IS v0.1.0's states; a capture on a later pin would
+    /// overwrite the evidence with the thing it is evidence against.
     fn golden_capture(w: &GoldenWorld) {
+        assert_eq!(
+            crate::version::DART_REV,
+            "76f766f732fbf290525fce663487d3c7fcc910c8",
+            "the golden is captured on DART v0.1.0's tree only (commit 0)"
+        );
         crate::warm_dart_parameters();
         let mut tree = Replica::new(1).expect("an account tree");
         let mut accounts = Vec::new();
@@ -4257,16 +4264,12 @@ mod tests {
         .expect("write the golden");
     }
 
-    /// THE GOLDEN, COMPARED: every account's opening, then every step, rebuilt
-    /// by this build from the recorded operations against a tree of the
-    /// recorded commitments alone. Red names the account, the step and the
-    /// fields that differ.
-    #[test]
-    fn the_golden_rebuilds_from_its_recorded_operations() {
-        let w = GoldenWorld::new();
-        if std::env::var_os("GOLDEN_CAPTURE").is_some() {
-            golden_capture(&w);
-        }
+    /// THE HEAL, COMPARED: every account's opening, then every step, rebuilt by
+    /// this build from the recorded operations against a tree of the recorded
+    /// commitments alone. `None` when all thirteen match; else the first that
+    /// does not, naming the account, the step and the fields that differ. The
+    /// keys are asserted outright: they must not move on any build.
+    fn golden_heal_first_difference(w: &GoldenWorld) -> Option<String> {
         let text = std::fs::read_to_string(GOLDEN).unwrap_or_else(|e| {
             panic!(
                 "the golden is missing ({GOLDEN}): {e} — it is captured once on v0.1.0's tree \
@@ -4314,16 +4317,18 @@ mod tests {
                 .inner()
                 .init_asset_state(asset, 0, &DID)
                 .expect("the registered state");
-            assert_eq!(
-                golden_commitment(&opening),
-                account["opening"]["commitment"].as_str().expect("opening"),
-                "{who} in {asset}: the opening this build derives is not the opening the chain \
-                 holds — {}",
-                golden_fields_differing(
-                    &opening,
-                    account["opening"]["state"].as_str().expect("state")
-                )
-            );
+            if golden_commitment(&opening)
+                != account["opening"]["commitment"].as_str().expect("opening")
+            {
+                return Some(format!(
+                    "{who} in {asset}: the opening this build derives is not the opening the chain \
+                     holds — {}",
+                    golden_fields_differing(
+                        &opening,
+                        account["opening"]["state"].as_str().expect("state")
+                    )
+                ));
+            }
 
             let steps = account["steps"].as_array().expect("steps");
             let ops: Vec<Operation> = steps
@@ -4331,19 +4336,54 @@ mod tests {
                 .map(|s| golden_op_of(&s["operation"]))
                 .collect();
             for (k, step) in steps.iter().enumerate() {
-                let state = replay(keys, &DID, asset, &tree, &ops[..=k]).unwrap_or_else(|e| {
-                    panic!("{who} in {asset}: the recorded operations 0..={k} do not replay: {e:#}")
-                });
-                assert_eq!(
-                    golden_commitment(&state),
-                    step["commitment"].as_str().expect("commitment"),
-                    "{who} in {asset}, after operation {k} ({}): the state this build rebuilds \
-                     is not the state the chain holds — {}",
-                    step["operation"]["op"],
-                    golden_fields_differing(&state, step["state"].as_str().expect("state"))
-                );
+                let state = match replay(keys, &DID, asset, &tree, &ops[..=k]) {
+                    Ok(state) => state,
+                    Err(e) => {
+                        return Some(format!(
+                            "{who} in {asset}: the recorded operations 0..={k} do not replay: {e:#}"
+                        ))
+                    }
+                };
+                if golden_commitment(&state) != step["commitment"].as_str().expect("commitment") {
+                    return Some(format!(
+                        "{who} in {asset}, after operation {k} ({}): the state this build \
+                         rebuilds is not the state the chain holds — {}",
+                        step["operation"]["op"],
+                        golden_fields_differing(&state, step["state"].as_str().expect("state"))
+                    ));
+                }
             }
         }
+        None
+    }
+
+    /// (ii) THE HEAL AS IT STANDS — pinned as the measured fact it is on DART
+    /// v1.0.0, not left red (addendum 2, B (ii); the paper `fiamora-chain-
+    /// chore-7-f1-measured-12nov.md`). A pre-upgrade account cannot be rebuilt
+    /// by replay from this build's opening: the first account fails at its
+    /// opening, and exactly the identity and the four random fields differ —
+    /// the keys, the balance, the counter and the asset do not. If the heal is
+    /// ever mended (the founder's ruling: re-tokenise, or a migration of ours
+    /// — (iii) below measures one), THIS test is what changes with it.
+    ///
+    /// On commit 0's tree (v0.1.0) the same comparison found no difference;
+    /// `GOLDEN_CAPTURE=1` still routes here, and `golden_capture` refuses any
+    /// build but that one.
+    #[test]
+    fn the_golden_heal_as_it_stands_cannot_rebuild_a_pre_upgrade_account() {
+        let w = GoldenWorld::new();
+        if std::env::var_os("GOLDEN_CAPTURE").is_some() {
+            golden_capture(&w);
+        }
+        assert_eq!(
+            golden_heal_first_difference(&w).as_deref(),
+            Some(
+                "issuer in 9700: the opening this build derives is not the opening the chain \
+                 holds — fields that differ from the recorded state: [\"identity\", \"rho\", \
+                 \"current_rho\", \"randomness\", \"current_randomness\"]"
+            ),
+            "the heal as it stands, on DART v1.0.0"
+        );
     }
 
     /// THE CACHE'S ROWS, AS RECORDED (addendum 2, B). The gateway proves from a
@@ -4386,5 +4426,279 @@ mod tests {
             }
         }
         assert_eq!(rows, 13, "four openings and nine steps");
+    }
+
+    // ── ADDENDUM 2, B: THE THREE QUESTIONS OF A PRE-UPGRADE ACCOUNT ──────────
+    //
+    // (i) the cache: does a row sealed before the pin moved still prove after?
+    //     `the_golden_sealed_rows_open_to_its_states` above, and
+    //     `the_golden_sealed_rows_are_current_and_still_prove` below.
+    // (ii) the heal as it stands:
+    //     `the_golden_heal_as_it_stands_cannot_rebuild_a_pre_upgrade_account` —
+    //     it cannot, on DART v1.0.0, at the opening, as the reading measured;
+    //     pinned as that fact.
+    // (iii) the heal with the legacy opening and a `from_v0` history:
+    //     `the_golden_heals_with_the_legacy_opening_and_a_previous_format_history`,
+    //     test-only. It measures what a migration of ours would cost and whether
+    //     it reproduces the leaves. It is NOT the migration: nothing of it enters
+    //     this module's production code until the founder rules.
+
+    fn golden_json() -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(GOLDEN).expect("the golden"))
+            .expect("the golden's json")
+    }
+
+    /// A recorded row, opened as `read_cached` opens one.
+    fn golden_open(w: &GoldenWorld, recorded: &serde_json::Value) -> AccountAssetState {
+        let sealed = hex::decode(recorded["sealed"].as_str().expect("sealed")).expect("hex");
+        let plain = w
+            .master
+            .open_state(&sealed)
+            .expect("open the row")
+            .expect("the row opens");
+        <AccountAssetState as codec::Decode>::decode(&mut &plain[..]).expect("the row decodes")
+    }
+
+    /// (i) THE CACHE, ON THIS BUILD. The rows a v0.1.0 build sealed, opened
+    /// here: each account's last row is CURRENT against the chain's own tree
+    /// and spent nullifiers — its leaf present, its nullifier unpublished —
+    /// while the opening it moved past is not (rule 20's pair). And a sender's
+    /// and a receiver's affirmation built FROM those rows, on a new leg of the
+    /// old asset made by this build, verify under the crate's own verifier.
+    /// Green means an account that has acted proves on from its row after the
+    /// upgrade, and only the heal is in question.
+    #[tokio::test]
+    async fn the_golden_sealed_rows_are_current_and_still_prove() {
+        let w = GoldenWorld::new();
+        let golden = golden_json();
+        let accounts = golden["accounts"].as_array().expect("accounts");
+
+        // THE CHAIN AS THE GOLDEN LEFT IT: every recorded leaf in the tree, and
+        // the nullifier of every state an account moved past, published.
+        let mut tree = Replica::new(1).expect("an account tree");
+        let mut published = Published::default();
+        let mut last: Vec<(String, u32, AccountAssetState)> = Vec::new();
+        for account in accounts {
+            let who = account["who"].as_str().expect("who").to_string();
+            let asset = account["asset"].as_u64().expect("asset") as u32;
+            let steps = account["steps"].as_array().expect("steps");
+            let rows: Vec<&serde_json::Value> = std::iter::once(&account["opening"])
+                .chain(steps.iter())
+                .collect();
+            let states: Vec<AccountAssetState> = rows.iter().map(|r| golden_open(&w, r)).collect();
+            for row in &rows {
+                golden_insert(&mut tree, row["commitment"].as_str().expect("commitment"));
+            }
+            let (current, moved_past) = states.split_last().expect("an opening at least");
+            for state in moved_past {
+                published.publish(state);
+            }
+            last.push((who, asset, current.clone()));
+        }
+
+        for (who, asset, state) in &last {
+            assert!(
+                is_current(&tree, &published, state)
+                    .await
+                    .expect("judge the row"),
+                "{who} in {asset}: the row a v0.1.0 build sealed is current on this build"
+            );
+        }
+        let superseded = golden_open(&w, &accounts[0]["opening"]);
+        assert!(
+            !is_current(&tree, &published, &superseded)
+                .await
+                .expect("judge the row"),
+            "and a row the account moved past is not — the same leaf, its nullifier published"
+        );
+
+        // A NEW LEG OF THE OLD ASSET, made by this build: the issuer sends 50 of
+        // asset 9700 to the investor, each proving from its v0.1.0 row.
+        const NEW: u64 = 50;
+        let leg = w.leg(GOLDEN_A, NEW, 3);
+        let (leg_ref, encrypted) = leg.decode(0).expect("this build's own leg");
+        tree.set_block_number(9_701)
+            .expect("the tree knows its block");
+        let root = tree.root().expect("a root to verify against");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let row = |who: &str| {
+            last.iter()
+                .find(|(w, a, _)| w == who && *a == GOLDEN_A)
+                .map(|(_, _, s)| s.clone())
+                .expect("the account's row in the old asset")
+        };
+
+        let mut issuer = row("issuer");
+        let sender = crate::burst::build_sender_affirmation(
+            &w.issuer,
+            &leg_ref,
+            NEW,
+            &encrypted,
+            &mut issuer,
+            &tree,
+        )
+        .expect("a sender's affirmation builds from the v0.1.0 row");
+        sender
+            .verify(&encrypted, &root, &mut rng)
+            .expect("and the crate's own verifier accepts it");
+
+        let mut investor = row("investor");
+        let receiver = crate::burst::build_receiver_affirmation(
+            &w.investor,
+            &leg_ref,
+            &encrypted,
+            NEW,
+            &mut investor,
+            &tree,
+        )
+        .expect("a receiver's affirmation builds from the v0.1.0 row");
+        receiver
+            .verify(&encrypted, &root, &mut rng)
+            .expect("and the crate's own verifier accepts it");
+    }
+
+    /// THE LEGACY OPENING — test-only (iii). v0.1.0 derived an account's
+    /// opening with arkworks' field hasher as it was released before the
+    /// fork's RFC 9380 correction (`arkworks-algebra` `ece0f9c`), which the fork
+    /// keeps as `LegacyFieldHasher`: once for the identity scalar (label
+    /// "account-identity"), once for the commitment randomness (label
+    /// "commitment and rho randomness" over `secret // identity // asset_id //
+    /// counter`, `polymesh-dart@76f766f` `src/bp/keys.rs` 229–250). Built here
+    /// through the crate's public `new_given_randomness`.
+    fn legacy_opening(
+        keys: &crate::keys::ConfidentialKeys,
+        asset: u32,
+        did: &[u8],
+    ) -> AccountAssetState {
+        use ark_ff::field_hashers::{HashToField, LegacyFieldHasher};
+        use blake2::Blake2b512;
+        use polymesh_dart::PallasScalar;
+        const COUNTER: u16 = 0;
+        let keys = keys.inner();
+        let id: PallasScalar =
+            <LegacyFieldHasher<Blake2b512> as HashToField<PallasScalar>>::new(b"account-identity")
+                .hash_to_field::<1>(did)[0];
+        let mut seed = keys.acct.secret.encode();
+        seed.extend(b"//");
+        seed.extend(did);
+        seed.extend(b"//");
+        seed.extend(asset.to_le_bytes());
+        seed.extend(b"//");
+        seed.extend(COUNTER.to_le_bytes());
+        let [randomness, rho_randomness]: [PallasScalar; 2] =
+            <LegacyFieldHasher<Blake2b512> as HashToField<PallasScalar>>::new(
+                b"commitment and rho randomness",
+            )
+            .hash_to_field(&seed);
+        let state = polymesh_dart_bp::account::AccountState::new_given_randomness(
+            id,
+            keys.acct.public.get_affine().expect("the account point"),
+            keys.enc.public.get_affine().expect("the encryption point"),
+            asset,
+            COUNTER,
+            randomness,
+            rho_randomness,
+            polymesh_dart::poseidon_params().params.clone(),
+        )
+        .expect("the legacy opening");
+        AccountAssetState {
+            current_state: state.try_into().expect("the wrapper's state"),
+            pending_state: None,
+        }
+    }
+
+    /// (iii) THE HEAL WITH THE LEGACY OPENING AND A `from_v0` HISTORY — test-
+    /// only, and what it measures is a migration's cost and reach:
+    ///
+    /// - the opening: `legacy_opening`, compared with the recorded opening;
+    /// - the history: each recorded leg is a v0.1.0 leg, which this build does
+    ///   not decode (asserted) and `LegEncrypted::from_v0` does — opened in the
+    ///   account's own role, its amount compared with the operation's;
+    /// - the fold: each operation advanced through the crate's own state
+    ///   methods (`mint`, `get_sender_affirm_state`, …, `commit_pending_state`)
+    ///   — the transitions v1.0.0's proofs take (`state_method` in
+    ///   `src/bp/affirmation_proofs.rs`' macros) — rather than through a proof
+    ///   over the converted leg, which the crate says "decrypts but every
+    ///   affirmation proof for it is rejected" (`src/bp/leg.rs` 1516–1518); and
+    ///   every step compared with the recorded leaf.
+    #[test]
+    fn the_golden_heals_with_the_legacy_opening_and_a_previous_format_history() {
+        use polymesh_dart::LegRole;
+        let w = GoldenWorld::new();
+        let golden = golden_json();
+        for account in golden["accounts"].as_array().expect("accounts") {
+            let who = account["who"].as_str().expect("who");
+            let asset = account["asset"].as_u64().expect("asset") as u32;
+            let keys = w.keys(who);
+            let mut state = legacy_opening(keys, asset, &DID);
+            assert_eq!(
+                golden_commitment(&state),
+                account["opening"]["commitment"].as_str().expect("opening"),
+                "{who} in {asset}: the legacy opening is not the leaf the chain holds — {}",
+                golden_fields_differing(
+                    &state,
+                    account["opening"]["state"].as_str().expect("state")
+                )
+            );
+            for (k, step) in account["steps"]
+                .as_array()
+                .expect("steps")
+                .iter()
+                .enumerate()
+            {
+                let recorded = &step["operation"];
+                if let Some(leg) = recorded.get("leg") {
+                    let leg = golden_leg_of(leg);
+                    let encrypted = <polymesh_dart::LegEncrypted as codec::Decode>::decode(
+                        &mut &leg.encrypted[..],
+                    )
+                    .expect("the harvested bytes are a LegEncrypted");
+                    assert!(
+                        encrypted.decode().is_err(),
+                        "{who} in {asset}, step {k}: this build does not read a v0.1.0 leg"
+                    );
+                    let (converted, revealed, _mediators) = encrypted
+                        .from_v0()
+                        .expect("from_v0 reads the previous format");
+                    assert_eq!(revealed, Some(asset), "the v0.1.0 leg revealed its asset");
+                    let role = if who == "issuer" {
+                        LegRole::sender()
+                    } else {
+                        LegRole::receiver()
+                    };
+                    let opened = converted
+                        .decrypt(role, keys.inner())
+                        .expect("and decrypts in the account's own role");
+                    assert_eq!(
+                        opened.amount,
+                        recorded["leg_amount"].as_u64().expect("leg_amount"),
+                        "{who} in {asset}, step {k}: the leg's amount, read through from_v0"
+                    );
+                }
+                let change = match golden_op_of(recorded) {
+                    Operation::Mint { amount } => state.mint(amount),
+                    Operation::SenderAffirmation { amount, .. } => {
+                        state.get_sender_affirm_state(amount)
+                    }
+                    Operation::SenderCounterUpdate { .. } => {
+                        state.get_state_for_decreasing_counter()
+                    }
+                    Operation::ReceiverAffirmation { .. } => state.get_receiver_affirm_state(),
+                    Operation::ReceiverClaim { amount, .. } => {
+                        state.get_state_for_claiming_received(amount)
+                    }
+                    other => panic!("the golden records no {other:?}"),
+                };
+                change.unwrap_or_else(|e| panic!("{who} in {asset}, step {k}: {e:?}"));
+                assert!(state.commit_pending_state().expect("promote"));
+                assert_eq!(
+                    golden_commitment(&state),
+                    step["commitment"].as_str().expect("commitment"),
+                    "{who} in {asset}, after step {k}: the legacy heal is not the leaf the chain \
+                     holds — {}",
+                    golden_fields_differing(&state, step["state"].as_str().expect("state"))
+                );
+            }
+        }
     }
 }
