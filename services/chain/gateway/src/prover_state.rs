@@ -3977,12 +3977,28 @@ mod tests {
     // proof did not need it, so a build whose proofs do reads it from here.
     // And every state is recorded with the bytes `write_cached` stores for it
     // — the row a later build proves from before it replays (addendum 2, B).
+    //
+    // A SECOND GOLDEN BESIDE IT, AT v1.0.0 (addendum 3, B4): the same world,
+    // captured by this build on its own pin, whose rebuild from its recorded
+    // operations is green. It is what the NEXT protocol move is measured
+    // against, as `golden.json` was for this one:
+    //
+    //   GOLDEN_V1_CAPTURE=1 cargo test … the_golden_v1   writes it (once)
+    //   cargo test … the_golden_v1                       compares (always)
     // ═══════════════════════════════════════════════════════════════════════
 
     const GOLDEN: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/prover_state/golden.json"
     );
+    /// The same world, captured at DART v1.0.0 (`406b834`), chain chore 7.
+    const GOLDEN_V1: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/prover_state/golden-v1.json"
+    );
+    /// The revision each golden is captured on, and on no other.
+    const GOLDEN_REV: &str = "76f766f732fbf290525fce663487d3c7fcc910c8";
+    const GOLDEN_V1_REV: &str = "406b8349e9cffeaaa48b854573f62286d6b37b7c";
     /// The golden's two assets: numbers in the crate's state, no row anywhere.
     const GOLDEN_A: u32 = 9700;
     const GOLDEN_B: u32 = 9701;
@@ -4266,14 +4282,46 @@ mod tests {
         format!("fields that differ from the recorded state: {differ:?}")
     }
 
-    /// Writes the fixture: on `main`'s tree, at v0.1.0, once — and on no other
-    /// build. The golden IS v0.1.0's states; a capture on a later pin would
+    /// Which golden: its file, the one revision it is captured on, and its
+    /// provenance's words.
+    struct GoldenFile {
+        path: &'static str,
+        rev: &'static str,
+        what: &'static str,
+        captured_on: &'static str,
+        by: &'static str,
+    }
+
+    /// v0.1.0's, captured at commit 0 — its provenance as the file records it.
+    const V0: GoldenFile = GoldenFile {
+        path: GOLDEN,
+        rev: GOLDEN_REV,
+        what: "the order's stop 2 (e)",
+        captured_on: "main at de83461 (chain chore 6 merged), run/chain-chore-7 commit 0",
+        by: "prover_state::tests::the_golden_rebuilds_from_its_recorded_operations, \
+             GOLDEN_CAPTURE=1",
+    };
+
+    /// v1.0.0's, beside it (addendum 3, B4).
+    const V1: GoldenFile = GoldenFile {
+        path: GOLDEN_V1,
+        rev: GOLDEN_V1_REV,
+        what: "addendum 3, B4 — the golden the next protocol move is measured against",
+        captured_on: "run/chain-chore-7 commit 9, on ff561f9",
+        by: "prover_state::tests::the_golden_v1_rebuilds_from_its_recorded_operations, \
+             GOLDEN_V1_CAPTURE=1",
+    };
+
+    /// Writes a golden: on its own revision, once — and on no other build. A
+    /// golden IS one revision's states; a capture on another pin would
     /// overwrite the evidence with the thing it is evidence against.
-    fn golden_capture(w: &GoldenWorld) {
+    fn golden_capture(w: &GoldenWorld, file: &GoldenFile) {
         assert_eq!(
             crate::version::DART_REV,
-            "76f766f732fbf290525fce663487d3c7fcc910c8",
-            "the golden is captured on DART v0.1.0's tree only (commit 0)"
+            file.rev,
+            "{} is captured on DART {} only",
+            file.path,
+            file.rev
         );
         crate::warm_dart_parameters();
         let mut tree = Replica::new(1).expect("an account tree");
@@ -4314,13 +4362,15 @@ mod tests {
         }
         let golden = serde_json::json!({
             "provenance": {
-                "what": "the states and commitments the prover derives for the test master's issuer \
-                         and investor in two assets, from the operations recorded here; chain chore 7, \
-                         the order's stop 2 (e)",
-                "captured_on": "main at de83461 (chain chore 6 merged), run/chain-chore-7 commit 0",
+                "what": format!(
+                    "the states and commitments the prover derives for the test master's issuer \
+                     and investor in two assets, from the operations recorded here; chain chore 7, \
+                     {}",
+                    file.what
+                ),
+                "captured_on": file.captured_on,
                 "dart": crate::version::DART_REV,
-                "by": "prover_state::tests::the_golden_rebuilds_from_its_recorded_operations, \
-                       GOLDEN_CAPTURE=1",
+                "by": file.by,
                 "master": "the tests' MASTER; labels issuer:golden, investor:golden, platform_tier0",
                 "sealed": "each state as write_cached stores it in chain_account_states: its SCALE \
                            encoding sealed by the master (seal_state); addendum 2, B",
@@ -4328,10 +4378,14 @@ mod tests {
             },
             "accounts": accounts,
         });
-        std::fs::create_dir_all(std::path::Path::new(GOLDEN).parent().expect("a directory"))
-            .expect("the fixture directory");
+        std::fs::create_dir_all(
+            std::path::Path::new(file.path)
+                .parent()
+                .expect("a directory"),
+        )
+        .expect("the fixture directory");
         std::fs::write(
-            GOLDEN,
+            file.path,
             serde_json::to_string_pretty(&golden).expect("json") + "\n",
         )
         .expect("write the golden");
@@ -4342,11 +4396,12 @@ mod tests {
     /// commitments alone. `None` when all thirteen match; else the first that
     /// does not, naming the account, the step and the fields that differ. The
     /// keys are asserted outright: they must not move on any build.
-    fn golden_heal_first_difference(w: &GoldenWorld) -> Option<String> {
-        let text = std::fs::read_to_string(GOLDEN).unwrap_or_else(|e| {
+    fn golden_heal_first_difference(w: &GoldenWorld, file: &GoldenFile) -> Option<String> {
+        let text = std::fs::read_to_string(file.path).unwrap_or_else(|e| {
             panic!(
-                "the golden is missing ({GOLDEN}): {e} — it is captured once on v0.1.0's tree \
-                 with GOLDEN_CAPTURE=1; a missing golden fails, never skips (rule 28)"
+                "the golden is missing ({}): {e} — it is captured once on DART {} ({}); a \
+                 missing golden fails, never skips (rule 28)",
+                file.path, file.rev, file.by
             )
         });
         let golden: serde_json::Value = serde_json::from_str(&text).expect("the golden's json");
@@ -4449,10 +4504,10 @@ mod tests {
     fn the_golden_heal_as_it_stands_cannot_rebuild_a_pre_upgrade_account() {
         let w = GoldenWorld::new();
         if std::env::var_os("GOLDEN_CAPTURE").is_some() {
-            golden_capture(&w);
+            golden_capture(&w, &V0);
         }
         assert_eq!(
-            golden_heal_first_difference(&w).as_deref(),
+            golden_heal_first_difference(&w, &V0).as_deref(),
             Some(
                 "issuer in 9700: the opening this build derives is not the opening the chain \
                  holds — fields that differ from the recorded state: [\"identity\", \"rho\", \
@@ -4462,18 +4517,68 @@ mod tests {
         );
     }
 
+    /// THE GOLDEN AT v1.0.0 REBUILDS FROM ITS RECORDED OPERATIONS (addendum 3,
+    /// B4). The same world as `golden.json`, captured by this build on its own
+    /// pin: every opening and every step this build rebuilds, from the recorded
+    /// operations against a tree of the recorded commitments alone, is the
+    /// recorded leaf — thirteen of thirteen. It is what the next protocol move
+    /// is measured against, exactly as `golden.json` measured this one; its
+    /// legs are this build's own (v1.0.0's layout), so the next move meets
+    /// them as this move met v0.1.0's.
+    #[test]
+    fn the_golden_v1_rebuilds_from_its_recorded_operations() {
+        let w = GoldenWorld::new();
+        if std::env::var_os("GOLDEN_V1_CAPTURE").is_some() {
+            golden_capture(&w, &V1);
+        }
+        assert_eq!(
+            golden_heal_first_difference(&w, &V1),
+            None,
+            "the v1.0.0 golden rebuilds from its recorded operations on DART v1.0.0"
+        );
+        let golden: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(GOLDEN_V1).expect("the v1 golden"))
+                .expect("its json");
+        assert_eq!(
+            golden["provenance"]["dart"].as_str(),
+            Some(GOLDEN_V1_REV),
+            "captured on this pin"
+        );
+        for account in golden["accounts"].as_array().expect("accounts") {
+            for step in account["steps"].as_array().expect("steps") {
+                if let Some(leg) = step["operation"].get("leg") {
+                    let leg = golden_leg_of(leg);
+                    let encrypted = <polymesh_dart::LegEncrypted as codec::Decode>::decode(
+                        &mut &leg.encrypted[..],
+                    )
+                    .expect("a LegEncrypted");
+                    assert!(
+                        encrypted.decode().is_ok(),
+                        "its legs are this build's own layout"
+                    );
+                }
+            }
+        }
+    }
+
     /// THE CACHE'S ROWS, AS RECORDED (addendum 2, B). The gateway proves from a
     /// row of `chain_account_states` where it is current, and replays only
-    /// where it is absent or stale (`resolve_for_proof`). So the golden holds
-    /// each state as `write_cached` sealed it, and this asks of every one:
-    /// does the row this build opens decode to the state recorded beside it,
-    /// committing to the same leaf? Sealing is ours, not the crate's; the
-    /// decode is the crate's layout. Whether such a row is current and still
-    /// PROVES on a later build is asked where that build is.
+    /// where it is absent or stale (`resolve_for_proof`). So each golden holds
+    /// each state as `write_cached` sealed it, and this asks of every one, in
+    /// both goldens: does the row this build opens decode to the state recorded
+    /// beside it, committing to the same leaf? Sealing is ours, not the
+    /// crate's; the decode is the crate's layout. Whether such a row is current
+    /// and still PROVES on a later build is asked where that build is.
     #[test]
     fn the_golden_sealed_rows_open_to_its_states() {
         let w = GoldenWorld::new();
-        let text = std::fs::read_to_string(GOLDEN).expect("the golden");
+        for file in [&V0, &V1] {
+            golden_sealed_rows_open(&w, file);
+        }
+    }
+
+    fn golden_sealed_rows_open(w: &GoldenWorld, file: &GoldenFile) {
+        let text = std::fs::read_to_string(file.path).expect("the golden");
         let golden: serde_json::Value = serde_json::from_str(&text).expect("the golden's json");
         let mut rows = 0;
         for account in golden["accounts"].as_array().expect("accounts") {
@@ -4501,7 +4606,7 @@ mod tests {
                 rows += 1;
             }
         }
-        assert_eq!(rows, 13, "four openings and nine steps");
+        assert_eq!(rows, 13, "{}: four openings and nine steps", file.path);
     }
 
     // ── ADDENDUM 2, B: THE THREE QUESTIONS OF A PRE-UPGRADE ACCOUNT ──────────
