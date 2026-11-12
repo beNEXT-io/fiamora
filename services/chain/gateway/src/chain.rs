@@ -123,25 +123,17 @@ pub async fn chain_info() -> Result<()> {
         }
     }
 
-    // The chain's own DART parameters, loaded before any tree work. Loading
-    // these against the wrong revision is where `InvalidProof` starts.
+    // The chain's own DART parameters, loaded before any tree work. The
+    // preflight above has passed, so a cache this pin refuses is the chain's to
+    // refresh, and the refusal says so (`dart_params`; F4).
     let cached = api
         .query()
         .confidential_assets()
         .cached_dart_parameters()
         .await
-        .context("REFUSING: could not read cached DART parameters")?
-        .context("REFUSING: the chain published no DART parameters")?;
-    polymesh_dart::init::load_params(&cached[..]).map_err(|e| {
-        anyhow::anyhow!(
-            "REFUSING: chain DART parameters rejected by the pinned \
-             revision ({DART_REV}) — this is the version-skew signature: {e:?}"
-        )
-    })?;
-    println!(
-        "dart params    : {} bytes, accepted by the pinned revision",
-        cached.len()
-    );
+        .context("REFUSING: could not read cached DART parameters")?;
+    let bytes = crate::dart_params::load_from_chain(cached)?;
+    println!("dart params    : {bytes} bytes, accepted by the pinned revision");
 
     println!("\n── the replica (C44) ────────────────────────────");
     let height = api
@@ -2607,13 +2599,14 @@ async fn full_status(config: &Config, instance: &str) -> Result<crate::reconcile
         .await?
         .context("the node returned no runtime version")?;
 
+    // THE SAME DOOR AS THE BURST'S (`dart_params`): its words reach the status
+    // line, `status read failed (heartbeat still fresh): REFUSING: …`.
     let cached = api
         .query()
         .confidential_assets()
         .cached_dart_parameters()
-        .await?
-        .context("no DART parameters")?;
-    polymesh_dart::init::load_params(&cached[..]).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        .await?;
+    crate::dart_params::load_from_chain(cached)?;
 
     let chain_root = api
         .query()

@@ -1,0 +1,10 @@
+{
+ "what": "the inner bytes of ConfidentialAssets::CachedDartParameters (a SCALE Vec<u8>, its compact length stripped), read once by state_getStorage(0x8efdde7c7ab3e35b243263933b631af082c1ade0e085defe38bc95b588fa7192, <hash>) — public parameters, no key material",
+ "node": "https://testnet-rpc.polymesh.live",
+ "read_at": "finalized #26680725, 0xbf0a68952f4526ea65862bae58b9d75e8e42407452e29e139d2f26d9e3d4b720, 12 November 2026 ~16:50 GMT",
+ "runtime": "polymesh_testnet 8001030 (DART v0.1.0)",
+ "file": "testnet-8001030.bin",
+ "bytes": 2170731,
+ "sha256": "6a40922db20812fcc22e2a43c99cdc2a418169e12ca0de1d43a3ada7ef5c2772",
+ "purpose": "chain chore 7, F4 and addendum 4, A (c): the cache Testnet will still hold after the 8002000 upgrade until Polymesh refreshes it — the bytes this pin's load_params refuses, so the refusal's words are pinned on the real thing rather than a truncation"
+}

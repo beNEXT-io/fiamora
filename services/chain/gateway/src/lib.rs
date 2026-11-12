@@ -71,6 +71,7 @@ pub mod burst;
 pub mod chain;
 pub mod code;
 pub mod config;
+pub mod dart_params;
 pub mod db;
 pub mod evidence;
 pub mod finality;

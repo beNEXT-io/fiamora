@@ -1,0 +1,122 @@
+//! CHAIN CHORE 7, ADDENDUM 4, A (c) — A CACHE THIS PIN REFUSES IS NAMED FOR
+//! WHOSE IT IS (F4).
+//!
+//! Pinned on TESTNET'S OWN BYTES (`tests/fixtures/dart_params/`, 2,170,731 B,
+//! read at #26680725 under 8001030), not on a truncation: the case is the
+//! upgrade day's, when Polymesh 8002000 has left that cache in place. The gate
+//! sets no size limit, and gitleaks reads patches, not binaries, so the fixture
+//! costs the repository two megabytes and nothing else.
+//!
+//! A binary of its own, and ONE test: `load_params` sets the process's
+//! parameters one at a time, and this attempts a load that is refused on
+//! purpose — so no other test may share its process, and its own steps must
+//! not race each other.
+use sha2::{Digest as _, Sha256};
+
+use fiamora_chain_gateway::dart_params::{load_from_chain, NOT_THIS_BUILDS, NO_CACHE};
+
+fn testnets_cache() -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/dart_params/testnet-8001030.bin");
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| {
+        panic!(
+            "the fixture {}: {e} — a missing fixture fails, never skips (rule 28)",
+            path.display()
+        )
+    });
+    assert_eq!(bytes.len(), 2_170_731, "the fixture is the cache as read");
+    assert_eq!(
+        hex::encode(Sha256::digest(&bytes)),
+        "6a40922db20812fcc22e2a43c99cdc2a418169e12ca0de1d43a3ada7ef5c2772",
+        "the fixture is the cache as read"
+    );
+    bytes
+}
+
+fn this_pins_own() -> Vec<u8> {
+    let mut own = Vec::new();
+    polymesh_dart::init::save_params(&mut own).expect("save_params");
+    own
+}
+
+/// Testnet's v0.1.0 cache is refused in the precondition's words — whose it is
+/// and that nothing was proved — never as version skew. The refused load leaves
+/// the process with this pin's own parameters, so a reader that refused can
+/// load a refreshed cache later. This pin's own bytes load, and an empty cache
+/// is named as one.
+#[test]
+fn testnets_v0_cache_is_refused_naming_whose_it_is_and_this_pins_own_loads() {
+    fiamora_chain_gateway::warm_dart_parameters();
+    let own = this_pins_own();
+    assert_eq!(
+        own.len(),
+        2_171_190,
+        "this pin's own parameters, as stop 4 measured them"
+    );
+
+    let refused = load_from_chain(Some(testnets_cache()))
+        .expect_err("v1.0.0 refuses v0.1.0's cached parameters (F4)");
+    let words = format!("{refused:#}");
+    println!("{words}");
+    for needle in [
+        "REFUSING: ",
+        NOT_THIS_BUILDS,
+        "It is Polymesh's to refresh",
+        "the chain holds 2170731 bytes",
+        fiamora_chain_gateway::version::DART_REV,
+    ] {
+        assert!(words.contains(needle), "{needle:?} not in: {words}");
+    }
+    assert!(
+        !words.contains("version-skew") && !words.contains("rejected by the pinned revision"),
+        "not the version-skew words, which send the reader to our pin: {words}"
+    );
+
+    assert!(
+        this_pins_own() == own,
+        "the refused load left the process with parameters that are not this pin's own"
+    );
+
+    assert_eq!(
+        load_from_chain(Some(own.clone())).expect("this pin's own bytes load"),
+        own.len()
+    );
+
+    let empty = format!(
+        "{:#}",
+        load_from_chain(None).expect_err("no cache is refused")
+    );
+    assert!(empty.contains(NO_CACHE), "{empty}");
+}
+
+/// ONE DOOR (rule 9): the three readers once each loaded the chain's
+/// parameters with words of their own, and two of them said "version skew".
+/// Read from the crate's source as it stands (rule 15), no file but
+/// `dart_params.rs` calls `load_params`, so a fourth reader cannot bring its own
+/// words back.
+#[test]
+fn only_the_door_loads_the_chains_parameters() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut callers = Vec::new();
+    for entry in std::fs::read_dir(&src).expect("the crate's src") {
+        let path = entry.expect("an entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("a source file");
+        if text.contains("init::load_params(") {
+            callers.push(
+                path.file_name()
+                    .expect("a name")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
+    callers.sort();
+    assert_eq!(
+        callers,
+        ["dart_params.rs"],
+        "the chain's parameters are loaded through `dart_params` alone"
+    );
+}
