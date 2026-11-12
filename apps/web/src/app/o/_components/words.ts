@@ -514,9 +514,9 @@ export const POLICY_WORDS = {
   policy_reason: "a reason is required — at least ten characters; nothing was recorded",
   policy_version: "someone recorded a policy since this page was drawn — the one in force is above; choose again",
   policy_invalid: "the form was not understood — choose permit with warning or forbid; nothing was recorded",
-  // R2a (stop 2 (b)): THE SECOND KEY'S TWO REFUSALS — the agent's setting, which arrives with R2b, and grounds the act
-  // could not read. Each refused before anything is written, so nothing was recorded is true here too.
-  policy_agent: "the agent decides arrives with R2b — choose another setting; nothing was recorded",
+  // R2a (stop 2 (b)): THE SECOND KEY'S REFUSAL — conditions the act could not read, refused before anything is written,
+  // so nothing was recorded is true here too. (R2a's other, the agent's setting refused until R2b, is gone: R2b records
+  // level 3.)
   policy_referral:
     "the conditions were not understood — tick at least one condition, give the threshold a whole number of units above zero and the sample a whole number of two or more; nothing was recorded",
   // NEVER "NOTHING WAS RECORDED" (W4's review): the event is written after the version commits, so a fault there
@@ -552,7 +552,7 @@ export const REFERRAL_WORDS = {
     grounds: { strong: "Level 2 · Conditions decide", rest: " — those, and any subscription where a ticked condition holds:" },
     agent: {
       strong: "Level 3 · An agent decides",
-      rest: " — level 2's subscriptions, decided first by an agent; what it will not decide goes to a mediator (arrives with R2b)",
+      rest: " — level 2's subscriptions, decided first by an agent; what it will not decide goes to a mediator",
     },
   } satisfies Record<ReferralSetting, { strong: string; rest: string }>,
   /** The conditions that carry no number, as the head, the cell and the queue name them. */
@@ -583,15 +583,15 @@ export const REFERRAL_WORDS = {
 export const POLICY_COLUMNS: readonly string[] = ["Version", "Duties", "Referral", "By", "Reason", "Recorded"];
 
 /** The policy page's refusals, each the key of its `?msg=` sentence there. */
-const POLICY_MESSAGES = ["policy_reason", "policy_version", "policy_invalid", "policy_agent", "policy_referral", "policy_failed"] as const satisfies readonly (keyof typeof POLICY_WORDS)[];
+const POLICY_MESSAGES = ["policy_reason", "policy_version", "policy_invalid", "policy_referral", "policy_failed"] as const satisfies readonly (keyof typeof POLICY_WORDS)[];
 export type PolicyMessage = (typeof POLICY_MESSAGES)[number];
 
 /**
- * THE REFUSALS THAT KEEP WHAT WAS TYPED (R2a; R1c's draft): the reason's floor, the agent, the grounds, a fault — the
- * page reads its draft back after one of these. Not `policy_version`: the policy in force moved, and the page draws
- * it, so a reader chooses again from what is now true. Not `policy_invalid`: no form of this page posts one.
+ * THE REFUSALS THAT KEEP WHAT WAS TYPED (R2a; R1c's draft): the reason's floor, the grounds, a fault — the page reads
+ * its draft back after one of these. Not `policy_version`: the policy in force moved, and the page draws it, so a
+ * reader chooses again from what is now true. Not `policy_invalid`: no form of this page posts one.
  */
-export const POLICY_KEEPS_DRAFT: readonly PolicyMessage[] = ["policy_reason", "policy_agent", "policy_referral", "policy_failed"];
+export const POLICY_KEEPS_DRAFT: readonly PolicyMessage[] = ["policy_reason", "policy_referral", "policy_failed"];
 
 /** A `?msg=` the policy page answers with its sentence — or null for anything else, looked up as an own key. */
 export function policyMessageOf(value: string | undefined): PolicyMessage | null {

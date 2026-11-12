@@ -2974,29 +2974,30 @@ describe("W4 — the duties policy's words, by name: the card, the page, the ban
     expect(POLICY_COLUMNS).toEqual(["Version", "Duties", "Referral", "By", "Reason", "Recorded"]);
   });
 
-  it("the policy page's six refusals, each by its key — never the case acts' map — and the four that keep what was typed", () => {
+  it("the policy page's five refusals, each by its key — never the case acts' map — and the three that keep what was typed", () => {
     expect(POLICY_WORDS).toMatchObject({
       policy_reason: "a reason is required — at least ten characters; nothing was recorded",
       policy_version: "someone recorded a policy since this page was drawn — the one in force is above; choose again",
       policy_invalid: "the form was not understood — choose permit with warning or forbid; nothing was recorded",
-      // R2a (stop 2 (b)): the agent's setting, which arrives with R2b, and grounds the act could not read — word for word the order's.
-      policy_agent: "the agent decides arrives with R2b — choose another setting; nothing was recorded",
+      // R2a (stop 2 (b)): grounds the act could not read — word for word the order's.
       policy_referral:
         "the conditions were not understood — tick at least one condition, give the threshold a whole number of units above zero and the sample a whole number of two or more; nothing was recorded",
       // W4's review: never "nothing was recorded" — the event follows the commit, and a fault there leaves the version.
       policy_failed: "the act did not finish — the policy in force is the one above; if it is not your choice, try again",
     });
     expect(POLICY_WORDS.policy_failed, "a fault after the commit leaves the version: the sentence must not deny it").not.toMatch(/nothing was/);
-    expect(["policy_reason", "policy_version", "policy_invalid", "policy_agent", "policy_referral", "policy_failed"].map((key) => policyMessageOf(key))).toEqual([
+    expect(["policy_reason", "policy_version", "policy_invalid", "policy_referral", "policy_failed"].map((key) => policyMessageOf(key))).toEqual([
       "policy_reason",
       "policy_version",
       "policy_invalid",
-      "policy_agent",
       "policy_referral",
       "policy_failed",
     ]);
-    // WHAT WAS TYPED, KEPT after the floor, the agent, the grounds and a fault; never after the version moved.
-    expect(POLICY_KEEPS_DRAFT).toEqual(["policy_reason", "policy_agent", "policy_referral", "policy_failed"]);
+    // R2b: THE AGENT'S REFUSAL IS GONE — level 3 is recorded; its key answers nothing and its sentence is nowhere.
+    expect(policyMessageOf("policy_agent"), "R2b records level 3: no refusal names it").toBeNull();
+    expect(Object.values(POLICY_WORDS).join(" ")).not.toContain("arrives with R2b");
+    // WHAT WAS TYPED, KEPT after the floor, the grounds and a fault; never after the version moved.
+    expect(POLICY_KEEPS_DRAFT).toEqual(["policy_reason", "policy_referral", "policy_failed"]);
     expect(policyMessageOf("seat_held"), "a seat key is the seats page's").toBeNull();
     expect(policyMessageOf("constructor"), "an own key, never the prototype").toBeNull();
   });
@@ -3099,7 +3100,7 @@ describe("R2a — the referral's words, by name: the four settings, the grounds,
       grounds: { strong: "Level 2 · Conditions decide", rest: " — those, and any subscription where a ticked condition holds:" },
       agent: {
         strong: "Level 3 · An agent decides",
-        rest: " — level 2's subscriptions, decided first by an agent; what it will not decide goes to a mediator (arrives with R2b)",
+        rest: " — level 2's subscriptions, decided first by an agent; what it will not decide goes to a mediator",
       },
     });
   });

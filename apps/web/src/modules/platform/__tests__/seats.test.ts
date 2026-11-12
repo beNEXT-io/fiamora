@@ -1151,10 +1151,17 @@ describe("R2a — the second key on the record: recordPolicy judges the referral
     expect(await policyOf(W4_TENANT, assetOf("a"))).toMatchObject({ version: 4, since: 3, referral: { setting: "every" }, referralSince: 4 });
   });
 
-  it("refuses the agent by name — PolicyActRefusal('agent'): it arrives with R2b — and writes nothing", async () => {
-    await expect(record({ setting: "agent", grounds: ["first-time"], threshold: null, sample: null })).rejects.toMatchObject({ name: "PolicyActRefusal", reason: "agent" });
+  it("R2b: RECORDS THE AGENT — level 3, with its conditions — and refuses it with none, as level 2 is refused (0070's CHECK under either)", async () => {
+    // THE DECOY FIRST (rule 20): level 3 with no condition is the conditions' refusal, nothing written.
+    await expect(record({ setting: "agent", grounds: [], threshold: null, sample: null })).rejects.toMatchObject({ name: "PolicyActRefusal", reason: "referral" });
     expect(await versionsOf("a")).toEqual([1]);
-    expect(await policyEvents("a")).toEqual([]);
+    // THEN LEVEL 3 RECORDED: its conditions kept, in their order, the version and its event.
+    expect(await record({ setting: "agent", grounds: ["threshold", "first-time"], threshold: 50n, sample: null })).toMatchObject({
+      version: 2,
+      referral: { setting: "agent", grounds: ["first-time", "threshold"], threshold: 50n, sample: null },
+    });
+    expect(await policyOf(W4_TENANT, assetOf("a"))).toMatchObject({ version: 2, referral: { setting: "agent", grounds: ["first-time", "threshold"] } });
+    expect(await versionsOf("a")).toEqual([1, 2]);
   });
 
   it("refuses every referral it does not understand — PolicyActRefusal('referral') — before anything is written", async () => {

@@ -41,14 +41,15 @@ import { recordAssetPolicy } from "../../actions";
  * before its sentence; on the right *Referral — who decides a subscription*, four levels numbered as the charter
  * counts them, each *Level ⟨n⟩ · ⟨name⟩* bold before its meaning: *A person decides*, *The offering decides* (the
  * default), *Conditions decide* with its four boxes beneath — a first-time counterparty; above ⟨N⟩ units; a sample,
- * one in every ⟨N⟩ subscriptions; an open finding by an auditor — and *An agent decides* shown, which the act refuses
- * until R2b. Whatever the level, an offering that requires a mediator refers every subscription (the issuer's floor,
- * addendum 2, A). What is in force checked and filled; beneath, one reason, *Record policy*, and *Cancel* back to the
+ * one in every ⟨N⟩ subscriptions; an open finding by an auditor — and *An agent decides* (level 3, R2b), drawn like the
+ * others. THE FOUR BOXES SERVE LEVEL 3 AS WELL: they stay under level 2, and at level 3 what they refer the agent
+ * decides first (0070's CHECK asks for one under either, and the act refuses neither without one). Whatever the level,
+ * an offering that requires a mediator refers every subscription (the issuer's floor, addendum 2, A). What is in force checked and filled; beneath, one reason, *Record policy*, and *Cancel* back to the
  * seats page. No script: a number beside an unticked box is the act's to ignore, a ticked box without its number the
  * act's to refuse.
  *
  * POSTED: `recordAssetPolicy`, unbound, the form's hidden fields its own — never closed over (the bound-action trap).
- * A refusal comes back HERE with its sentence and, after the reason's floor, the agent, the grounds or a fault, the
+ * A refusal comes back HERE with its sentence and, after the reason's floor, the grounds or a fault, the
  * form holding what was typed (R1c's draft, read back only for this asset); success lands on the seats page with the
  * version recorded.
  *
@@ -101,7 +102,7 @@ export default async function PolicyPage({
   const threshold = draft ? (draft.threshold ?? "") : current.referral.threshold === null ? "" : (typedTokenAmount(current.referral.threshold, exponent) ?? "");
   const sample = draft ? (draft.sample ?? "") : current.referral.sample === null ? "" : String(current.referral.sample);
 
-  /** A radio's sentence: its lead bold, then what it means (addendum 2, B; the console's act pages, commit 5) — in the label's own colour, so the agent's stays muted. */
+  /** A radio's sentence: its lead bold, then what it means (addendum 2, B; the console's act pages, commit 5) — in the label's own colour. */
   const led = (sentence: { strong: string; rest: string }) => (
     <span>
       <strong className="font-semibold">{sentence.strong}</strong>
@@ -110,8 +111,8 @@ export default async function PolicyPage({
   );
 
   /** One setting's radio, its sentence beside it — the one chosen checked. */
-  const settingRadio = (value: ReferralSetting, muted = false) => (
-    <label key={value} className={`flex items-start gap-2${muted ? " text-neutral-600" : ""}`}>
+  const settingRadio = (value: ReferralSetting) => (
+    <label key={value} className="flex items-start gap-2">
       <input type="radio" name="referral" value={value} required defaultChecked={value === setting} className="mt-1" />
       {led(REFERRAL_WORDS.sentence[value])}
     </label>
@@ -202,8 +203,8 @@ export default async function PolicyPage({
                 </label>
               ))}
             </div>
-            {/* THE AGENT, SHOWN AND REFUSED (ruling 3.2): the whole dial drawn; the act answers it with its sentence until R2b. */}
-            {settingRadio("agent", true)}
+            {/* THE AGENT (R2b), drawn like the others, beneath the boxes it shares with level 2 (drawing 2). */}
+            {settingRadio("agent")}
           </fieldset>
         </div>
         <label className="flex w-full flex-col gap-1">

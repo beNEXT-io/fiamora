@@ -7424,9 +7424,11 @@ export function sampled(orderId: string, n: number): boolean {
 /**
  * WHAT THE POLICY IN FORCE MAKES OF ONE ACCEPTED ORDER (R2a, stop 3) — pure, given the facts that held at acceptance:
  * *every* refers it (`every`); the *offering* decides by its own requirement (`offering`, or nothing); the policy's
- * grounds — and the agent's setting, which in R2a evaluates as the grounds and in R2b says who decides — refer it by
- * every ticked ground that held, in `REFERRAL_GROUNDS`' order: a first-time counterparty; more units than the
- * threshold (equal is not above); the sample's pick; an open finding on the asset. Nothing held is cleared.
+ * grounds — and under the *agent*, level 3, the same grounds refer as at level 2 — refer it by every ticked ground that
+ * held, in `REFERRAL_GROUNDS`' order: a first-time counterparty; more units than the threshold (equal is not above);
+ * the sample's pick; an open finding on the asset. Nothing held is cleared. AT LEVEL 3 THE AGENT DECIDES WHAT THEY
+ * REFER (R2b): first, by the rules' letter, and what it leaves goes to a mediator (`decideAsAgent`) — this function
+ * says only what is referred, at either level, and nothing here changes with it.
  *
  * THE ISSUER'S REQUIREMENT IS A FLOOR AT EVERY LEVEL (the founder's ruling at R2a's walk, 8 November — addendum 2, A):
  * the issuer carries the responsibility (D-1), so an offering published with a mediator required refers every
@@ -8778,6 +8780,57 @@ export interface AgentDecideResult {
 }
 
 const agentRequestSchema = z.object({ agent: z.literal(AGENT_NAME), dryRun: z.boolean().optional() });
+
+/** One case the agent is asked about: a settlement of an asset at level 3, and when our record of it was written. */
+export interface AgentCase {
+  assetId: string;
+  settlementId: string;
+  createdAt: Date;
+}
+
+/**
+ * THE AGENT'S CASES IN ONE OPERATOR (R2b, stop 2; the reading's gap 11): every asset whose policy in force is at
+ * level 3 — the dial read as `decideAsAgent` reads it — and every platform settlement of those assets that is
+ * PENDING, REFERRED, UNDECIDED and carries NO VERDICT, oldest first by our record's clock. Read through the seam (the
+ * settlements are `chain`'s) and this module's own tables. A case a person holds is listed: the agent meets it and
+ * leaves it, and says so — the command's line is where a person reads that the agent left it.
+ */
+export async function agentCasesOf(tenantId: string): Promise<{ cases: AgentCase[]; assetsAtAgent: number }> {
+  const tenant = parse(z.string().uuid(), tenantId);
+  const owned = await withTenant(tenant, (tx) => tx.select({ id: assets.id }).from(assets).orderBy(asc(assets.createdAt), asc(assets.id)));
+  const atAgent: string[] = [];
+  for (const asset of owned) {
+    if ((await referralSettingNow(tenant, asset.id)) === "agent") atAgent.push(asset.id);
+  }
+  const seam = new ChainSeam();
+  const cases: AgentCase[] = [];
+  for (const assetId of atAgent) {
+    const waiting = (await seam.settlementsOfAsset({ tenantId: tenant, assetId })).filter(
+      (row) => row.origin === "platform" && row.orderId !== null && row.domainState === "pending" && row.verdictId === null,
+    );
+    if (waiting.length === 0) continue;
+    const orderIds = waiting.flatMap((row) => (row.orderId === null ? [] : [row.orderId]));
+    const referred = new Set(
+      (
+        await withTenant(tenant, (tx) =>
+          tx.select({ orderId: referrals.orderId }).from(referrals).where(and(inArray(referrals.orderId, orderIds), eq(referrals.outcome, "referred"))),
+        )
+      ).map((row) => row.orderId),
+    );
+    const decided = new Set(
+      (
+        await withTenant(tenant, (tx) =>
+          tx.select({ settlementId: decisions.settlementId }).from(decisions).where(inArray(decisions.settlementId, waiting.map((row) => row.id))),
+        )
+      ).map((row) => row.settlementId),
+    );
+    for (const row of waiting) {
+      if (row.orderId !== null && referred.has(row.orderId) && !decided.has(row.id)) cases.push({ assetId, settlementId: row.id, createdAt: row.createdAt });
+    }
+  }
+  cases.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.settlementId.localeCompare(b.settlementId));
+  return { cases, assetsAtAgent: atAgent.length };
+}
 
 /**
  * THE DIAL AS IT STANDS — the referral setting of the asset's highest policy version, read lean under its tenant: the
@@ -10193,8 +10246,8 @@ export type Duties = (typeof DUTIES)[number];
 /**
  * THE SECOND KEY'S FOUR SETTINGS (SPEC-0005 R2a, ruling 3.2) — who decides a subscription: *every* one to a person
  * (level 0); the *offering* decides by its own requirement (level 1, W1's, the default); the policy's *grounds*; an
- * *agent* decides what the grounds refer (R2b — `recordPolicy` refuses it until then). `asset_policies_referral_check`
- * says the same.
+ * *agent* decides first what the grounds refer (level 3, R2b — *rules-mirror v1*, `decideAsAgent`).
+ * `asset_policies_referral_check` says the same.
  */
 export const REFERRAL_SETTINGS = ["every", "offering", "grounds", "agent"] as const;
 export type ReferralSetting = (typeof REFERRAL_SETTINGS)[number];
@@ -10263,11 +10316,12 @@ export class AssetPolicyMissing extends Error {
 }
 
 /**
- * Why the policy page's act refused (W4) — each the key of its `?msg=` sentence. R2a: `agent`, the setting that arrives
- * with R2b; `referral`, the second key not understood — no ground under *grounds*, a ground under another setting, a
- * threshold or a sample missing, out of range or given where its ground is not ticked.
+ * Why the policy page's act refused (W4) — each the key of its `?msg=` sentence. R2a: `referral`, the second key not
+ * understood — no ground under *grounds* or *agent*, a ground under another setting, a threshold or a sample missing,
+ * out of range or given where its ground is not ticked. (R2a's `agent` — the setting refused until R2b — is gone with
+ * the refusal: R2b records level 3.)
  */
-export type PolicyActRefusalReason = "reason" | "version" | "agent" | "referral";
+export type PolicyActRefusalReason = "reason" | "version" | "referral";
 
 /** The policy act's refusal: typed, with its reason, so the action maps it to a sentence and never to a fault. */
 export class PolicyActRefusal extends Error {
@@ -10688,17 +10742,17 @@ export const REFERRAL_SAMPLE_MAX = 2_147_483_647;
 
 /**
  * THE SECOND KEY, JUDGED BEFORE ANYTHING IS WRITTEN (R2a, stop 2 (a)) — the database's CHECKs say the same, so a
- * refusal here is the first word and a refusal there a fault. *agent* arrives with R2b: refused by name. Otherwise:
- * every ground a known one, at most once, kept in `REFERRAL_GROUNDS`' order; at least one under *grounds*, none under
- * *every* or *offering*; a threshold — the asset's minor units, I-13 — exactly when its ground is ticked, and then
+ * refusal here is the first word and a refusal there a fault. Every ground a known one, at most once, kept in
+ * `REFERRAL_GROUNDS`' order; at least one under *grounds* and under *agent* (R2b: the agent decides what they refer),
+ * none under *every* or *offering*; a threshold — the asset's minor units, I-13 — exactly when its ground is ticked, and then
  * above zero; a sample exactly when its ground is ticked, and then a whole number of two or more.
  */
 function validReferral(posted: { setting: ReferralSetting; grounds: readonly string[]; threshold: bigint | null; sample: number | null }): AssetReferral {
-  if (posted.setting === "agent") throw new PolicyActRefusal("agent");
   const known = new Set<string>(REFERRAL_GROUNDS);
   if (posted.grounds.some((ground) => !known.has(ground)) || new Set(posted.grounds).size !== posted.grounds.length) throw new PolicyActRefusal("referral");
   const grounds = REFERRAL_GROUNDS.filter((ground) => posted.grounds.includes(ground));
-  if ((posted.setting === "grounds") !== grounds.length > 0) throw new PolicyActRefusal("referral");
+  // CONDITIONS UNDER LEVEL 2 AND LEVEL 3 ALIKE (R2b): the agent decides what the conditions refer, so it has some.
+  if ((posted.setting === "grounds" || posted.setting === "agent") !== grounds.length > 0) throw new PolicyActRefusal("referral");
   const ticked = (ground: ReferralGround) => grounds.includes(ground);
   // THE COLUMN'S BOUND HERE TOO, not only in the page's parser (R2a's review): a direct caller is judged the same.
   if (ticked("threshold") !== (posted.threshold !== null) || (posted.threshold !== null && (posted.threshold <= 0n || posted.threshold > TOKEN_AMOUNT_MAX))) {
