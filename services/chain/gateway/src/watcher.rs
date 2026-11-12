@@ -676,32 +676,44 @@ pub enum Classification {
     #[allow(missing_docs)]
     // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     Undecided { why: String },
-    /// A LEG OF THE PREVIOUS FORMAT (chain chore 7, the order's stop 2 (b)) —
-    /// DART v0.1.0's encryption, which this build does not read
-    /// ([`PREVIOUS_FORMAT`], [`is_previous_format`]). Named, counted and NOT
-    /// kept: every pre-upgrade settlement is rejected or finalized by the
-    /// upgrade's migration, ours are matched by reference before tier 2 is
-    /// asked, and a stranger's leg of the old format is nothing this build
-    /// could ever act on. The cursor moves on — never a halt, never a guess.
-    PreviousFormat {
-        /// Which event and leg, in words.
-        why: String,
-    },
 }
 
-/// The disposition's words, one text for the watcher and the vantage table.
+/// The words for a leg of the previous format — one text for the cycle line,
+/// the vantage table and the history's halt.
 pub const PREVIOUS_FORMAT: &str =
-    "a leg of the previous format (DART v0.1.0); this build does not read it";
+    "a leg of the previous format (DART v0.1.0), read through `from_v0`";
 
-/// IS THIS A LEG OF THE PREVIOUS FORMAT? — told by structure, not by length.
+/// A LEG OF THE PREVIOUS FORMAT, READ THROUGH (chain chore 7, stop 2 (b)).
 ///
 /// v1.0.0's layout does not decode a v0.1.0 leg (`polymesh-dart@406b834`
 /// `dart-bp/src/leg/old.rs` 188), and `LegEncrypted::from_v0` reads one with
 /// `deserialize_compressed_exact` (`src/bp/encode.rs` 584–588): every curve
-/// point validated and not one byte left over. Bytes that are neither — a
-/// corrupt leg — answer false here and stay the decode failure they were.
+/// point validated and not one byte left over, converted to v1.0.0's layout.
+/// `Some(converted)` for such a leg; `None` for a leg this build reads as it
+/// stands, and for bytes that are neither — a corrupt leg stays the decode
+/// failure it was, told apart by structure and not by length.
+///
+/// # Why read through rather than set aside (the review's finding 1)
+///
+/// v0.1.0 read these legs: a pre-upgrade settlement that opened under our
+/// seat was `External` and kept, a stranger's was `Foreign`. The first draft
+/// of this chore named and dropped every such leg — so a settlement of ours
+/// that the watcher had not yet classified when the chain upgraded would have
+/// been dropped, unrecoverably, where v0.1.0 kept it. Read through, every
+/// opener (tier 2, the ingest, the leg rows, the vantage table) answers as
+/// v0.1.0 did. The converted leg DECRYPTS; every affirmation proof over it is
+/// rejected (`src/bp/leg.rs` 1516–1518) — so the one reader that would build
+/// on it, the history's replay, refuses it by name (`prover_state`).
+pub fn read_through(leg: &polymesh_dart::LegEncrypted) -> Option<polymesh_dart::LegEncrypted> {
+    if leg.decode().is_ok() {
+        return None;
+    }
+    leg.from_v0().ok().map(|(converted, _, _)| converted)
+}
+
+/// Is this a leg of the previous format? — [`read_through`]'s question alone.
 pub fn is_previous_format(leg: &polymesh_dart::LegEncrypted) -> bool {
-    leg.decode().is_err() && leg.from_v0().is_ok()
+    read_through(leg).is_some()
 }
 
 /// TIER 1 — OURS BY REFERENCE, in one query.
@@ -923,11 +935,18 @@ pub async fn seat_catalogue(db: &crate::db::ChainDb) -> Result<SeatCatalogue> {
 /// `is_party` is deliberately NOT called here: its auditor door is exactly
 /// this filter, and it returns a role, not the leg — the DART team's answer
 /// used once instead of twice (R25).
+///
+/// A leg of the previous format is READ THROUGH first ([`read_through`]), so
+/// every caller — tier 2, the ingest, the leg rows, the history — opens a
+/// pre-upgrade leg as v0.1.0 did. Which of them may BUILD on what it opened is
+/// each caller's question: the history's replay may not, and says so.
 pub fn try_open_leg(
     seat: &polymesh_dart::EncryptionKeyPair,
     catalogue: &SeatCatalogue,
     leg: &polymesh_dart::LegEncrypted,
 ) -> Option<polymesh_dart::Leg> {
+    let converted = read_through(leg);
+    let leg = converted.as_ref().unwrap_or(leg);
     let max_amount = match prefilter(catalogue, leg) {
         Ok(Prefilter::Try { max_amount }) => max_amount,
         // A foreign asset, or bytes that do not decode: nothing to open. The
@@ -1093,8 +1112,10 @@ pub struct ScanReport {
     /// Tier 2 could not decide — kept for the interpreter, never a halt.
     /// A rising count means the interpreter is behind the watcher.
     pub undecided: u64,
-    /// Legs of the previous format (DART v0.1.0) met by tier 2 — named,
-    /// counted, not kept (chain chore 7, stop 2 (b)).
+    /// Legs of the previous format (DART v0.1.0) tier 2 read through
+    /// `from_v0` (chain chore 7, stop 2 (b); [`read_through`]) — classified
+    /// as v0.1.0 would have classified them, and counted so the cycle line
+    /// says how many pre-upgrade legs it met.
     pub previous_format: u64,
     /// Node round trips the cycle made (P31): two per block scanned, plus the
     /// head. Counted by the loop as it makes them, so the figure is what
@@ -1648,6 +1669,7 @@ pub async fn scan_window(
                     report.legs_tried += cost.legs_tried;
                     report.skipped_foreign += cost.skipped_foreign;
                     report.live_reads += cost.live_reads;
+                    report.previous_format += cost.previous_format;
                     verdict
                 }
             };
@@ -1679,11 +1701,6 @@ pub async fn scan_window(
                     println!("  undecided: {why}");
                     report.undecided += 1;
                     keep.push(event);
-                }
-                // NAMED AND COUNTED, NOT KEPT (stop 2 (b)): see the variant.
-                Classification::PreviousFormat { why } => {
-                    println!("  previous format: {why}");
-                    report.previous_format += 1;
                 }
             }
         }
@@ -1725,6 +1742,9 @@ pub struct Tier2Cost {
     pub skipped_foreign: u64,
     /// Live storage reads made for an event that carried no legs.
     pub live_reads: u64,
+    /// Legs of the previous format read through `from_v0` before the
+    /// pre-filter (chain chore 7; [`read_through`]).
+    pub previous_format: u64,
 }
 
 /// TIER 2, for one unmatched reference — FROM THE HARVESTED EVENT (ruling 34).
@@ -1942,6 +1962,17 @@ pub async fn classify_by_key(
                 })
             }
         };
+        // A LEG OF THE PREVIOUS FORMAT IS READ THROUGH (chain chore 7, stop 2
+        // (b)) and counted: a pre-upgrade leg decodes as SCALE and not as
+        // v1.0.0's layout, and `from_v0` converts it, so it is classified as
+        // v0.1.0 classified it — a leg of ours kept, a stranger's foreign.
+        let ours = match read_through(&ours) {
+            Some(converted) => {
+                cost.previous_format += 1;
+                converted
+            }
+            None => ours,
+        };
 
         // THE PRE-FILTER (5(b)): a revealed foreign id is skipped here, no key
         // touched and counted as such; a decode failure of the id is named.
@@ -1951,18 +1982,6 @@ pub async fn classify_by_key(
                 continue;
             }
             Ok(Prefilter::Try { .. }) => {}
-            // A LEG OF THE PREVIOUS FORMAT, NAMED BEFORE IT IS CALLED A FAILURE
-            // (stop 2 (b)): a pre-upgrade leg decodes as SCALE and not as
-            // v1.0.0's layout, so it lands here — told from a corrupt one by
-            // `from_v0`'s exact decode.
-            Err(_) if is_previous_format(&ours) => {
-                return Ok(Classification::PreviousFormat {
-                    why: format!(
-                        "{} at block {}: leg {id} is {PREVIOUS_FORMAT}",
-                        event.kind, event.block_number
-                    ),
-                })
-            }
             Err(e) => {
                 return Ok(Classification::Undecided {
                     why: format!(
@@ -3486,15 +3505,21 @@ mod tests {
              bound is real"
         );
 
-        // THE STRANGERS' REAL BLOCK (R25(ii)) — A LEG OF THE PREVIOUS FORMAT
-        // SINCE CHAIN CHORE 7. Stranger B's `SettlementCreated` at 25833256,
-        // read from the recorded fixture, was encrypted under DART v0.1.0
-        // (revealing asset 38, F-11-G3-1). This build does not read that
-        // format: the pre-filter's decode refuses it, `is_previous_format`
-        // names it, and no key is tried. Under v0.1.0 this block measured the
-        // revealed-foreign skip and the trial under 38's supply; both are
-        // measured above on this build's own legs, cases (i) and (iii). The
-        // fixture stays as recorded — only what this build makes of it moved.
+        // THE STRANGERS' REAL BLOCK (R25(ii)): stranger B's `SettlementCreated`
+        // at 25833256, its leg encrypted to asset 38's real seats, read from the
+        // recorded fixture. THE ID IS REVEALED (F-11-G3-1: the ruling expected
+        // the strangers' legs to hide it; they were built the settle runner's
+        // way, ruling 22's shape), so the block measures the revealed cases,
+        // not the hidden one: under a catalogue without 38 the leg is foreign
+        // at the decode; under one that holds 38 — production's, where 38 is
+        // ours — the trial runs bounded by 38's supply, and under this test's
+        // seat (a foreign key to that leg) answers "not ours" in milliseconds.
+        //
+        // SINCE CHAIN CHORE 7 the leg is OF THE PREVIOUS FORMAT (DART v0.1.0):
+        // v1.0.0's layout refuses it at the pre-filter's decode, and it is
+        // READ THROUGH `from_v0` — so both cases measure what they measured
+        // under v0.1.0, on the converted leg, and `try_open_leg` handed the
+        // raw bytes answers the same (it reads through itself).
         let bytes = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/events/events-25833256.scale"),
@@ -3515,18 +3540,43 @@ mod tests {
             prefilter(&catalogue, &stranger_leg).is_err(),
             "v1.0.0's layout refuses a v0.1.0 leg at the pre-filter's decode"
         );
-        assert!(
-            is_previous_format(&stranger_leg),
-            "and the leg is named for what it is"
+        let read = read_through(&stranger_leg).expect("the leg is of the previous format");
+        assert_eq!(
+            prefilter(&catalogue, &read).expect("the id field decodes, read through"),
+            Prefilter::ForeignAsset(38),
+            "stranger B revealed asset 38 — not in this catalogue, so skipped at the decode"
         );
         assert!(try_open_leg(our_seat, &catalogue, &stranger_leg).is_none());
-        let named = started.elapsed();
+        let skipped_real = started.elapsed();
         println!(
-            "tier2 {} ms — (i') the strangers' real block 25833256: a leg of the previous format, \
-             named, no key tried",
-            named.as_millis()
+            "tier2 {} ms — (i) the strangers' real block 25833256: asset 38 revealed, not in the \
+             catalogue, skipped (a leg of the previous format, read through)",
+            skipped_real.as_millis()
         );
-        assert!(named < UNDER_THE_BOUND, "{named:?}");
+        assert!(skipped_real < UNDER_THE_BOUND, "{skipped_real:?}");
+        let with_38 = SeatCatalogue {
+            supplies: [(OUR_ASSET, 1_000), (38, 1_000)].into(),
+            ..catalogue.clone()
+        };
+        let started = Instant::now();
+        assert_eq!(
+            prefilter(&with_38, &read).expect("decodes"),
+            Prefilter::Try {
+                max_amount: Some(1_000)
+            },
+            "with 38 in the catalogue the trial runs under 38's supply"
+        );
+        assert!(
+            try_open_leg(our_seat, &with_38, &stranger_leg).is_none(),
+            "this test's seat is not asset 38's: a foreign key on a revealed id of ours"
+        );
+        let tried_real = started.elapsed();
+        println!(
+            "tier2 {} ms — (iii') the strangers' real block 25833256 under a catalogue holding 38: \
+             tried under its supply, not ours to this seat (read through)",
+            tried_real.as_millis()
+        );
+        assert!(tried_real < UNDER_THE_BOUND, "{tried_real:?}");
     }
 
     /// THE OUTER CAP (rule 20 → a print; R8, R25(iii)): a trial that spends
@@ -3873,7 +3923,8 @@ mod tests {
             Tier2Cost {
                 legs_tried: 1,
                 skipped_foreign: 0,
-                live_reads: 0
+                live_reads: 0,
+                previous_format: 0,
             }
         );
 
@@ -4390,7 +4441,8 @@ mod tests {
             Tier2Cost {
                 legs_tried: 0,
                 skipped_foreign: 0,
-                live_reads: 1
+                live_reads: 1,
+                previous_format: 0,
             }
         );
 
@@ -4447,7 +4499,8 @@ mod tests {
             Tier2Cost {
                 legs_tried: 1,
                 skipped_foreign: 0,
-                live_reads: 2
+                live_reads: 2,
+                previous_format: 0,
             }
         );
 
@@ -4503,7 +4556,8 @@ mod tests {
             Tier2Cost {
                 legs_tried: 0,
                 skipped_foreign: 1,
-                live_reads: 2
+                live_reads: 2,
+                previous_format: 0,
             },
             "skipped, never tried"
         );
@@ -4558,7 +4612,8 @@ mod tests {
             Tier2Cost {
                 legs_tried: 0,
                 skipped_foreign: 0,
-                live_reads: 2
+                live_reads: 2,
+                previous_format: 0,
             }
         );
     }
@@ -4632,15 +4687,21 @@ mod tests {
         );
     }
 
-    /// STOP 2 (b) — A LEG OF THE PREVIOUS FORMAT IS NAMED, NOT UNDECIDED.
+    /// STOP 2 (b) — A LEG OF THE PREVIOUS FORMAT IS READ THROUGH AND
+    /// CLASSIFIED AS v0.1.0 CLASSIFIED IT, never `Undecided` (which the
+    /// interpreter would defer for ever) and never set aside (the review's
+    /// finding 1: a pre-upgrade settlement of ours would have been dropped).
     ///
     /// S1's `SettlementCreated` (the fixture at 25803994, encrypted under DART
-    /// v0.1.0) reaches tier 2 as a stranger's would. Its leg decodes as SCALE
-    /// and not as v1.0.0's layout, and the classification says so by name,
-    /// before any key is tried — never `Undecided`, which the interpreter would
-    /// defer for ever.
+    /// v0.1.0, revealing asset 38) reaches tier 2 as a stranger's would. Its
+    /// leg decodes as SCALE and not as v1.0.0's layout; read through, it is
+    /// foreign at the pre-filter under a catalogue without 38 — no key tried —
+    /// and tried under 38's supply under one that holds it, where this test's
+    /// seat is not its seat. Both count the leg as the previous format. That a
+    /// pre-upgrade leg OF OURS opens through the same read is the golden's
+    /// (`prover_state`, `a_pre_upgrade_leg_of_ours_opens_read_through`).
     #[tokio::test]
-    async fn a_leg_of_the_previous_format_is_named_not_undecided() {
+    async fn a_leg_of_the_previous_format_is_read_through_and_classified_as_before() {
         let Some(db) = db().await else {
             return;
         };
@@ -4676,13 +4737,19 @@ mod tests {
         )
         .await
         .expect("classifies");
-        match verdict {
-            Classification::PreviousFormat { why } => assert!(
-                why.contains(PREVIOUS_FORMAT) && why.contains("25803994"),
-                "{why}"
-            ),
-            other => panic!("a v0.1.0 leg is the previous format, not {other:?}"),
-        }
-        assert_eq!(cost.legs_tried, 0, "named before any key is tried");
+        assert!(
+            matches!(verdict, Classification::Foreign),
+            "a stranger's v0.1.0 leg is foreign, as v0.1.0 read it — not {verdict:?}"
+        );
+        assert_eq!(
+            cost,
+            Tier2Cost {
+                legs_tried: 0,
+                skipped_foreign: 1,
+                live_reads: 0,
+                previous_format: 1,
+            },
+            "read through, then skipped at the pre-filter: no key tried"
+        );
     }
 }

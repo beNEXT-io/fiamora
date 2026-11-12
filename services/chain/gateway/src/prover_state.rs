@@ -256,38 +256,21 @@ pub async fn history_for(
     for (_, _, settlement_ref, payload) in &created {
         let legs = crate::watcher::legs_of(payload)?;
         for (leg_id, encrypted) in legs.iter().enumerate() {
-            let leg = <polymesh_dart::LegEncrypted as codec::Decode>::decode(&mut &encrypted[..])
-                .context("a harvested leg did not decode")?;
-            let Some(opened) = crate::watcher::try_open_leg(seat, catalogue, &leg) else {
-                // Not one of our assets. Not an attribution failure — the
-                // harvest holds only classified settlements, and a leg that does
-                // not open under our seat is no asset of ours.
-                continue;
-            };
-            // ONE ASSET'S HISTORY — the truth per leg (chain chore 6). One seat,
-            // through the catalogue's key indices, opens every asset of ours, so a
-            // leg of another asset OPENS — and is not this account's history in
-            // THIS asset: replayed into this asset's state, the crate refuses it
-            // (*Asset-id mismatch between leg config and account state*). The
-            // scope names the asset by the settlement's row; this names it by the
-            // leg itself, and keeps a settlement's legs of another asset out of
-            // this asset's history whatever the scope admits. (The other half of
-            // a settlement whose legs span two assets — this asset's legs in a
-            // settlement whose row names the other — the row-keyed scope does not
-            // admit at all: see `operations_for`.)
-            if opened.asset_id != on_chain_asset {
-                continue;
-            }
-            let role = if opened.sender.encode() == account_encryption_key {
-                Role::Sender
-            } else if opened.receiver.encode() == account_encryption_key {
-                Role::Receiver
-            } else {
+            let Some((role, amount)) = attribute_leg(
+                seat,
+                catalogue,
+                account_encryption_key,
+                on_chain_asset,
+                settlement_ref,
+                leg_id,
+                encrypted,
+            )?
+            else {
                 continue;
             };
             mine.insert(
                 (settlement_ref.clone(), leg_id as i32),
-                (role, opened.amount, encrypted.clone()),
+                (role, amount, encrypted.clone()),
             );
         }
     }
@@ -383,6 +366,76 @@ pub async fn history_for(
         }
     }
     Ok(ops)
+}
+
+/// ONE HARVESTED LEG, ATTRIBUTED — `history_for`'s per-leg question, pure.
+///
+/// `Some((role, amount))` when the leg opens under our seat, names
+/// `on_chain_asset`, and has this account as sender or receiver; `None` for
+/// any other leg (the skips `history_for` documents). Bytes that are not a
+/// `LegEncrypted` are an error: a fact we hold and cannot read.
+///
+/// # A leg of the previous format is refused BY NAME (the review's finding 2)
+///
+/// `try_open_leg` reads a v0.1.0 leg through `from_v0`, so such a leg opens
+/// and is attributed like any other. It cannot be REPLAYED: the converted
+/// leg decrypts, and every proof over it is rejected (`polymesh-dart@406b834`
+/// `src/bp/leg.rs` 1516–1518). Before this check the first draft skipped the
+/// leg — it did not open — and the replay that followed came out a leaf
+/// short, which the caller's halt blames on the watcher's history: a halt
+/// accusing a neighbour of the precondition it never checked (rule 29). So
+/// the precondition is checked here, where it is known, and named.
+fn attribute_leg(
+    seat: &polymesh_dart::EncryptionKeyPair,
+    catalogue: &crate::watcher::SeatCatalogue,
+    account_encryption_key: &[u8],
+    on_chain_asset: polymesh_dart::AssetId,
+    settlement_ref: &[u8],
+    leg_id: usize,
+    encrypted: &[u8],
+) -> Result<Option<(Role, u64)>> {
+    let leg = <polymesh_dart::LegEncrypted as codec::Decode>::decode(&mut &encrypted[..])
+        .context("a harvested leg did not decode")?;
+    let Some(opened) = crate::watcher::try_open_leg(seat, catalogue, &leg) else {
+        // Not one of our assets. Not an attribution failure — the harvest
+        // holds only classified settlements, and a leg that does not open
+        // under our seat is no asset of ours.
+        return Ok(None);
+    };
+    // ONE ASSET'S HISTORY — the truth per leg (chain chore 6). One seat,
+    // through the catalogue's key indices, opens every asset of ours, so a
+    // leg of another asset OPENS — and is not this account's history in THIS
+    // asset: replayed into this asset's state, the crate refuses it
+    // (*Asset-id mismatch between leg config and account state*). The scope
+    // names the asset by the settlement's row; this names it by the leg
+    // itself, and keeps a settlement's legs of another asset out of this
+    // asset's history whatever the scope admits. (The other half of a
+    // settlement whose legs span two assets — this asset's legs in a
+    // settlement whose row names the other — the row-keyed scope does not
+    // admit at all: see `operations_for`.)
+    if opened.asset_id != on_chain_asset {
+        return Ok(None);
+    }
+    let role = if opened.sender.encode() == account_encryption_key {
+        Role::Sender
+    } else if opened.receiver.encode() == account_encryption_key {
+        Role::Receiver
+    } else {
+        return Ok(None);
+    };
+    if crate::watcher::is_previous_format(&leg) {
+        anyhow::bail!(
+            "settlement {} leg {leg_id} is this account's ({role:?}) in asset {on_chain_asset}, \
+             and it is {}: the account's history began before the chain moved to DART v1.0.0, \
+             and no replay can be built on such a leg — every proof over a converted leg is \
+             rejected. The watcher's history holds the leg; what this account lacks is a \
+             current sealed row (chain_account_states) to prove from, and a pre-upgrade account \
+             is not healed by replay",
+            hex::encode(settlement_ref),
+            crate::watcher::PREVIOUS_FORMAT
+        );
+    }
+    Ok(Some((role, opened.amount)))
 }
 
 /// `owner_of_asset` under a name the interpreter can call.
@@ -2363,6 +2416,22 @@ mod tests {
         // THE LEAF THE CHAIN HOLDS: the live constructor, from the same state.
         let mut live = after_affirm.clone();
         let (leg_ref, encrypted) = leg.decode(2).expect("the operand decodes");
+        // THE LEG'S AMOUNT, NOT A CHOICE (chain chore 7; the review's finding
+        // 4): one more than the leg encrypts is REFUSED WHEN BUILT, by the
+        // crate's own check against the leg — measured, not left to a verifier.
+        let refused = crate::burst::build_sender_counter_update(
+            &w.keys,
+            &leg_ref,
+            &encrypted,
+            AMOUNT + 1,
+            &mut after_affirm.clone(),
+            &w.tree,
+        )
+        .expect_err("a counter update for another amount does not build");
+        assert!(
+            format!("{refused:#}").contains("amount does not match"),
+            "{refused:#}"
+        );
         let _proof = crate::burst::build_sender_counter_update(
             &w.keys, &leg_ref, &encrypted, AMOUNT, &mut live, &w.tree,
         )
@@ -4704,5 +4773,165 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The golden's seat catalogue: the platform seat at index 0 on both assets,
+    /// each bounded by the issuer's mint.
+    fn golden_catalogue() -> crate::watcher::SeatCatalogue {
+        crate::watcher::SeatCatalogue {
+            key_indices: vec![0],
+            mediator_indices: vec![0],
+            max_asset_id: Some(GOLDEN_B),
+            supplies: [(GOLDEN_A, 5_000), (GOLDEN_B, 5_000)].into(),
+        }
+    }
+
+    /// A recorded leg: `(settlement_ref, leg_id, bytes, asset, the leg's amount)`.
+    type GoldenLeg = ([u8; 32], u8, Vec<u8>, u32, u64);
+
+    /// Every leg the golden records, once — v0.1.0's ciphertexts, as the chain
+    /// holds them.
+    fn golden_legs() -> Vec<GoldenLeg> {
+        let golden = golden_json();
+        let mut out: Vec<GoldenLeg> = Vec::new();
+        for account in golden["accounts"].as_array().expect("accounts") {
+            let asset = account["asset"].as_u64().expect("asset") as u32;
+            for step in account["steps"].as_array().expect("steps") {
+                let recorded = &step["operation"];
+                if let Some(leg) = recorded.get("leg") {
+                    let leg = golden_leg_of(leg);
+                    let amount = recorded["leg_amount"].as_u64().expect("leg_amount");
+                    if !out
+                        .iter()
+                        .any(|(r, i, ..)| (*r, *i) == (leg.settlement_ref, leg.leg_id))
+                    {
+                        out.push((leg.settlement_ref, leg.leg_id, leg.encrypted, asset, amount));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// THE REVIEW'S FINDING 1, ON OUR OWN SIDE — A PRE-UPGRADE LEG OF OURS
+    /// OPENS, READ THROUGH. The golden's legs are v0.1.0's, encrypted to the
+    /// golden's platform seat: this build's layout does not decode one, and
+    /// `try_open_leg` — the one opener tier 2, the ingest, the leg rows and the
+    /// history share — opens every one under the seat, to the recorded asset
+    /// and amount. The first draft named and set such a leg aside, so the
+    /// watcher would have dropped a pre-upgrade settlement of ours that v0.1.0
+    /// kept; the stranger's half is the watcher's
+    /// (`a_leg_of_the_previous_format_is_read_through_and_classified_as_before`).
+    #[test]
+    fn a_pre_upgrade_leg_of_ours_opens_read_through() {
+        let w = GoldenWorld::new();
+        let legs = golden_legs();
+        assert_eq!(legs.len(), 2, "the golden settles two legs, one per asset");
+        for (settlement_ref, leg_id, bytes, asset, amount) in legs {
+            let leg = <polymesh_dart::LegEncrypted as codec::Decode>::decode(&mut &bytes[..])
+                .expect("the harvested bytes are a LegEncrypted");
+            assert!(
+                crate::watcher::is_previous_format(&leg),
+                "{}/{leg_id}: a v0.1.0 leg",
+                hex::encode(settlement_ref)
+            );
+            let opened =
+                crate::watcher::try_open_leg(&w.seat.inner().enc, &golden_catalogue(), &leg)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{}/{leg_id}: a pre-upgrade leg of ours does not open under our seat",
+                            hex::encode(settlement_ref)
+                        )
+                    });
+            assert_eq!((opened.asset_id, opened.amount), (asset, amount));
+            assert_eq!(
+                opened.sender.encode(),
+                w.issuer.inner().public_keys().enc.encode(),
+                "the issuer sent it"
+            );
+        }
+    }
+
+    /// THE REVIEW'S FINDING 2 — THE HISTORY REFUSES A PRE-UPGRADE LEG BY NAME
+    /// (rule 29). Each golden leg, attributed to its sender and to its
+    /// receiver, is an error that names the leg, the side, the asset and the
+    /// previous format, and says the watcher's history holds it; this build's
+    /// own leg of the same shape attributes as it always did, and a leg of the
+    /// other asset is no part of this asset's history — refused by nothing.
+    #[test]
+    fn the_history_refuses_a_pre_upgrade_leg_by_name() {
+        let w = GoldenWorld::new();
+        let seat = &w.seat.inner().enc;
+        let catalogue = golden_catalogue();
+        let issuer = w.issuer.inner().public_keys().enc.encode();
+        let investor = w.investor.inner().public_keys().enc.encode();
+        for (settlement_ref, leg_id, bytes, asset, _) in golden_legs() {
+            for (account, side) in [(&issuer, "Sender"), (&investor, "Receiver")] {
+                let refused = attribute_leg(
+                    seat,
+                    &catalogue,
+                    account,
+                    asset,
+                    &settlement_ref,
+                    usize::from(leg_id),
+                    &bytes,
+                )
+                .expect_err("a pre-upgrade leg is not attributed for a replay");
+                let words = format!("{refused:#}");
+                for needle in [
+                    format!("settlement {} leg {leg_id}", hex::encode(settlement_ref)),
+                    format!("({side}) in asset {asset}"),
+                    crate::watcher::PREVIOUS_FORMAT.to_string(),
+                    "The watcher's history holds the leg".to_string(),
+                ] {
+                    assert!(words.contains(&needle), "{needle:?} not in: {words}");
+                }
+            }
+            let other = if asset == GOLDEN_A {
+                GOLDEN_B
+            } else {
+                GOLDEN_A
+            };
+            assert_eq!(
+                attribute_leg(
+                    seat,
+                    &catalogue,
+                    &issuer,
+                    other,
+                    &settlement_ref,
+                    usize::from(leg_id),
+                    &bytes
+                )
+                .expect("another asset's leg is skipped, not refused"),
+                None
+            );
+        }
+        let current = w.leg(GOLDEN_A, 300, 9);
+        assert_eq!(
+            attribute_leg(
+                seat,
+                &catalogue,
+                &issuer,
+                GOLDEN_A,
+                &current.settlement_ref,
+                0,
+                &current.encrypted
+            )
+            .expect("this build's leg attributes"),
+            Some((Role::Sender, 300))
+        );
+        assert_eq!(
+            attribute_leg(
+                seat,
+                &catalogue,
+                &investor,
+                GOLDEN_A,
+                &current.settlement_ref,
+                0,
+                &current.encrypted
+            )
+            .expect("this build's leg attributes"),
+            Some((Role::Receiver, 300))
+        );
     }
 }

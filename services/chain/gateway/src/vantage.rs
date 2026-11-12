@@ -66,10 +66,6 @@ pub enum Answer {
     },
     /// No key of ours for this party: nothing was attempted.
     NotHeld,
-    /// A leg of the previous format — DART v0.1.0's, which this build does not
-    /// read (chain chore 7, stop 2 (b); `watcher::is_previous_format`). Told
-    /// apart from an unreadable leg before any key is tried.
-    PreviousFormat,
     /// The ciphertext could not be read — which read, in words (C48a).
     Unreadable(String),
 }
@@ -259,16 +255,17 @@ pub fn seat_door(
 /// leg decrypted in the named role with that party's account keys —
 /// `LegEncrypted::decrypt`, the sender's and receiver's own reading, under
 /// the backstop bound. Only ever called with a key resolved from the
-/// settlement's own row, so the role is the key's by construction.
+/// settlement's own row, so the role is the key's by construction. A leg of
+/// the previous format is read through first (`watcher::read_through`), as
+/// every opener reads it; the line's source says so (`with_previous_format`).
 pub fn open_as_party(
     leg: &polymesh_dart::LegEncrypted,
     role: polymesh_dart::LegRole,
     keys: &crate::keys::ConfidentialKeys,
     limit: Duration,
 ) -> Answer {
-    if crate::watcher::is_previous_format(leg) {
-        return Answer::PreviousFormat;
-    }
+    let converted = crate::watcher::read_through(leg);
+    let leg = converted.as_ref().unwrap_or(leg);
     let started = std::time::Instant::now();
     match party_door(leg, keys) {
         Ok(Some(_)) => {}
@@ -292,16 +289,16 @@ pub fn open_as_party(
 /// `try_decrypt_with_key` at each seat index we occupy, bounded by the
 /// catalogue's highest asset and the asset's supply — exactly as the
 /// watcher's tier 2 opens a leg (`try_open_leg`), with the role it opened as
-/// kept, under the backstop bound.
+/// kept, under the backstop bound. A leg of the previous format is read
+/// through first, as `open_as_party` reads it.
 pub fn open_as_seat(
     leg: &polymesh_dart::LegEncrypted,
     seat: &crate::keys::ConfidentialKeys,
     catalogue: &crate::watcher::SeatCatalogue,
     limit: Duration,
 ) -> Answer {
-    if crate::watcher::is_previous_format(leg) {
-        return Answer::PreviousFormat;
-    }
+    let converted = crate::watcher::read_through(leg);
+    let leg = converted.as_ref().unwrap_or(leg);
     let started = std::time::Instant::now();
     match seat_door(leg, seat, catalogue) {
         Ok(Some(_)) => {}
@@ -400,13 +397,24 @@ pub fn vantage_line(who: &str, key: &str, state: &str, source: &str, answer: &An
         ),
         Answer::NotAParty { ms } => format!("not a party to this leg ({ms} ms)"),
         Answer::NotHeld => "not attempted — no key of ours".into(),
-        Answer::PreviousFormat => crate::watcher::PREVIOUS_FORMAT.into(),
         Answer::Unreadable(which) => format!("unreadable — {which}"),
     };
     format!(
         "{who:<10} {:<30} · state {state} · {source} · {answer}",
         format!("({key})")
     )
+}
+
+/// THE SOURCE, SAYING WHEN THE LEG WAS READ THROUGH (chain chore 7): a leg of
+/// the previous format opens as every opener opens it, and its lines say so
+/// in the watcher's words, so a reader of the table knows the answer came
+/// through `from_v0` and not from this build's own layout.
+pub fn with_previous_format(source: String, leg: &polymesh_dart::LegEncrypted) -> String {
+    if crate::watcher::is_previous_format(leg) {
+        format!("{source} · {}", crate::watcher::PREVIOUS_FORMAT)
+    } else {
+        source
+    }
 }
 
 /// A read that failed, as a line's source AND its answer: C48a's words.
@@ -463,16 +471,16 @@ mod tests {
             vantage_line("control", "a key we do not hold", "Finalized", "storage cleared · from the harvested SettlementCreated at 25803994:2", &Answer::NotAParty { ms: 7 }),
             "control    (a key we do not hold)         · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · not a party to this leg (7 ms)"
         );
+        // A LEG OF THE PREVIOUS FORMAT (chain chore 7, stop 2 (b)): read
+        // through, and the source says so in the watcher's own words.
+        assert_eq!(
+            vantage_line("control", "a key we do not hold", "Finalized", &format!("storage cleared · from the harvested SettlementCreated at 25803994:2 · {}", crate::watcher::PREVIOUS_FORMAT), &Answer::NotAParty { ms: 3 }),
+            "control    (a key we do not hold)         · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · a leg of the previous format (DART v0.1.0), read through `from_v0` · not a party to this leg (3 ms)"
+        );
         // THE BACKSTOP'S LINE, kept: what PR 10's control spent.
         assert_eq!(
             vantage_line("control", "a key we do not hold", "Finalized", "storage cleared · from the harvested SettlementCreated at 25803994:2", &Answer::NoAnswerWithin(Duration::from_secs(10))),
             "control    (a key we do not hold)         · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · does not decrypt (no answer within 10 s — the backstop's bound, not a verdict; a key that is not a party's is turned away at the door first, and the seat's own key answers in ms)"
-        );
-        // A LEG OF THE PREVIOUS FORMAT (chain chore 7, stop 2 (b)): the
-        // watcher's own words.
-        assert_eq!(
-            vantage_line("seat", "platform tier-0, index 0", "Finalized", "storage cleared · from the harvested SettlementCreated at 25803994:2", &Answer::PreviousFormat),
-            "seat       (platform tier-0, index 0)     · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · a leg of the previous format (DART v0.1.0); this build does not read it"
         );
         assert_eq!(
             vantage_line("sender", "not a key we hold", "Pending", "storage SettlementLegs at block 1", &Answer::NotHeld),
