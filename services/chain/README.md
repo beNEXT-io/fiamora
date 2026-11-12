@@ -577,14 +577,38 @@ order:
    revision the chain runs — ours: compare the release's `Cargo.lock` with the
    four in `version.rs` — or the chain's cache was not refreshed at its
    upgrade — Polymesh's: since #2031 an upgrade regenerates it.*
-2. **`serve` stopped.** The old database is left exactly as it stands.
-3. **The new database**, in the same local cluster, so it inherits both roles
-   and their passwords (*Gating against a scratch database*):
-   `docker exec fiamora-postgres-1 psql -U fiamora -d postgres -c 'create database <new>'`.
-4. **The three URLs name `<new>`** (`MIGRATION_`, `APP_`, `CHAIN_DATABASE_URL`).
-   Then `pnpm db:migrate`, from `0000`.
+2. **The dev server and `serve` stopped**, and anything else with a session
+   on `fiamora`. The old database is left exactly as it stands.
+3. **The old database renamed aside, and a new one under its name**, from
+   `-d postgres` so that this session holds neither:
+
+   ```sh
+   docker exec fiamora-postgres-1 psql -U fiamora -d postgres -c 'alter database fiamora rename to fiamora_before_8_2'
+   docker exec fiamora-postgres-1 psql -U fiamora -d postgres -c 'create database fiamora'
+   ```
+
+   The three URLs (`MIGRATION_`, `APP_`, `CHAIN_DATABASE_URL`) stay as they
+   are. They name `fiamora`, which is now the new database, so there is no
+   URL to edit by hand and none that can disagree. The old database is kept
+   as `fiamora_before_8_2`, and no URL names it. The new one is in the same
+   cluster, so it inherits both roles and their passwords.
+
+   While a session is open on `fiamora`, the rename waits about five
+   seconds, then refuses and changes nothing:
+
+   ```
+   ERROR:  database "fiamora" is being accessed by other users
+   DETAIL:  There is 1 other session using the database.
+   ```
+
+   This names who holds it. Stop that, then run the rename again:
+
+   ```sh
+   docker exec fiamora-postgres-1 psql -U fiamora -d postgres -c "select pid, usename, application_name, client_addr, backend_start, state from pg_stat_activity where datname = 'fiamora'"
+   ```
+4. **`pnpm db:migrate`**, from `0000`, with the URLs as they are.
 5. **The first platform seat:**
-   `CONSOLE_DATABASE=<new> pnpm console:seat <address> "<reason>"`.
+   `CONSOLE_DATABASE=fiamora pnpm console:seat <address> "<reason>"`.
 6. **The signer:** `chain-gateway identity`. It is the same address, DID and
    POLYX as before, because they derive from the master and live on chain,
    not in the database. Nothing is onboarded again.
@@ -597,8 +621,22 @@ order:
    unread.
 8. **`serve`.**
 9. **The pages:** operators made from the console by the seat (or
-   `FIXTURE_DATABASE=<new> pnpm fixture:desk` for the demo's people), then
+   `FIXTURE_DATABASE=fiamora pnpm fixture:desk` for the demo's people), then
    tokenise, order and decide.
+
+Steps 2 to 5 were measured on names of the Builder's, never on `fiamora`. A
+migrated, seated database was renamed aside and a new one created under its
+name. With one session open, the rename refused with the words above, SQLSTATE
+55006, after 5.3 s, and the query named that session; psql printed the same
+in a `postgres:16` container of the same image. `pnpm db:migrate` then applied
+all 71 migrations to the new database from `0000`, and the first seat was
+granted. `fiamora_app` and `fiamora_chain` connected to it with the unchanged
+passwords, and the old database kept its rows under its new name.
+
+**For a scratch run**, which must not touch `fiamora`, the named route stays:
+`create database <new>` from `-d postgres`; the URLs name `<new>` on the shell
+(*Gating against a scratch database*); `pnpm db:migrate`; and
+`CONSOLE_DATABASE=<new> pnpm console:seat <address> "<reason>"`.
 
 ## What `.local/` holds, and what does not cross to a fresh database
 
