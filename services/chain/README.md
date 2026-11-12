@@ -486,6 +486,113 @@ processes ends them every cycle; a long-lived `serve` would not — the deploy
 slice's page). Rule 20 stays the runbook's STOP. The bound presumes the
 baby-steps table: the prologue's warm-up pays it before any cycle.
 
+## The local chain — how the next upgrade is rehearsed (chain chore 7)
+
+Before Testnet moves, the build is proven on a local chain running the Testnet
+runtime: Polymesh's own image of the release, `--chain testnet-dev`, a database
+migrated from `0000`, and the gateway's own commands and the web app's own
+pages against them. Nothing of it touches Testnet, and nothing of it signs with
+a key that holds anything anywhere else.
+
+**The node.** One container, named, on a loopback port that is not 3000 or
+5432, removed at the end:
+
+```sh
+docker run -d --name=fiamora-<chore>-testnet-dev -p 127.0.0.1:19944:9944 \
+  -v <dir>:/spec:ro polymeshassociation/polymesh:<release-image> \
+  --chain /spec/testnet-dev-params.json --alice --tmp \
+  --node-key 0000000000000000000000000000000000000000000000000000000000000001 \
+  --rpc-external --rpc-cors all --rpc-port 9944 --force-authoring
+```
+
+`--node-key` is required: without it the node exits with `NetworkKeyNotFound`.
+`build-spec` needs `--user 0`, because the image's user cannot write its base
+path.
+
+**The spec is testnet-dev's, with one entry added (F4).** The gateway proves
+with the chain's own DART parameters (`CachedDartParameters`), and a chain
+built from genesis never caches them. Only `on_runtime_upgrade` writes them,
+and only while the asset tree's height is 0. So the rehearsal starts from
+`build-spec --chain testnet-dev --raw`, with the parameters' SCALE value added
+under `ConfidentialAssets::CachedDartParameters` (`0x8efdde7c…7192`) in
+`genesis.raw.top`. The value is the pinned crate's own `save_params` bytes,
+2,171,190 B at `406b834`. `examples/devchain.rs params <out.json>` writes the
+entry, and `params-check <file>` says whether a chain's cached bytes load in
+this build. Testnet's will not until Polymesh refreshes them: Testnet holds
+v0.1.0's 2,170,731 B, and v1.0.0 refuses them with `InvalidData` (the F4
+paper).
+
+**The acts genesis leaves to its own keys.** `examples/devchain.rs` signs
+these with the development chain's published keys only. It refuses a node
+that is not loopback, and a chain whose name is not *Polymesh Testnet
+Develop*. Each act is an ordinary extrinsic, so polkadot.js can sign it just
+as well:
+
+| Act | Extrinsic | Signed by |
+|---|---|---|
+| the signer's identity | `identity.cdd_register_did_with_cdd(account, [], None)` | `//polymesh_1` — identity 1, the genesis's only DID registrar (`//Eve`, a CDD provider, is refused: *Only DID registrars … are allowed*). The registration grants 100,000 POLYX on this runtime |
+| more POLYX, if wanted | `balances.transfer_allow_death(account, n)` | `//polymesh_1` (each genesis key holds 6,000 POLYX) |
+| the roles' claims | `identity.add_claim(did, KnowYourCustomer(Custom("DART:AssetCreator" · "DART:Auditor" · "DART:Mediator")), None)` | `//polymesh_1` — identity 1, testnet-dev's `confidentialAssets.trustedIssuer` |
+
+All three claims go to the platform signer's DID. That DID creates the asset,
+and it registers the seat's encryption key and DART account, which is where
+the pallet checks the auditor and mediator claims. This is what Polymesh does
+on Testnet after an upgrade, in small: the roles' claims, and, on the day
+v1.0.0 lands, the refreshed parameters.
+
+**Then the gateway's own commands and the pages**, in the order *A fresh
+database on Testnet* gives below. Here `CHAIN_NETWORK=polymesh-local`,
+`CHAIN_NODE_WS=ws://127.0.0.1:19944`, a throwaway master with
+`CHAIN_ALLOW_SINGLE_MASTER_SEED=true`, and the scratch database's URLs.
+
+## A fresh database on Testnet (chain chore 7)
+
+The Testnet data is made again from scratch after the upgrade (the founder's
+ruling, 12 November). The new database never sees the old chain history. The
+old database is kept and not served, as a fallback that costs nothing. In
+order:
+
+1. **Before:** Testnet at the new spec. Polymesh has installed the roles'
+   claims for the platform signer's DID and refreshed the parameter cache:
+   `chain-gateway chain-info` reads `dart params : <n> bytes, accepted by the
+   pinned revision`.
+2. **`serve` stopped.** The old database is left exactly as it stands.
+3. **The new database**, in the same local cluster, so it inherits both roles
+   and their passwords (*Gating against a scratch database*):
+   `docker exec fiamora-postgres-1 psql -U fiamora -d postgres -c 'create database <new>'`.
+4. **The three URLs name `<new>`** (`MIGRATION_`, `APP_`, `CHAIN_DATABASE_URL`).
+   Then `pnpm db:migrate`, from `0000`.
+5. **The first platform seat:**
+   `CONSOLE_DATABASE=<new> pnpm console:seat <address> "<reason>"`.
+6. **The signer:** `chain-gateway identity`. It is the same address, DID and
+   POLYX as before, because they derive from the master and live on chain,
+   not in the database. Nothing is onboarded again.
+7. **The watcher's first cursor:** `chain-gateway watch-once` prints `cursor :
+   none — this is a cold start` and reads one block, the finalized head. With
+   no cursor and no `chain_evidence` in the new database, `backfill_start`
+   starts at the head, and nothing behind it is read. The old database's
+   history stays in the old database. Measured on the local chain: cursor
+   22, no events, with the signer's DID, funds and claims in blocks 9–21
+   unread.
+8. **`serve`.**
+9. **The pages:** operators made from the console by the seat (or
+   `FIXTURE_DATABASE=<new> pnpm fixture:desk` for the demo's people), then
+   tokenise, order and decide.
+
+## What `.local/` holds, and what does not cross to a fresh database
+
+`services/chain/.local/` is gitignored. The gateway's code writes two kinds of
+file there, each at mode `0600`, and reads back one:
+
+| File | Written by | Read by | Belongs to |
+|---|---|---|---|
+| `observer-keys-<code>.md` | `export-observer <asset>` and the last step of `pnpm chain:walkthrough`: the import seeds of one asset's issuer and platform seat | nothing in the code | **a database:** the asset named by its code and on-chain id, and the issuer's label from its legal entity, are that database's. Not carried. A fresh database's assets export their own |
+| `stranger-<tag>.env` | the harness's `stranger-keys <tag>`: a stranger's own root seed, independent of the master | `stranger-onboard`, `-status`, `-register`, `-raise` (`load_stranger`) | **the old protocol:** its DID and POLYX stay on Testnet, but a confidential account it registered was opened under DART v0.1.0, and this build cannot rebuild such an account (F1). Not carried. A sitting makes a fresh stranger, as every sitting has |
+
+The platform signer's material is not there: it derives from
+`CHAIN_MASTER_SEED`. Anything else in that directory was not written by the
+gateway's code, and this README does not describe it.
+
 ## Files
 
 | Path | Committed? | What it is |
