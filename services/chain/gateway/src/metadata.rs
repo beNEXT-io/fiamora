@@ -278,7 +278,16 @@ pub fn check(
 /// 2026 (498,888 bytes, transaction version 8), the file this tree carried
 /// until chain chore 2 vendored 8001030 on 30 October 2026, moved under
 /// `prior/` byte-identical.
-pub const COMPATIBLE_PRIOR_SPECS: &[u32] = &[8_001_000, 8_001_010, 8_001_020];
+///
+/// 8001030 — testnet v8.1.3's metadata as chain chore 2 vendored it on 30
+/// October 2026 (500,613 bytes, transaction version 8), the file this tree
+/// carried until chain chore 7 vendored 8002000 (v8.2.0, DART v1.0.0) from
+/// Polymesh's own tree, moved under `prior/` byte-identical. The roster's ten
+/// are laid out identically in both but for one bound: 8002000's `LegEncryption`
+/// wraps a `BoundedVec<u8>` where 8001030's wrapped a `Vec<u8>` — the same
+/// bytes on the wire, which is why `render_type` renders a bound as the
+/// sequence it wraps.
+pub const COMPATIBLE_PRIOR_SPECS: &[u32] = &[8_001_000, 8_001_010, 8_001_020, 8_001_030];
 
 /// A prior spec's metadata, read from `metadata/prior/polymesh-<spec>.meta` at
 /// call time — from disk, not baked in, so nothing at boot or codegen reads
@@ -408,6 +417,13 @@ pub fn roster_layout(
     Ok(out)
 }
 
+/// The bounded sequences whose bound is a decode-time refusal and nothing on
+/// the wire — rendered as the `Vec` they wrap (see `render_type`).
+const BOUNDED_SEQUENCES: [&str; 2] = [
+    "bounded_collections::bounded_vec::BoundedVec",
+    "bounded_collections::weak_bounded_vec::WeakBoundedVec",
+];
+
 /// A type rendered by structure, recursively, with a cycle guard. Docs are
 /// left out — they are not layout — and type ids never appear in the
 /// rendering, which is the whole point: two registries that number the same
@@ -419,6 +435,24 @@ fn render_type(registry: &scale_info::PortableRegistry, id: u32, stack: &mut Vec
     let Some(ty) = registry.resolve(id) else {
         return format!("<unresolved {id}>");
     };
+    // A BOUND IS NOT A LAYOUT (chain chore 7, the order's stop 2 (a)).
+    // `BoundedVec<T, S>` encodes exactly as its one field, `Vec<T>`: the bound
+    // `S` never reaches the wire, and on decode it can only REFUSE an
+    // over-long sequence, never misread one. So the wrapper renders as the
+    // sequence it wraps. Spec 8002000 bounds the legs' bytes that every
+    // earlier spec left unbounded (`LegEncryption(Vec<u8>)` →
+    // `LegEncryption(BoundedVec<u8>)`), the same bytes on the wire. NARROW BY
+    // PATH, and tested so: any other one-field composite keeps its own name.
+    if BOUNDED_SEQUENCES.contains(&ty.path.segments.join("::").as_str()) {
+        if let TypeDef::Composite(c) = &ty.type_def {
+            if let [only] = c.fields.as_slice() {
+                stack.push(id);
+                let inner = render_type(registry, only.ty.id, stack);
+                stack.pop();
+                return inner;
+            }
+        }
+    }
     stack.push(id);
     let field = |f: &scale_info::Field<scale_info::form::PortableForm>, stack: &mut Vec<u32>| {
         format!(
@@ -619,6 +653,45 @@ mod tests {
             .map(|(a, _)| a.0.as_str())
             .collect();
         assert_eq!(changed, ["ConfidentialAssets.SettlementStatusUpdated"]);
+    }
+
+    /// A BOUND IS NOT A LAYOUT, AND NOTHING ELSE IS UNWRAPPED (chain chore 7).
+    /// Across the vendored registry: every bounded sequence renders exactly as
+    /// the sequence it wraps, and every other one-field composite with a name
+    /// keeps that name — so the rule that lets 8001030 stand beside 8002000
+    /// cannot quietly let a renamed newtype through.
+    #[test]
+    fn a_bound_renders_as_its_sequence_and_no_other_wrapper_does() {
+        let v14 = vendored_v14().expect("the vendored metadata");
+        let (mut bounded, mut named) = (0, 0);
+        for ty in &v14.types.types {
+            let path = ty.ty.path.segments.join("::");
+            let TypeDef::Composite(c) = &ty.ty.type_def else {
+                continue;
+            };
+            let [only] = c.fields.as_slice() else {
+                continue;
+            };
+            let rendered = render_type(&v14.types, ty.id, &mut Vec::new());
+            if BOUNDED_SEQUENCES.contains(&path.as_str()) {
+                bounded += 1;
+                assert_eq!(
+                    rendered,
+                    render_type(&v14.types, only.ty.id, &mut Vec::new()),
+                    "{path}: a bound renders as the sequence it wraps"
+                );
+            } else if !path.is_empty() {
+                named += 1;
+                assert!(
+                    rendered.starts_with(&path),
+                    "{path}: a one-field composite keeps its own name, got {rendered}"
+                );
+            }
+        }
+        assert!(
+            bounded > 0 && named > 0,
+            "both kinds are in the registry: {bounded} bounded, {named} named"
+        );
     }
 
     /// A renumbered registry renders the same layout — the reason the

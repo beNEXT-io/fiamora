@@ -66,6 +66,10 @@ pub enum Answer {
     },
     /// No key of ours for this party: nothing was attempted.
     NotHeld,
+    /// A leg of the previous format — DART v0.1.0's, which this build does not
+    /// read (chain chore 7, stop 2 (b); `watcher::is_previous_format`). Told
+    /// apart from an unreadable leg before any key is tried.
+    PreviousFormat,
     /// The ciphertext could not be read — which read, in words (C48a).
     Unreadable(String),
 }
@@ -262,6 +266,9 @@ pub fn open_as_party(
     keys: &crate::keys::ConfidentialKeys,
     limit: Duration,
 ) -> Answer {
+    if crate::watcher::is_previous_format(leg) {
+        return Answer::PreviousFormat;
+    }
     let started = std::time::Instant::now();
     match party_door(leg, keys) {
         Ok(Some(_)) => {}
@@ -292,6 +299,9 @@ pub fn open_as_seat(
     catalogue: &crate::watcher::SeatCatalogue,
     limit: Duration,
 ) -> Answer {
+    if crate::watcher::is_previous_format(leg) {
+        return Answer::PreviousFormat;
+    }
     let started = std::time::Instant::now();
     match seat_door(leg, seat, catalogue) {
         Ok(Some(_)) => {}
@@ -385,6 +395,7 @@ pub fn vantage_line(who: &str, key: &str, state: &str, source: &str, answer: &An
         ),
         Answer::NotAParty { ms } => format!("not a party to this leg ({ms} ms)"),
         Answer::NotHeld => "not attempted — no key of ours".into(),
+        Answer::PreviousFormat => crate::watcher::PREVIOUS_FORMAT.into(),
         Answer::Unreadable(which) => format!("unreadable — {which}"),
     };
     format!(

@@ -1722,7 +1722,9 @@ name = "fiamora-chain-gateway"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ark-ff 0.5.0",
  "async-trait",
+ "blake2",
  "chacha20poly1305",
  "chrono",
  "dotenvy",
@@ -1735,6 +1737,7 @@ dependencies = [
  "polymesh-api-client",
  "polymesh-api-codegen-macro",
  "polymesh-dart",
+ "polymesh-dart-bp",
  "rand 0.8.7",
  "rand_chacha",
  "rayon",
