@@ -91,6 +91,7 @@ pub mod prover_state;
 pub mod reads;
 pub mod reconcile;
 pub mod replica;
+pub mod roles;
 pub mod seats;
 pub mod version;
 pub mod watcher;

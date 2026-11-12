@@ -123,9 +123,9 @@ pub async fn chain_info() -> Result<()> {
         }
     }
 
-    // The chain's own DART parameters, loaded before any tree work. The
-    // preflight above has passed, so a cache this pin refuses is the chain's to
-    // refresh, and the refusal says so (`dart_params`; F4).
+    // The chain's own DART parameters, loaded before any tree work. A cache
+    // this pin refuses is stated as a fact with both causes, ours first
+    // (`dart_params`; F4, addendum 6, A).
     let cached = api
         .query()
         .confidential_assets()
@@ -134,6 +134,23 @@ pub async fn chain_info() -> Result<()> {
         .context("REFUSING: could not read cached DART parameters")?;
     let bytes = crate::dart_params::load_from_chain(cached)?;
     println!("dart params    : {bytes} bytes, accepted by the pinned revision");
+
+    // WHETHER EACH ROLE IS OPEN (addendum 6, C 3) — reads only: each role's
+    // spec in `RequiredClaims`, kept beside the role it was read for, and
+    // resolved as the pallet resolves it (`roles`).
+    let mut read = Vec::new();
+    for role in crate::roles::Role::ALL {
+        let spec = api
+            .query()
+            .confidential_assets()
+            .required_claims(role.kind())
+            .await
+            .context("REFUSING: could not read ConfidentialAssets::RequiredClaims")?;
+        read.push((role, spec.map(|s| s.trusted_issuers.len())));
+    }
+    for line in crate::roles::lines(&read) {
+        println!("{line}");
+    }
 
     println!("\n── the replica (C44) ────────────────────────────");
     let height = api
