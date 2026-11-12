@@ -67,11 +67,24 @@ async function plantPolicy(version: number, referral: "grounds" | "agent"): Prom
   );
 }
 
-/** B TURNED TO LEVEL 3 — once, whichever test asks first. */
+/**
+ * B TURNED TO LEVEL 3 — once, whichever test asks first — and the cases the agent is to meet REFERRED UNDER IT: their
+ * rows re-pointed at v3, above the threshold, as an order referred while B was at level 3 records (the review's D2: the
+ * agent decides only what level 3 referred). `sLapseAfterHold` keeps its row from before R2a — v1, *the offering
+ * decides* — the decoy of a case the dial's turning does not make the agent's.
+ */
+const AT_LEVEL_3 = ["sReferred", "sLapsed", "sHeld", "sHoldExpired", "sRefuseTarget", "sDeadAttempt"] as const;
 let turned: Promise<void> | undefined;
 const level3 = async () => {
   await ready();
-  return (turned ??= plantPolicy(3, "agent"));
+  return (turned ??= (async () => {
+    await plantPolicy(3, "agent");
+    await owner.query(
+      `update referrals r set policy_asset_id = $1, policy_version = 3, grounds = array['threshold']
+         from chain_settlements s where s.order_id = r.order_id and s.id = any($2::uuid[])`,
+      [B, AT_LEVEL_3.map((key) => S[key].id)],
+    );
+  })());
 };
 
 const agent = (settlementId: string, extra: { dryRun?: boolean; agent?: string } = {}) =>
@@ -174,6 +187,8 @@ describe.runIf(UNDER_GATE)("decideAsAgent — the agent's path through the gates
     expect(verdicts[0]!.id).toBe(result.settlementVerdictId);
     expect(verdicts[1]!.id).toBe(result.verdictId);
     expect(verdicts[1]!.context).toMatchObject({ settlementId: s, decisionId: result.decisionId, author: { kind: "agent", agent: AGENT_NAME } });
+    // WHAT AUTHORISED IT (the review's R4): the run it mirrors, the version that put the case at level 3, the run's codes.
+    expect(verdicts[1]!.context).toMatchObject({ settlementVerdictId: result.settlementVerdictId, policyVersion: 3, codes: [] });
     // ONE MEDIATE JOB, approved, under `<settlement>:<verdict>` — the same raise as a person's.
     const { rows: jobs } = await owner.query<{ id: string; kind: string; domain_ref: string; params: Record<string, unknown> }>(
       `select id, kind, domain_ref, params from chain_jobs where settlement_id = $1`,
@@ -212,8 +227,10 @@ describe.runIf(UNDER_GATE)("decideAsAgent — the agent's path through the gates
     const { rows: settle } = await owner.query<{ allowed: boolean }>(`select allowed from verdicts where id = $1`, [result.settlementVerdictId]);
     expect(settle[0]!.allowed, "the second run refused").toBe(false);
     expect(result.act).toBe("refuse");
-    // THE SCHEMA SAYS THE SAME, whoever writes: an agent's affirm against that refusing verdict, inside a transaction
-    // that always rolls back (rule 10) — refused by the CHECK claiming the letter, and by the key claiming the other.
+    // AND W1'S SCHEMA HOLDS FOR AN AGENT'S ROW TOO, whoever writes: an agent's affirm against its own refusing verdict,
+    // inside a transaction that always rolls back (rule 10) — refused by the CHECK claiming the letter, and by the key
+    // claiming the other. (W1's binding of a decision to its verdict, re-proved for the agent's kind; no constraint ties a
+    // decision to the settlement-time run — the act's letter above is that guard, and its mutation is the proof.)
     const client = await owner.connect();
     try {
       for (const [claimed, constraint] of [[false, /decisions_act_matches_verdict/], [true, /decisions_tenant_verdict_fk/]] as const) {
@@ -361,6 +378,37 @@ describe.runIf(UNDER_GATE)("decideAsAgent — the agent's path through the gates
     expect(await footprint(s)).toEqual(before);
   });
 
+  it("THE DRY RUN TAKES THE STORED SECOND RUN where one is recorded (the review's R1): a refused run left by an earlier attempt, the letter the real run would take", async () => {
+    await level3();
+    const s = S.sDeadAttempt.id;
+    // THE DECOY FIRST (rule 20): no stored run — the fresh reading allows.
+    expect((await agent(s, { dryRun: true })).act).toBe("affirm");
+    // A REFUSED RUN UNDER `settlement.judged:<id>`, as a person's attempt the ratchet refused would leave one.
+    const { rows: subject } = await owner.query<{ user_id: string }>(
+      `select p.user_id from chain_settlements s join orders o on o.id = s.order_id join participations p on p.id = o.participation_id where s.id = $1`,
+      [s],
+    );
+    await owner.query(
+      `insert into verdicts (tenant_id, subject_id, action, allowed, reasons, ruleset_version, context, reference)
+       values ($1, $2, 'SETTLE', false, '["SUBJECT_NOT_VERIFIED"]'::jsonb, $3, $4::jsonb, $5)`,
+      [H, subject[0]!.user_id, W.rulesets.settlement, JSON.stringify({ settlementId: s }), `settlement.judged:${s}`],
+    );
+    const before = await footprint(s);
+    expect(await agent(s, { dryRun: true })).toMatchObject({ act: "refuse", codes: ["SUBJECT_NOT_VERIFIED"], dryRun: true });
+    expect(await footprint(s), "the dry run still writes nothing").toEqual(before);
+  });
+
+  it("THE VERSION THE CASE WAS REFERRED UNDER (the review's D2): referred under v1, the offering decides, it is not the agent's — though the dial is at level 3 now", async () => {
+    await level3();
+    const s = S.sLapseAfterHold.id;
+    const before = await footprint(s);
+    await expect(agent(s)).rejects.toMatchObject(
+      refusal("not-at-agent", "referred under policy v1, which is not level 3 — the agent decides only what level 3 referred"),
+    );
+    await expect(agent(s, { dryRun: true })).rejects.toMatchObject({ key: "not-at-agent" });
+    expect(await footprint(s)).toEqual(before);
+  });
+
   it("A PERSON'S ACT is never offered the agent's codes: choose a reason from this act's own list — nothing written", async () => {
     await ready();
     const s = S.sDeadAttempt.id;
@@ -378,5 +426,19 @@ describe.runIf(UNDER_GATE)("decideAsAgent — the agent's path through the gates
     // THE REQUEST NOT UNDERSTOOD — `InvalidRequestError` naming the field — never a refusal, never a row.
     await expect(agent(S.sDeadAttempt.id, { agent: "rules-mirror v2" })).rejects.toMatchObject({ name: "InvalidRequestError", message: /^Invalid request: agent / });
     expect(await footprint(S.sDeadAttempt.id)).toEqual(before);
+  });
+
+  it("AN AGENT'S HAND IS NO PERSON'S TOUCH (the review's N2): a hand of the agent's own on the case — a second run's, racing the first — never reads *a person has it*", async () => {
+    // LAST: it decides sDeadAttempt, which the tests above need undecided. The stored run R1's test planted refuses.
+    await level3();
+    const s = S.sDeadAttempt.id;
+    const { rows } = await owner.query<{ id: string }>(`select id from verdicts where reference = $1`, [`settlement.judged:${s}`]);
+    await owner.query(`insert into chain_mediation_hands (tenant_id, settlement_id, kind, verdict_id, agent) values ($1, $2, 'decision', $3, $4)`, [
+      H,
+      s,
+      rows[0]!.id,
+      AGENT_NAME,
+    ]);
+    expect(await agent(s)).toMatchObject({ act: "refuse", codes: ["SUBJECT_NOT_VERIFIED"], dryRun: false });
   });
 });

@@ -96,7 +96,9 @@ try {
       const result = await decideAsAgent(tenant.id, item.assetId, item.settlementId, { agent: AGENT_NAME, dryRun });
       decided += 1;
       const owed = [result.owed.raise ? "the raise" : null, result.owed.money ? "the money's return" : null].filter(Boolean);
-      const tail = owed.length > 0 ? ` — still owed: ${owed.join(" and ")}` : "";
+      // WHAT IS OWED, AND WHY (R2b's review, N4): the first fault's first line beside it, where a fault is the cause.
+      const why = result.faults.length > 0 ? ` (${firstLine(result.faults[0])})` : "";
+      const tail = owed.length > 0 ? ` — still owed: ${owed.join(" and ")}${why}` : "";
       console.log(
         result.act === "affirm"
           ? `${item.settlementId} · affirmed — the rules allowed at settlement time${tail}${suffix}`

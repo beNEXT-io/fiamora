@@ -69,6 +69,14 @@ async function prepare() {
      values ($1, $2, 2, 'permit', 'agent', array['first-time'], $3, 'R2b command test — level 3')`,
     [H, W.assets.b.id, W.people.martin.id],
   );
+  // B's REFERRED CASES REFERRED UNDER IT (the review's D2: the agent decides only what level 3 referred) — their rows
+  // re-pointed at v2, above the threshold, as orders referred while B was at level 3 record.
+  await owner.query(
+    `update referrals r set policy_asset_id = $1, policy_version = 2, grounds = array['threshold']
+       from orders o join offerings f on f.id = o.offering_id
+      where r.order_id = o.id and f.asset_id = $1 and r.outcome = 'referred' and r.tenant_id = $2`,
+    [W.assets.b.id, H],
+  );
 }
 
 /** What the agent could write anywhere in this world — what "nothing written" compares. */

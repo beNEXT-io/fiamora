@@ -8891,7 +8891,9 @@ type Touch = { kind: "hold" | "decision"; userId: string | null; until: Date | n
  * chore 4. Oldest first.
  */
 async function touchesOn(tx: TenantTx, ref: { tenantId: string; settlementId: string }, lock: boolean): Promise<Touch[]> {
-  const hands: readonly HandView[] = await new ChainSeam().handsOn(tx, ref, { lock });
+  // A PERSON'S TOUCH ONLY (R2b's review, N2): an agent's hand comes with its decision row, which the gate and the unique
+  // key answer as *decided* — never as *a person has it*, which a second run of the agent racing the first would say.
+  const hands: readonly HandView[] = (await new ChainSeam().handsOn(tx, ref, { lock })).filter((hand) => hand.agent === null);
   const held = await tx
     .select({ userId: holds.userId, expiresAt: holds.expiresAt, createdAt: holds.createdAt })
     .from(holds)
@@ -8968,7 +8970,11 @@ export async function decideAsAgent(
     : [];
   const [referral] = order
     ? await withTenant(tenant, (tx) =>
-        tx.select({ id: referrals.id, outcome: referrals.outcome }).from(referrals).where(eq(referrals.orderId, order.id)).limit(1),
+        tx
+          .select({ id: referrals.id, outcome: referrals.outcome, policyVersion: referrals.policyVersion, policyAssetId: referrals.policyAssetId })
+          .from(referrals)
+          .where(eq(referrals.orderId, order.id))
+          .limit(1),
       )
     : [];
   const gate = gateOf({
@@ -8985,17 +8991,35 @@ export async function decideAsAgent(
   if (!settlement || !order || !referral) throw new Error("the gates admitted an agent's act whose facts are missing");
   // REFERRED CASES ONLY: a cleared case is the engine's.
   if (referral.outcome === "cleared") throw new DecideRefusal("not-referred");
+  // AND REFERRED UNDER LEVEL 3 (R2b's review, D2): the version the case was referred under — the row's own, a row from
+  // before R2a counting as v1, as the report counts it — was at level 3 too. A case referred while the dial said *every
+  // subscription to a person*, or *the offering decides*, was sent to a person; the dial turning later does not make it
+  // the agent's.
+  const referredUnder = referral.policyVersion ?? 1;
+  const [under] = await withTenant(tenant, (tx) =>
+    tx
+      .select({ referral: assetPolicies.referral })
+      .from(assetPolicies)
+      .where(and(eq(assetPolicies.assetId, referral.policyAssetId ?? asset.data), eq(assetPolicies.version, referredUnder)))
+      .limit(1),
+  );
+  if (under?.referral !== "agent") {
+    throw new DecideRefusal("not-at-agent", `referred under policy v${referredUnder}, which is not level 3 — the agent decides only what level 3 referred`);
+  }
   const ref = { tenantId: tenant, settlementId: settlement.id };
 
   // TOUCHED — THE FIRST LOOK, before the rules' second run.
   const seen = await withTenant(tenant, (tx) => touchesOn(tx, ref, false));
   if (seen.length > 0) throw await touchedRefusal(seen);
 
-  // A DRY RUN: the reading alone, recorded nowhere.
+  // A DRY RUN: the letter the real run would take, recorded nowhere. THE STORED SECOND RUN FIRST (R2b's review, R1):
+  // `judgeSettlement` converges on a run already recorded under `settlement.judged:<id>` — a person's attempt refused
+  // by the ratchet leaves one — so the dry run reads that run where it exists, and evaluates afresh only where none is.
   if (input.dryRun) {
-    const evaluated = await evaluateSettlement(tenant, order.id);
+    const stored = (await readVerdictsByReference(tenant, [settlementJudgmentReference(settlement.id)])).get(settlementJudgmentReference(settlement.id));
+    const reading = stored ? { allowed: stored.allowed, reasons: stored.reasons } : (await evaluateSettlement(tenant, order.id)).outcome;
     return {
-      act: evaluated.outcome.allowed ? "affirm" : "refuse", codes: evaluated.outcome.reasons, dryRun: true,
+      act: reading.allowed ? "affirm" : "refuse", codes: reading.reasons, dryRun: true,
       settlementVerdictId: null, verdictId: null, decisionId: null, mediateJobId: null, owed: { raise: false, money: false }, faults: [],
     };
   }
@@ -9016,7 +9040,11 @@ export async function decideAsAgent(
     allowed: judged.allowed,
     reasons: [reasonCode],
     rulesetVersion: judged.rulesetVersion,
-    context: { settlementId: settlement.id, orderId: order.id, offeringId: order.offeringId, referralId: referral.id, decisionId, author, note: note ?? "" },
+    // WHAT AUTHORISED IT (R2b's review, R4): the run it mirrors, the version that put the case at level 3, the run's codes.
+    context: {
+      settlementId: settlement.id, orderId: order.id, offeringId: order.offeringId, referralId: referral.id, decisionId, author, note: note ?? "",
+      settlementVerdictId: judged.verdictId, policyVersion: referredUnder, codes: [...judged.reasons],
+    },
     reference: decidedReference(settlement.id, decisionId),
   });
   if (recorded.deduplicated) throw new Error(`decision ${decisionId}'s verdict converged on one recorded before it was minted`);
