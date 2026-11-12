@@ -33,12 +33,36 @@ endpoint named — loudly, rather than hanging.
 
 ## The build recipe is the doctrine
 
-**The prover pins to the verifier by SHA, with that revision's own patch block
-(C59).** `polymesh-dart` is pinned to `76f766f732fbf…` — branch `dart-v0.1.0`
-(PR 11, R1; `bbfb31e3b1eda…` from SPIKE-0001 to PR 10) — and the workspace
-root carries that revision's `[patch.crates-io]` block verbatim (unchanged
-across the move: the range touched `Cargo.lock`, `src/bp/leg.rs` and
-`src/bp/leg/instant.rs` only). **The pairing, stated (PR 9b) and re-stated (PR 11):** the deployed
+**The prover pins to the verifier by SHA, with the verifier's own patch block
+(C59).** Since chain chore 7, `polymesh-dart` 1.0.0 is pinned to
+`406b8349e9cffeaaa48b854573f62286d6b37b7c`, branch `dart-v1.0.0`. That is the
+revision Polymesh v8.2.0 (runtime spec 8_002_000) pins in its own
+`Cargo.lock` at `develop` `5a69307` (PolymeshAssociation/Polymesh#2012,
+merged 11 November 2026), confirmed with the Confidential Assets team on 10
+November.
+
+The workspace root's `[patch.crates-io]` block is the NODE'S, from Polymesh's
+root `Cargo.toml` at `5a69307`: every fork on `dart-v1.0.0`, with the seven
+crates its block names that ours lacked under v0.1.0. `ark-host-msm-impl` is
+unused in our graph and stays because the node has it. The node's
+`sp-crypto-hashing` entry, its own de-duplication for subxt, is not DART's
+and is not copied. `polymesh-dart`'s own manifest at `406b834` names other
+branches (`polymesh`, `main`, `polymesh-master`), which is why it is not the
+source.
+
+A branch moves, so the lock is the pin. `Cargo.lock` resolves the four
+repositories to the node's revisions: polymesh-dart `406b834`, curve-trees
+`bac76fa`, crypto `3b095f4` and arkworks-algebra `ece0f9c`.
+`version.rs`' `the_lockfile_resolves_the_constellation_the_verifier_was_built_with`
+reads the lockfile and asserts all four, so a `cargo update` that moves a
+branch is red in the suite, not `InvalidProof` on a walk. `406b834` does not
+descend from the v0.1.0 line below: the branches forked at `c9dc01d`.
+
+**Before it, DART v0.1.0:** `polymesh-dart` was pinned to `76f766f732fbf…`,
+branch `dart-v0.1.0` (PR 11, R1; `bbfb31e3b1eda…` from SPIKE-0001 to PR 10),
+and the workspace root carried that revision's `[patch.crates-io]` block
+verbatim (unchanged across that move: the range touched `Cargo.lock`,
+`src/bp/leg.rs` and `src/bp/leg/instant.rs` only). **The pairing, stated (PR 9b) and re-stated (PR 11):** the deployed
 testnet runtime pinned `polymesh-dart` at `c9dc01d` — unchanged from v8.1.0 (tag
 commit `6041f9f8e511a49013f3bda92090ffbba75e1b95`, runtime spec 8001000) to
 v8.1.1 (tag commit `356b7fe88ca5491b4217434fdaa48434f6f69d3e`, runtime spec
@@ -95,6 +119,29 @@ specs it replaced — 8001000 (PR 9b's prior), 8001010 (PR 9b's vendored,
 498,806 bytes) and 8001020 (PR 11's vendored, testnet v8.1.2, 498,888 bytes),
 each moved byte-identical — are kept under `metadata/prior/` as the fixtures
 the cross-spec equality test loads — nothing at boot or codegen reads `prior/`.
+
+**Since chain chore 7 the vendored spec is 8002000** (v8.2.0, DART v1.0.0;
+514,764 bytes, transaction version 8). It is the first file that came from a
+tree, not a dialled node, because no node at 8002000 existed to dial: it is
+Polymesh's own `.metadata/polymesh_testnet/8002000.meta` at `develop`
+`5a69307` (git blob `093036eb`, sha256 `9ab4a0f3…dba3`), checked before it was
+written, with its record in the exact text `vendor-metadata` writes. What
+makes that honest is the walk: on the upgrade day, `vendor-metadata` against
+upgraded Testnet must reproduce the pair byte for byte, with
+`git status --porcelain` silent, or the walk stops.
+
+8001030 moved under `prior/` byte-identical and joined the proven-compatible
+list. The roster's ten events are laid out identically but for one bound:
+8002000's legs wrap a `BoundedVec<u8>` where 8001030's wrapped a `Vec<u8>`.
+Those are the same bytes on the wire, and the layout renderer reads a bound
+as the sequence it wraps (narrowly, by path, and tested so). The new
+bindings decode the recorded pre-upgrade blocks, so the last old blocks need
+no old binary. That is as well: a v0.1.0 binary cannot boot against the
+upgraded chain, whose preflight refuses 8002000.
+
+A leg of the previous format (DART v0.1.0) is not a halt. The watcher names
+it, "a leg of the previous format (DART v0.1.0); this build does not read
+it", counts it and keeps nothing; the vantage table says the same.
 A runtime this build must not decode halts the watcher, and since chain chore 3
 the halt is said where a person looks: `serve` records it beside its heartbeat
 on `chain_service_status` (`watch_halted_at`, `watch_halt_block`,
@@ -267,6 +314,23 @@ and the crate refused it, *Asset-id mismatch between leg config and account
 state*. The fold audits only what an account has done, so the tests that
 gather a history give an account two assets (`prover_state.rs`' two-asset
 fixtures).
+
+**Across DART v0.1.0 → v1.0.0 (chain chore 7) the cache carries an account and
+the heal does not.** `prover_state.rs` holds a golden captured at v0.1.0: the
+states, leaves and sealed `chain_account_states` rows of an issuer and an
+investor in two assets, with the legs they acted on. On v1.0.0 it shows three
+things:
+- **the cache:** every v0.1.0 row opens to its leaf and reads as current, and
+  affirmations built from the rows on a new leg of the old asset pass the
+  crate's verifier;
+- **the heal as it stands:** `replay` from v1.0.0's `init_asset_state`
+  cannot rebuild a pre-upgrade account. The opening's identity scalar and
+  random fields are derived differently: the arkworks fork's RFC 9380
+  correction, and HKDF in place of a field hash. Pinned as that fact;
+- **a legacy heal, test-only:** v0.1.0's opening through the fork's
+  `LegacyFieldHasher`, with the old legs read through `from_v0`, reproduces
+  every leaf. Whether production gains it is the founder's ruling
+  (`fiamora-chain-chore-7-f1-measured-12nov.md`).
 
 ## Gating against a scratch database
 
