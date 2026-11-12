@@ -730,6 +730,14 @@ pub struct SeatCatalogue {
     /// says the seat is read, and because an asset created differently would
     /// otherwise be invisible to the watcher with nothing to notice.
     pub key_indices: Vec<usize>,
+    /// THE INDICES WHERE OUR SEAT IS REGISTERED AS MEDIATOR (chain chore 7) —
+    /// `chain_asset_seats` where `is_mediator`. At v1.0.0 a leg that reveals
+    /// its asset id carries no mediator entry: its mediators are the asset's
+    /// registered affirmation keys, held by the chain (`LegMediators`), not
+    /// the leg. So the crate's decryption can only answer `auditor n` for such
+    /// a leg (`polymesh-dart@406b834` `src/bp/leg.rs` 1630–1643), and the
+    /// seat's line names the role our registration gives it at that index.
+    pub mediator_indices: Vec<usize>,
     /// The highest on-chain asset id we have issued.
     ///
     /// Bounds the decryption's search for the asset id. Too low and our own legs
@@ -777,6 +785,15 @@ pub async fn seat_catalogue(db: &crate::db::ChainDb) -> Result<SeatCatalogue> {
             .await
             .context("read the seat indices we occupy")?;
 
+            let mediators: Vec<i16> = sqlx::query_scalar(
+                "select distinct seat_index from chain_asset_seats
+                  where is_mediator
+                  order by seat_index",
+            )
+            .fetch_all(&mut **tx)
+            .await
+            .context("read the seat indices where we are registered as mediator")?;
+
             let max_asset_id: Option<i64> = sqlx::query_scalar(
                 "select max(on_chain_asset_id) from chain_assets
                   where on_chain_asset_id is not null",
@@ -803,6 +820,11 @@ pub async fn seat_catalogue(db: &crate::db::ChainDb) -> Result<SeatCatalogue> {
 
             Ok(SeatCatalogue {
                 key_indices: indices
+                    .into_iter()
+                    .filter(|i| *i >= 0)
+                    .map(|i| i as usize)
+                    .collect(),
+                mediator_indices: mediators
                     .into_iter()
                     .filter(|i| *i >= 0)
                     .map(|i| i as usize)
@@ -839,7 +861,11 @@ pub async fn seat_catalogue(db: &crate::db::ChainDb) -> Result<SeatCatalogue> {
 /// revealed id ran to its own limit before answering "not yours"); a revealed
 /// id of ours bounds the amount search by that asset's supply; a hidden id
 /// keeps the catalogue's asset-id bound and the largest supply we issued.
-/// `max_amount` is the fourth argument since the pin moved to `76f766f`.
+/// `max_amount` is the last argument since the pin moved to `76f766f`; v1.0.0
+/// puts `affirmation_key` before `max_asset_id` (`polymesh-dart@406b834`
+/// `src/bp/leg.rs` 1583–1590), the mediator's account key, which only turns
+/// an answer of `auditor` into `mediator` — this takes the leg and drops the
+/// role, so it passes `None`.
 /// `is_party` is deliberately NOT called here: its auditor door is exactly
 /// this filter, and it returns a role, not the leg — the DART team's answer
 /// used once instead of twice (R25).
@@ -860,7 +886,7 @@ pub fn try_open_leg(
         // chain is not ours — so a failure here is not logged and not an error.
         // It is the answer "not ours", which is what tier 2 exists to give.
         if let Ok((opened, _role)) =
-            leg.try_decrypt_with_key(seat, Some(*index), catalogue.max_asset_id, max_amount)
+            leg.try_decrypt_with_key(seat, Some(*index), None, catalogue.max_asset_id, max_amount)
         {
             return Some(opened);
         }
@@ -3202,6 +3228,7 @@ mod tests {
 
         let catalogue = SeatCatalogue {
             key_indices: vec![0],
+            mediator_indices: vec![0],
             max_asset_id: Some(10_000),
             supplies: [(OUR_ASSET, 1_000)].into(),
         };
@@ -3285,6 +3312,7 @@ mod tests {
             };
         let catalogue = SeatCatalogue {
             key_indices: vec![0],
+            mediator_indices: vec![0],
             max_asset_id: Some(10_000),
             supplies: [(OUR_ASSET, 1_000)].into(),
         };

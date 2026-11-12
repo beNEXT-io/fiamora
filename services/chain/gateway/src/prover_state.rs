@@ -343,7 +343,10 @@ pub async fn history_for(
                 })
             }
             ("ConfidentialAssets.ReceiverAffirmed", Role::Receiver) => {
-                Some(Operation::ReceiverAffirmation { leg: operand })
+                Some(Operation::ReceiverAffirmation {
+                    leg: operand,
+                    amount: *amount,
+                })
             }
             ("ConfidentialAssets.ReceiverClaimed", Role::Receiver) => {
                 Some(Operation::ReceiverClaim {
@@ -358,10 +361,16 @@ pub async fn history_for(
                 })
             }
             ("ConfidentialAssets.ReceiverAffirmationReverted", Role::Receiver) => {
-                Some(Operation::ReceiverRevert { leg: operand })
+                Some(Operation::ReceiverRevert {
+                    leg: operand,
+                    amount: *amount,
+                })
             }
             ("ConfidentialAssets.SenderCounterUpdated", Role::Sender) => {
-                Some(Operation::SenderCounterUpdate { leg: operand })
+                Some(Operation::SenderCounterUpdate {
+                    leg: operand,
+                    amount: *amount,
+                })
             }
             // The other party's events, and the two settlement-level kinds, move
             // nothing in THIS account. Skipped rather than refused: a sender's
@@ -684,12 +693,12 @@ pub enum Operation {
     #[allow(missing_docs)]
     // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     SenderAffirmation { leg: LegOperand, amount: u64 },
-    /// `ReceiverAffirmationProof` — the receiver accepted the leg. NO AMOUNT:
-    /// the receiver proves against what the sender encrypted (see
-    /// `build_receiver_affirmation`).
+    /// `ReceiverAffirmationProof` — the receiver accepted the leg. The balance
+    /// does not move; since v1.0.0 the proof is handed the leg's AMOUNT, which
+    /// it ties to what the sender encrypted (see `build_receiver_affirmation`).
     #[allow(missing_docs)]
     // P49 debt, allow-listed 2026-09-09 — document, then delete this line
-    ReceiverAffirmation { leg: LegOperand },
+    ReceiverAffirmation { leg: LegOperand, amount: u64 },
     /// `ReceiverClaimProof` — the receiver took the tokens into its balance.
     #[allow(missing_docs)]
     // P49 debt, allow-listed 2026-09-09 — document, then delete this line
@@ -714,13 +723,13 @@ pub enum Operation {
     /// `ReceiverRevertAffirmationProof` — arrives with the R2 refusal arc.
     #[allow(missing_docs)]
     // P49 debt, allow-listed 2026-09-09 — document, then delete this line
-    ReceiverRevert { leg: LegOperand },
+    ReceiverRevert { leg: LegOperand, amount: u64 },
     /// `SenderCounterUpdateProof` — the sender's finalisation, the fourth act:
     /// raised at Executed by the interpreter, run by `counter_update`, and
     /// folded here (F4).
     #[allow(missing_docs)]
     // P49 debt, allow-listed 2026-09-09 — document, then delete this line
-    SenderCounterUpdate { leg: LegOperand },
+    SenderCounterUpdate { leg: LegOperand, amount: u64 },
     /// `InstantSenderAffirmationProof` — `execute_instant_settlement`, a flow
     /// this platform does not use.
     #[allow(missing_docs)]
@@ -878,7 +887,7 @@ pub fn replay(
                 )
                 .map_err(|e| anyhow::anyhow!("replay operation {i} (sender affirmation): {e:?}"))?;
             }
-            Operation::ReceiverAffirmation { leg } => {
+            Operation::ReceiverAffirmation { leg, amount } => {
                 let (leg_ref, encrypted) = leg.decode(i)?;
                 let _discarded = polymesh_dart::ReceiverAffirmationProof::<
                     PolymeshLimits,
@@ -888,6 +897,7 @@ pub fn replay(
                     keys.inner(),
                     &leg_ref,
                     &encrypted,
+                    *amount,
                     &mut state,
                     tree,
                 )
@@ -922,10 +932,10 @@ pub fn replay(
             // account goes on to be used again — the next cache miss would halt
             // on history the chain has already accepted.
             //
-            // NO AMOUNT — `no_balance!`. The receiver never held the tokens, so
-            // only the counter comes down, and the operand carries everything
-            // the proof needs.
-            Operation::ReceiverRevert { leg } => {
+            // NO BALANCE — `no_balance!`. The receiver never held the tokens, so
+            // only the counter comes down. Since v1.0.0 the proof is handed the
+            // leg's amount, which it ties to the leg without moving the balance.
+            Operation::ReceiverRevert { leg, amount } => {
                 let (leg_ref, encrypted) = leg.decode(i)?;
                 let _discarded = polymesh_dart::ReceiverRevertAffirmationProof::<
                     PolymeshLimits,
@@ -935,6 +945,7 @@ pub fn replay(
                     keys.inner(),
                     &leg_ref,
                     &encrypted,
+                    *amount,
                     &mut state,
                     tree,
                 )
@@ -969,13 +980,14 @@ pub fn replay(
             // `no_balance!`, and the same `get_state_for_decreasing_counter` the
             // receiver's revert takes: the counter comes down by one and the
             // balance does not move, through the crate's own constructor, as
-            // `custody_act` builds it live. No amount — the variant carries none
-            // because the proof takes none. Producible since PR 9 raised
+            // `custody_act` builds it live. The variant carries the leg's amount
+            // because v1.0.0's proof takes it (and the balance still does not
+            // move); until then it carried none. Producible since PR 9 raised
             // `counter_update` at Executed, so an issuer's history holds one
             // after every completed settlement and the next cache miss —
             // Diverged, Unsealable or Absent — has to replay it. Ruling 49's
             // argument, one operation along.
-            Operation::SenderCounterUpdate { leg } => {
+            Operation::SenderCounterUpdate { leg, amount } => {
                 let (leg_ref, encrypted) = leg.decode(i)?;
                 let _discarded = polymesh_dart::SenderCounterUpdateProof::<
                     PolymeshLimits,
@@ -985,6 +997,7 @@ pub fn replay(
                     keys.inner(),
                     &leg_ref,
                     &encrypted,
+                    *amount,
                     &mut state,
                     tree,
                 )
@@ -2303,7 +2316,10 @@ mod tests {
             leg: leg.clone(),
             amount: AMOUNT,
         };
-        let update = Operation::SenderCounterUpdate { leg: leg.clone() };
+        let update = Operation::SenderCounterUpdate {
+            leg: leg.clone(),
+            amount: AMOUNT,
+        };
 
         let after_mint =
             replay(&w.keys, &DID, ASSET, &w.tree, std::slice::from_ref(&mint)).expect("mint");
@@ -2344,7 +2360,7 @@ mod tests {
         let mut live = after_affirm.clone();
         let (leg_ref, encrypted) = leg.decode(2).expect("the operand decodes");
         let _proof = crate::burst::build_sender_counter_update(
-            &w.keys, &leg_ref, &encrypted, &mut live, &w.tree,
+            &w.keys, &leg_ref, &encrypted, AMOUNT, &mut live, &w.tree,
         )
         .expect("the live constructor");
         assert!(
@@ -2540,7 +2556,10 @@ mod tests {
                 leg: leg.clone(),
                 amount: 1,
             },
-            Operation::ReceiverAffirmation { leg: leg.clone() },
+            Operation::ReceiverAffirmation {
+                leg: leg.clone(),
+                amount: 1,
+            },
             Operation::ReceiverClaim {
                 leg: leg.clone(),
                 amount: 1,
@@ -2549,8 +2568,14 @@ mod tests {
                 leg: leg.clone(),
                 amount: 1,
             },
-            Operation::ReceiverRevert { leg: leg.clone() },
-            Operation::SenderCounterUpdate { leg: leg.clone() },
+            Operation::ReceiverRevert {
+                leg: leg.clone(),
+                amount: 1,
+            },
+            Operation::SenderCounterUpdate {
+                leg: leg.clone(),
+                amount: 1,
+            },
             Operation::InstantSenderAffirmation {
                 leg: leg.clone(),
                 amount: 1,
@@ -2741,6 +2766,7 @@ mod tests {
 
         let catalogue = crate::watcher::SeatCatalogue {
             key_indices: vec![0],
+            mediator_indices: vec![0],
             max_asset_id: Some(100),
             supplies: [(ASSET, 1_000_000)].into(),
         };
@@ -3128,6 +3154,7 @@ mod tests {
         // ONE SEAT OPENS BOTH: one key index, and the bounds cover both assets.
         let catalogue = crate::watcher::SeatCatalogue {
             key_indices: vec![0],
+            mediator_indices: vec![0],
             max_asset_id: Some(b.1),
             supplies: [(a.1, 1_000_000), (b.1, 1_000_000)].into(),
         };
@@ -3490,11 +3517,11 @@ mod tests {
             .map(|op| match op {
                 Operation::Mint { .. } => None,
                 Operation::SenderAffirmation { leg, .. }
-                | Operation::ReceiverAffirmation { leg }
+                | Operation::ReceiverAffirmation { leg, .. }
                 | Operation::ReceiverClaim { leg, .. }
                 | Operation::SenderRevert { leg, .. }
-                | Operation::ReceiverRevert { leg }
-                | Operation::SenderCounterUpdate { leg }
+                | Operation::ReceiverRevert { leg, .. }
+                | Operation::SenderCounterUpdate { leg, .. }
                 | Operation::InstantSenderAffirmation { leg, .. }
                 | Operation::InstantReceiverAffirmation { leg, .. } => {
                     Some((leg.settlement_ref, leg.leg_id))
@@ -3985,7 +4012,13 @@ mod tests {
                             },
                             300,
                         ),
-                        (Operation::SenderCounterUpdate { leg: one.clone() }, 300),
+                        (
+                            Operation::SenderCounterUpdate {
+                                leg: one.clone(),
+                                amount: 300,
+                            },
+                            300,
+                        ),
                     ],
                 ),
                 (
@@ -4006,7 +4039,13 @@ mod tests {
                     "investor",
                     GOLDEN_A,
                     vec![
-                        (Operation::ReceiverAffirmation { leg: one.clone() }, 300),
+                        (
+                            Operation::ReceiverAffirmation {
+                                leg: one.clone(),
+                                amount: 300,
+                            },
+                            300,
+                        ),
                         (
                             Operation::ReceiverClaim {
                                 leg: one,
@@ -4020,7 +4059,13 @@ mod tests {
                     "investor",
                     GOLDEN_B,
                     vec![
-                        (Operation::ReceiverAffirmation { leg: two.clone() }, 100),
+                        (
+                            Operation::ReceiverAffirmation {
+                                leg: two.clone(),
+                                amount: 100,
+                            },
+                            100,
+                        ),
                         (
                             Operation::ReceiverClaim {
                                 leg: two,
@@ -4060,10 +4105,10 @@ mod tests {
                 "op": "sender_affirmation", "leg": golden_leg_json(leg), "amount": amount,
                 "leg_amount": leg_amount,
             }),
-            Operation::SenderCounterUpdate { leg } => serde_json::json!({
+            Operation::SenderCounterUpdate { leg, .. } => serde_json::json!({
                 "op": "sender_counter_update", "leg": golden_leg_json(leg), "leg_amount": leg_amount,
             }),
-            Operation::ReceiverAffirmation { leg } => serde_json::json!({
+            Operation::ReceiverAffirmation { leg, .. } => serde_json::json!({
                 "op": "receiver_affirmation", "leg": golden_leg_json(leg), "leg_amount": leg_amount,
             }),
             Operation::ReceiverClaim { leg, amount } => serde_json::json!({
@@ -4076,6 +4121,7 @@ mod tests {
 
     fn golden_op_of(v: &serde_json::Value) -> Operation {
         let amount = || v["amount"].as_u64().expect("amount");
+        let leg_amount = || v["leg_amount"].as_u64().expect("leg_amount");
         let leg = || golden_leg_of(&v["leg"]);
         match v["op"].as_str().expect("op") {
             "mint" => Operation::Mint { amount: amount() },
@@ -4083,8 +4129,16 @@ mod tests {
                 leg: leg(),
                 amount: amount(),
             },
-            "sender_counter_update" => Operation::SenderCounterUpdate { leg: leg() },
-            "receiver_affirmation" => Operation::ReceiverAffirmation { leg: leg() },
+            // THE LEG'S AMOUNT, RECORDED FOR THIS: v0.1.0's proofs for these two
+            // took none, v1.0.0's take it — read from the golden, never changed.
+            "sender_counter_update" => Operation::SenderCounterUpdate {
+                leg: leg(),
+                amount: leg_amount(),
+            },
+            "receiver_affirmation" => Operation::ReceiverAffirmation {
+                leg: leg(),
+                amount: leg_amount(),
+            },
             "receiver_claim" => Operation::ReceiverClaim {
                 leg: leg(),
                 amount: amount(),
