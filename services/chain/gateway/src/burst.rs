@@ -539,6 +539,61 @@ pub async fn register_accounts(ctx: &mut BurstContext) -> Result<Option<Evidence
 /// So this records the tracked nonce before, and reads it back after: the client
 /// writes `nonce + 1` on a successful submission, which is what the submission
 /// actually used.
+/// THE WORDS FOR WHAT POLYMESH 8002000 CAN REFUSE (chain chore 7, stop 5).
+///
+/// The six errors v8.2.0 adds that a flow of ours can meet, each by the name
+/// the chain gives it and in plain English. They are a GLOSS: appended to the
+/// refusal's own words (the error's first doc line) for the person reading a
+/// job's record, and never branched on — a refusal is a refusal and backs off
+/// as one, whatever its name (see `SubmitFailure`). A job that meets
+/// `MissingRequiredClaim` — the one the upgrade day itself may show, before
+/// Polymesh installs the roles' claims on Testnet — fails as any refusal does;
+/// it is not a new state.
+///
+/// The names are checked against the vendored metadata by a test, so a
+/// re-vendor that renames or drops one is red rather than a gloss that never
+/// fires.
+pub const REFUSAL_WORDS: [(&str, &str); 6] = [
+    (
+        "ConfidentialAssets.MissingRequiredClaim",
+        "Polymesh requires a role claim — for creating a confidential asset, acting as mediator \
+         or acting as auditor — that an identity in this call does not hold: the issuer's for \
+         creating the asset, the platform seat's for mediating and auditing",
+    ),
+    (
+        "ConfidentialAssets.AssetIsFrozen",
+        "the asset is frozen, and no new settlement in it can be made until it is unfrozen",
+    ),
+    (
+        "ConfidentialAssets.AssetFrozenByRoot",
+        "the asset was frozen by Polymesh's root authority, and only that authority can change it",
+    ),
+    (
+        "ConfidentialAssets.MissingLegMediators",
+        "the chain holds no mediators for this leg, so it cannot check a mediator's affirmation \
+         of it",
+    ),
+    (
+        "ConfidentialAssets.SettlementLegCountMismatch",
+        "the proof was built for a different number of legs than the settlement holds",
+    ),
+    (
+        "ConfidentialAssets.EncryptionKeyMismatch",
+        "an encryption key in the proof is not the one the chain has registered for that account",
+    ),
+];
+
+/// The refusal's own words, with the plain English for it where there is one.
+pub fn with_refusal_words(reason: String, error: &impl polymesh_api_client::EnumInfo) -> String {
+    match REFUSAL_WORDS
+        .iter()
+        .find(|(name, _)| *name == error.as_name())
+    {
+        Some((name, words)) => format!("{reason} — {name}: {words}"),
+        None => reason,
+    }
+}
+
 /// HOW A SUBMISSION FAILED, typed — because the three ways differ in what the
 /// caller is allowed to do next, and a string cannot carry that.
 ///
@@ -685,6 +740,15 @@ async fn submit(
                 // compiler cannot know that and a lie here would be worse than
                 // a clumsy sentence.
                 Ok(()) => "the chain reported a failure it did not name".to_string(),
+            };
+            // THE WORDS FOR WHAT 8002000 CAN REFUSE (chain chore 7, stop 5),
+            // appended — never branched on. Every other refusal reads exactly
+            // as it did.
+            let reason = match &r {
+                polymesh_api_client::ExtrinsicResult::Failed(_, err) => {
+                    with_refusal_words(reason, err)
+                }
+                polymesh_api_client::ExtrinsicResult::Success(_) => reason,
             };
             eprintln!("  {step}: INCLUDED, AND THE CHAIN REFUSED IT");
             eprintln!("    nonce accepted at : {accepted_as:?} — {source}");
@@ -3136,5 +3200,84 @@ mod tests {
         );
         assert_eq!(r3.0, MINTED, "balance back to the mint");
         assert_eq!(r3.1, r0.1, "and the counter back to where it started");
+    }
+
+    /// The vendored chain's `ConfidentialAssets` errors, by name and index —
+    /// read from the metadata the bindings were generated from, not a list.
+    fn confidential_asset_errors() -> Vec<(String, u8)> {
+        use scale_info::TypeDef;
+        let v14 = crate::metadata::vendored_v14().expect("the vendored metadata");
+        let pallet = v14
+            .pallets
+            .iter()
+            .find(|p| p.name == "ConfidentialAssets")
+            .expect("the pallet");
+        let ty = v14
+            .types
+            .resolve(pallet.error.as_ref().expect("its errors").ty.id)
+            .expect("the error type");
+        let TypeDef::Variant(errors) = &ty.type_def else {
+            panic!("the pallet's errors are an enum");
+        };
+        errors
+            .variants
+            .iter()
+            .map(|v| (v.name.clone(), v.index))
+            .collect()
+    }
+
+    /// STOP 5 — EVERY GLOSSED REFUSAL IS ONE THE VENDORED CHAIN CAN RAISE.
+    /// Read from the live metadata (rule 15), so a re-vendor that renames or
+    /// drops one is red here rather than a gloss that silently never fires.
+    #[test]
+    fn every_glossed_refusal_is_an_error_the_vendored_chain_can_raise() {
+        let errors = confidential_asset_errors();
+        for (name, _) in REFUSAL_WORDS {
+            let short = name
+                .strip_prefix("ConfidentialAssets.")
+                .expect("a ConfidentialAssets error");
+            assert!(
+                errors.iter().any(|(n, _)| n == short),
+                "{name} is not an error of the vendored ConfidentialAssets pallet"
+            );
+        }
+    }
+
+    /// STOP 5 — THE REFUSAL READS IN PLAIN ENGLISH, AND ONLY THE SIX GAIN WORDS.
+    /// A `MissingRequiredClaim` decoded as the chain's own dispatch error —
+    /// `Module { index: 70, error: [<its index>, 0, 0, 0] }` — gains its
+    /// sentence after the refusal's own words; a refusal outside the six
+    /// (`SettlementNotPending`) reads exactly as it did.
+    #[test]
+    fn a_missing_claim_refusal_reads_in_plain_english() {
+        let errors = confidential_asset_errors();
+        let index_of = |name: &str| {
+            errors
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, i)| *i)
+                .unwrap_or_else(|| panic!("{name} in the vendored metadata"))
+        };
+        let decode = |name: &str| {
+            let bytes = [3u8, 70, index_of(name), 0, 0, 0];
+            <crate::polymesh::types::sp_runtime::DispatchError as Decode>::decode(&mut &bytes[..])
+                .unwrap_or_else(|e| panic!("{name} as the chain's DispatchError: {e}"))
+        };
+        let missing = decode("MissingRequiredClaim");
+        let read = with_refusal_words("the refusal's own words".into(), &missing);
+        assert_eq!(
+            read,
+            format!(
+                "the refusal's own words — ConfidentialAssets.MissingRequiredClaim: {}",
+                REFUSAL_WORDS[0].1
+            )
+        );
+        assert!(read.contains("Polymesh requires a role claim"), "{read}");
+        let other = decode("SettlementNotPending");
+        assert_eq!(
+            with_refusal_words("the refusal's own words".into(), &other),
+            "the refusal's own words",
+            "a refusal outside the six reads exactly as it did"
+        );
     }
 }
