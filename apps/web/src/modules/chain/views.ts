@@ -751,10 +751,14 @@ export interface MediateJobRead {
  * act tells the engine, and all it tells it. A hold carries its `until`; a
  * decision the verdict the person recorded. The seat and the person ride the
  * seat's key, as a hold's and a decision's do.
+ *
+ * AND AN AGENT'S (R2b): a decision only — an agent never holds — naming the
+ * agent by name and version, and no seat or person: an agent holds no seat.
  */
 export type MediationHand =
   | { readonly kind: "hold"; readonly until: Date; readonly seatId: string; readonly userId: string }
-  | { readonly kind: "decision"; readonly verdictId: string; readonly seatId: string; readonly userId: string };
+  | { readonly kind: "decision"; readonly verdictId: string; readonly seatId: string; readonly userId: string }
+  | { readonly kind: "decision"; readonly verdictId: string; readonly agent: string };
 
 /** A hand laid — its row's id — or the seam's refusal: `UnknownSettlement`, `EngineMediating`. */
 export type LaidHand = { readonly outcome: "laid"; readonly handId: string } | Refusal;

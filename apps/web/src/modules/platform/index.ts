@@ -8324,8 +8324,25 @@ export async function judgeSettlement(
 export const HOLD_REASON_CODES = ["HOLD_AWAITING_DOCUMENTS", "HOLD_AWAITING_COUNTERPARTY", "HOLD_ESCALATED", "HOLD_OTHER"] as const;
 export type HoldReasonCode = (typeof HOLD_REASON_CODES)[number];
 
-/** The reasons each act takes: a decision's are `compliance`'s, a hold's the desk's. */
+/**
+ * The reasons each act of a PERSON takes: a decision's are `compliance`'s, a hold's the desk's. The agent's two codes
+ * (`AGENT_REASON_CODES`) are in no list here (R2b): a person's form never offers them and `decide` refuses them.
+ */
 export const ACT_REASONS = { affirm: AFFIRM_REASON_CODES, refuse: REFUSE_REASON_CODES, hold: HOLD_REASON_CODES } as const;
+
+/**
+ * THE ONE AGENT THAT EXISTS (SPEC-0005 R2b, ruling 3.6) — the fixture's, by name and version, said once: a mirror of
+ * the rules, run by a person on the host (`pnpm agent:decide`). It affirms a referred case the settlement-time run
+ * allows, refuses one the run refuses, and leaves to a mediator any case a person has touched. The real agent is out of
+ * M3 (the charter's §14).
+ */
+export const AGENT_NAME = "rules-mirror v1";
+
+/**
+ * WHO DECIDED (D-8; R2b): a person, by the seat they acted under and themselves, or an agent, by name and version —
+ * the verdict's context carries it, and the decision's row and its event say the same.
+ */
+export type DecisionAuthor = { kind: "person"; seatId: string; userId: string } | { kind: "agent"; agent: string };
 
 /** The reasons that ask for a note — "other", either way. */
 const NOTE_REQUIRED: readonly string[] = ["DECISION_OTHER", "HOLD_OTHER"];
@@ -8657,7 +8674,7 @@ export async function decide(desk: Desk, assetId: string, settlementId: string, 
       offeringId: order.offeringId,
       referralId: referral.id,
       decisionId,
-      author: { kind: "person", seatId: seat.id, userId: input.actorUserId },
+      author: { kind: "person", seatId: seat.id, userId: input.actorUserId } satisfies DecisionAuthor,
       note,
     },
     reference: decidedReference(settlement.id, decisionId),

@@ -1002,8 +1002,10 @@ export class ChainSeam {
         kind: hand.kind,
         verdictId: hand.kind === "decision" ? hand.verdictId : null,
         until: hand.kind === "hold" ? hand.until : null,
-        seatId: hand.seatId,
-        userId: hand.userId,
+        // WHOSE (R2b): a person's seat and person, or an agent's name — `chain_mediation_hands_whose` binds them.
+        seatId: "seatId" in hand ? hand.seatId : null,
+        userId: "userId" in hand ? hand.userId : null,
+        agent: "agent" in hand ? hand.agent : null,
       })
       .returning({ id: chainMediationHands.id });
     if (!laid) throw new Error(`the hand on settlement ${ref.settlementId} wrote no row`);

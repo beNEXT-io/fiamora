@@ -1030,6 +1030,9 @@ export const REASON_WORDS: Record<DecisionReasonCode | HoldReasonCode, string> =
   DECISION_SANCTIONS_CONCERN: "sanctions concern",
   DECISION_DOCUMENTS_MISSING: "documents missing",
   DECISION_OTHER: "other",
+  // R2b: THE AGENT'S TWO — it decides by the letter of the rules' second run, and says so (the brief's drawing 4).
+  DECISION_RULES_ALLOWED: "the rules allowed at settlement time",
+  DECISION_RULES_REFUSED: "the rules refused at settlement time",
   HOLD_AWAITING_DOCUMENTS: "awaiting documents",
   HOLD_AWAITING_COUNTERPARTY: "awaiting counterparty",
   HOLD_ESCALATED: "escalated",

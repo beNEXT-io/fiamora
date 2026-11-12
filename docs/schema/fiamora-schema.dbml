@@ -1,13 +1,13 @@
 // fiamora-schema.dbml — GENERATED from the drizzle snapshot; do not edit by hand.
-// Basis: migrations 0000–0070 (71 files), run/r2a, commit 0, snapshot 0070_snapshot.json sha256 d86a6be5fc21fe56ffee08572b244d550df102f59258fd6ce4ff4bb37e49cf93
-// Snapshot id db43c00a-e8e9-4b74-bc2d-d1d11653101a (prev 039e1d3f-699b-447e-829a-03d75ce81ad0); drizzle snapshot v7, postgresql.
+// Basis: migrations 0000–0071 (72 files), run/r2b, commit 0, snapshot 0071_snapshot.json sha256 71f3937a45980e672a876c3bf6172827336912a00ce6ea665a060c4986922fb0
+// Snapshot id c70457e3-6ace-4b06-a690-20ea559948de (prev db43c00a-e8e9-4b74-bc2d-d1d11653101a); drizzle snapshot v7, postgresql.
 // Generator: gen_dbml.py (snapshot → tables, columns, keys, indexes, FKs; CHECKs, RLS, policies and grants as notes).
 // RLS / policies / grants are not in the snapshot (drizzle cannot express them); they are read off the migration SQL.
 
 Project fiamora {
   database_type: 'PostgreSQL'
   Note: '''
-  Fiamora schema as built — migrations 0000–0070 (71 files), run/r2a, commit 0, snapshot 0070_snapshot.json sha256 d86a6be5fc21fe56ffee08572b244d550df102f59258fd6ce4ff4bb37e49cf93.
+  Fiamora schema as built — migrations 0000–0071 (72 files), run/r2b, commit 0, snapshot 0071_snapshot.json sha256 71f3937a45980e672a876c3bf6172827336912a00ce6ea665a060c4986922fb0.
   41 tables. Two runtime roles: fiamora_app (the web app: domain tables under RLS; INSERT-only on chain_jobs) and fiamora_chain (the sidecar: exactly the chain tables). Neither role may DELETE from any chain table.
   Every tenant-scoped table is ENABLE + FORCE ROW LEVEL SECURITY with a tenant_isolation policy keyed on current_setting('app.tenant_id'); a FORCE-RLS table read without a tenant context returns zero rows and no error.
   Untenanted by design: chain_service_status (0031), chain_events and chain_watcher_cursor (0036) — role-scoped policies instead. Unsecured by design: users (0023) — the only table in public with no row security.
@@ -121,6 +121,7 @@ Table decisions {
   author_kind text [not null]
   seat_id uuid
   user_id uuid
+  agent text
   act text [not null]
   reason_code text [not null]
   note text
@@ -139,6 +140,8 @@ Table decisions {
     - decisions_act_matches_verdict: ("decisions"."act" = 'affirm') = "decisions"."verdict_allowed"
     - decisions_person_names_its_seat: "decisions"."author_kind" <> 'person' or ("decisions"."seat_id" is not null and "decisions"."user_id" is not null)
     - decisions_seat_with_its_person: ("decisions"."seat_id" is null) = ("decisions"."user_id" is null)
+    - decisions_agent_names_itself: ("decisions"."author_kind" = 'agent') = ("decisions"."agent" is not null)
+    - decisions_agent_holds_no_seat: "decisions"."author_kind" <> 'agent' or ("decisions"."seat_id" is null and "decisions"."user_id" is null)
   RLS: E+F (0058).
   Policies: decisions_tenant_isolation.
   Grants — fiamora_app: S I (0058) — append-only by grant; one per settlement; names no job (addendum 2); its verdict's letter and its seat's person ride its keys (addendum 3); fiamora_chain: — (R-16).
@@ -1052,8 +1055,9 @@ Table chain_mediation_hands {
   kind text [not null]
   verdict_id uuid
   until "timestamp with time zone"
-  seat_id uuid [not null]
-  user_id uuid [not null]
+  seat_id uuid
+  user_id uuid
+  agent text
   laid_at "timestamp with time zone" [not null, default: `now()`]
 
   Indexes {
@@ -1066,6 +1070,7 @@ Table chain_mediation_hands {
   CHECK constraints:
     - chain_mediation_hands_kind_check: "chain_mediation_hands"."kind" in ('hold', 'decision')
     - chain_mediation_hands_datum_matches_kind: ("chain_mediation_hands"."kind" = 'hold' and "chain_mediation_hands"."until" is not null and "chain_mediation_hands"."verdict_id" is null) or ("chain_mediation_hands"."kind" = 'decision' and "chain_mediation_hands"."verdict_id" is not null and "chain_mediation_hands"."until" is null)
+    - chain_mediation_hands_whose: ("chain_mediation_hands"."seat_id" is not null and "chain_mediation_hands"."user_id" is not null and "chain_mediation_hands"."agent" is null) or ("chain_mediation_hands"."seat_id" is null and "chain_mediation_hands"."user_id" is null and "chain_mediation_hands"."agent" is not null)
   RLS: E+F (0063).
   Policies: chain_mediation_hands_tenant_isolation; chain_mediation_hands_platform_seat_read (0066): FOR SELECT TO fiamora_app USING ((SELECT platform_seat_held())) — the console's read, admitted by a live platform seat — whether a person's decision stands, for the jobs page.
   Grants — fiamora_app: S I (0063) — append-only by grant: a laid hand is never revised; 0027's sibling, the desk telling the engine a fact; fiamora_chain: S (0063) — the interpreter reads whether a hand stands, and yields (ruling 9.3).

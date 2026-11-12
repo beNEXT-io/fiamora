@@ -926,7 +926,15 @@ export const REFUSE_REASON_CODES = [
   "DECISION_DOCUMENTS_MISSING",
   "DECISION_OTHER",
 ] as const;
-export const DECISION_REASON_CODES = [...AFFIRM_REASON_CODES, ...REFUSE_REASON_CODES] as const;
+/**
+ * THE AGENT'S GROUNDS (SPEC-0005 R2b, ruling 3.6) — the fixture's agent, *rules-mirror v1*, decides by the letter of the
+ * rules' second run and says so: it affirms what the settlement-time run allowed and refuses what it refused. Decision
+ * codes, so they belong to `DECISION_REASON_CODES` — and to NO PERSON'S LIST: `platform`'s `ACT_REASONS` is the person's
+ * and is built from the two lists above, so a person's form never offers these and a person's act refuses them.
+ * APPENDED LAST, so the reason order every stored verdict reports in is kept (the append rule below).
+ */
+export const AGENT_REASON_CODES = ["DECISION_RULES_ALLOWED", "DECISION_RULES_REFUSED"] as const;
+export const DECISION_REASON_CODES = [...AFFIRM_REASON_CODES, ...REFUSE_REASON_CODES, ...AGENT_REASON_CODES] as const;
 export type DecisionReasonCode = (typeof DECISION_REASON_CODES)[number];
 
 /**
