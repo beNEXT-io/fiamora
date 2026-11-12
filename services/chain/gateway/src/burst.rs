@@ -216,19 +216,14 @@ impl BurstContext {
         );
 
         // The chain's own parameters, never locally generated. See the module doc.
+        // A cache this pin refuses is named for whose it is (`dart_params`).
         let cached = named(
             READ_DART_PARAMETERS,
             api.query().confidential_assets().cached_dart_parameters(),
         )
-        .await?
-        .context("the chain published no DART parameters")?;
-        polymesh_dart::init::load_params(&cached[..]).map_err(|e| {
-            anyhow::anyhow!("chain DART parameters rejected by the pinned revision: {e:?}")
-        })?;
-        println!(
-            "  dart parameters loaded from the chain ({} bytes)",
-            cached.len()
-        );
+        .await?;
+        let bytes = crate::dart_params::load_from_chain(cached)?;
+        println!("  dart parameters loaded from the chain ({bytes} bytes)");
 
         let signer = master.signing(&DerivationLabel::platform_tier0())?;
         let did = crate::chain::did_for(&api, signer.account_id())

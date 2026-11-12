@@ -555,7 +555,11 @@ order:
 1. **Before:** Testnet at the new spec. Polymesh has installed the roles'
    claims for the platform signer's DID and refreshed the parameter cache:
    `chain-gateway chain-info` reads `dart params : <n> bytes, accepted by the
-   pinned revision`.
+   pinned revision`. If the cache has not been refreshed, `chain-info`, every
+   burst and `serve`'s status line refuse with *the chain's cached parameters
+   are not this build's; Polymesh has not refreshed `CachedDartParameters`
+   since the upgrade; nothing was proved*. That is Polymesh's to do, and
+   nothing of ours (`src/dart_params.rs`).
 2. **`serve` stopped.** The old database is left exactly as it stands.
 3. **The new database**, in the same local cluster, so it inherits both roles
    and their passwords (*Gating against a scratch database*):
