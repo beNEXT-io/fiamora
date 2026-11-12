@@ -144,14 +144,15 @@ fn the_seats_own_key_passes_the_door_the_control_fails() {
 /// THE DECODE HALF, on real bytes: S1's `SettlementCreated` from the fixture
 /// at 25803994 decodes to a leg, and that leg — encrypted on 10 September for
 /// the REAL platform seat, under DART v0.1.0 — is A LEG OF THE PREVIOUS
-/// FORMAT to this build (chain chore 7, stop 2 (b)): named before any key is
-/// tried, under the test seat and the control alike. PR 11 read `not a party`
-/// here, under v0.1.0. The fixture stays as recorded; only what this build can
-/// make of it moved. And a leg of the same length with its bytes corrupted is
-/// NOT the previous format — it stays unreadable: the two are told apart by
+/// FORMAT to this build (chain chore 7, stop 2 (b)), READ THROUGH: it is not
+/// a party's under the test seat, nor under the control, in milliseconds — the
+/// answers PR 11 read here under v0.1.0 (5(c): S1's leg reveals asset 38,
+/// which the test catalogue, asset 39, does not serve). The line's source says
+/// it was read through. And a leg of the same length with its bytes corrupted
+/// is NOT the previous format — it stays unreadable: the two are told apart by
 /// structure, not by length.
 #[test]
-fn the_real_leg_from_the_fixture_is_a_leg_of_the_previous_format() {
+fn the_real_leg_from_the_fixture_is_read_through_and_does_not_open_under_the_test_seat() {
     fiamora_chain_gateway::warm_baby_steps();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/events");
     let bytes = std::fs::read(dir.join("events-25803994.scale")).expect("the fixture");
@@ -176,15 +177,29 @@ fn the_real_leg_from_the_fixture_is_a_leg_of_the_previous_format() {
         fiamora_chain_gateway::watcher::is_previous_format(&leg),
         "S1's leg is DART v0.1.0's"
     );
+    assert!(
+        fiamora_chain_gateway::vantage::with_previous_format("the source".into(), &leg)
+            .ends_with(fiamora_chain_gateway::watcher::PREVIOUS_FORMAT),
+        "and its lines say it was read through"
+    );
     let started = Instant::now();
     let seat_answer = open_as_seat(&leg, &seat, &catalogue(39), BOUND);
     let control_answer = open_as_control(&leg, &catalogue(39), BOUND);
     let took = started.elapsed();
-    assert_eq!(seat_answer, Answer::PreviousFormat);
-    assert_eq!(control_answer, Answer::PreviousFormat);
+    // Measured 3 ms each (debug) under v0.1.0; pinned an order under the
+    // bound, not at a multiple of the measurement — see the control test's
+    // note.
+    assert!(
+        matches!(seat_answer, Answer::NotAParty { ms } if ms < 1_000),
+        "{seat_answer:?}"
+    );
+    assert!(
+        matches!(control_answer, Answer::NotAParty { ms } if ms < 1_000),
+        "{control_answer:?}"
+    );
     assert!(
         took < Duration::from_millis(2_000),
-        "both named before any key is tried, an order under the bound: {took:?}"
+        "both in milliseconds, an order under the bound: {took:?}"
     );
 
     // THE SAME LENGTH, CORRUPTED: thirty-two bytes of 0xFF from byte 8 of the
@@ -200,6 +215,11 @@ fn the_real_leg_from_the_fixture_is_a_leg_of_the_previous_format() {
     assert!(
         !fiamora_chain_gateway::watcher::is_previous_format(&corrupt),
         "a corrupt leg is not the previous format"
+    );
+    assert_eq!(
+        fiamora_chain_gateway::vantage::with_previous_format("the source".into(), &corrupt),
+        "the source",
+        "and its lines claim no reading through"
     );
     assert!(
         matches!(

@@ -516,29 +516,6 @@ pub async fn register_accounts(ctx: &mut BurstContext) -> Result<Option<Evidence
     ))
 }
 
-/// EVERY SUBMISSION GOES THROUGH HERE — the #113 half-ii instrument.
-///
-/// Four steps submit extrinsics, and instrumenting them one at a time would be
-/// rule 9's fourth copy before it was written. This is the one place, so the
-/// nonce a submission used — and where that nonce came from — is reported the
-/// same way for all of them, and a failure reports the node's own words.
-///
-/// # What it watches, and why the nonce
-///
-/// `register_account_assets` failed at SUBMISSION on two of four bursts (#113),
-/// always that step, and the nonce confirmed nothing landed. Step 3 is the first
-/// submission that immediately follows another, which makes nonce staleness the
-/// hypothesis worth instrumenting for.
-///
-/// The mechanism is visible in the client: `Call::execute` asks the signer for a
-/// nonce, and `PairSigner` answers `None` until one has been set — so the client
-/// falls back to `get_nonce`, which reads `System::Account` STORAGE. Storage is
-/// not pool-aware. Read it in the moments after the previous extrinsic was
-/// included and it can still answer with the old value.
-///
-/// So this records the tracked nonce before, and reads it back after: the client
-/// writes `nonce + 1` on a successful submission, which is what the submission
-/// actually used.
 /// THE WORDS FOR WHAT POLYMESH 8002000 CAN REFUSE (chain chore 7, stop 5).
 ///
 /// The six errors v8.2.0 adds that a flow of ours can meet, each by the name
@@ -594,6 +571,29 @@ pub fn with_refusal_words(reason: String, error: &impl polymesh_api_client::Enum
     }
 }
 
+/// EVERY SUBMISSION GOES THROUGH HERE — the #113 half-ii instrument.
+///
+/// Four steps submit extrinsics, and instrumenting them one at a time would be
+/// rule 9's fourth copy before it was written. This is the one place, so the
+/// nonce a submission used — and where that nonce came from — is reported the
+/// same way for all of them, and a failure reports the node's own words.
+///
+/// # What it watches, and why the nonce
+///
+/// `register_account_assets` failed at SUBMISSION on two of four bursts (#113),
+/// always that step, and the nonce confirmed nothing landed. Step 3 is the first
+/// submission that immediately follows another, which makes nonce staleness the
+/// hypothesis worth instrumenting for.
+///
+/// The mechanism is visible in the client: `Call::execute` asks the signer for a
+/// nonce, and `PairSigner` answers `None` until one has been set — so the client
+/// falls back to `get_nonce`, which reads `System::Account` STORAGE. Storage is
+/// not pool-aware. Read it in the moments after the previous extrinsic was
+/// included and it can still answer with the old value.
+///
+/// So this records the tracked nonce before, and reads it back after: the client
+/// writes `nonce + 1` on a successful submission, which is what the submission
+/// actually used.
 /// HOW A SUBMISSION FAILED, typed — because the three ways differ in what the
 /// caller is allowed to do next, and a string cannot carry that.
 ///
@@ -1624,8 +1624,11 @@ pub fn build_sender_affirmation(
 /// (`LegProverConfig { amount, has_balance_changed: false, .. }`,
 /// `polymesh-dart@406b834` `src/bp/affirmation_proofs.rs` 564–620): the
 /// receiver shows the leg ENCRYPTS `amount`, so the figure is the one the
-/// sender encrypted, read from our own records of the leg, and any other fails
-/// the proof. The balance does not move.
+/// sender encrypted, read from our own records of the leg. Any other is
+/// REFUSED WHEN THE PROOF IS BUILT — the crate checks it against the leg
+/// (`Leg 0: amount does not match ct_amount`, measured: the test's
+/// `AMOUNT + 1`) — so no wrong proof reaches the chain. The balance does not
+/// move.
 pub fn build_receiver_affirmation(
     keys: &crate::keys::ConfidentialKeys,
     leg_ref: &polymesh_dart::LegRef,
@@ -1918,7 +1921,9 @@ pub fn build_sender_counter_update(
     // THE LEG'S AMOUNT, NOT A BALANCE CHANGE. At v0.1.0 `no_balance!` proofs
     // took none; at v1.0.0 they link the leg's amount (`polymesh-dart@406b834`
     // `src/bp/affirmation_proofs.rs` 564–620) while the balance stays where it
-    // is — the counter is still the only thing proved down.
+    // is — the counter is still the only thing proved down. Another amount is
+    // refused when built (`amount does not match ct_amount`, measured in
+    // `prover_state`'s counter-update test), never sent.
     polymesh_dart::SenderCounterUpdateProof::new(
         &mut rng,
         keys.inner(),
@@ -1987,7 +1992,9 @@ pub async fn submit_sender_revert(
 /// to put back. Only the counter comes down. At v1.0.0 the proof is nonetheless
 /// HANDED the leg's amount, which it links to the leg without moving the
 /// balance (`polymesh-dart@406b834` `src/bp/affirmation_proofs.rs` 564–620) —
-/// where `build_sender_revert`, `with_balance!`, puts its amount back.
+/// where `build_sender_revert`, `with_balance!`, puts its amount back. It is
+/// the receiver affirmation's `no_balance!` path, whose refusal of another
+/// amount at build is measured there; this builder's is not measured.
 pub fn build_receiver_revert(
     keys: &crate::keys::ConfidentialKeys,
     leg_ref: &polymesh_dart::LegRef,
@@ -2839,6 +2846,23 @@ mod tests {
         assert!(
             sender_state.pending_state.is_some(),
             "and the successor must be waiting there"
+        );
+
+        // THE LEG'S AMOUNT, NOT A CHOICE (chain chore 7; the review's finding
+        // 4): one more than the leg encrypts is REFUSED WHEN BUILT, by the
+        // crate's own check against the leg — measured, not left to a verifier.
+        let refused = build_receiver_affirmation(
+            &receiver,
+            &leg_ref,
+            &encrypted,
+            AMOUNT + 1,
+            &mut receiver_state.clone(),
+            &tree,
+        )
+        .expect_err("a receiver affirmation for another amount does not build");
+        assert!(
+            format!("{refused:#}").contains("amount does not match"),
+            "{refused:#}"
         );
 
         // THE RECEIVER, against the same leg.
