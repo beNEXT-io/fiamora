@@ -388,9 +388,14 @@ pub fn vantage_line(who: &str, key: &str, state: &str, source: &str, answer: &An
             asset,
         } => format!("decrypts as {role} · amount {amount} · asset {asset}"),
         Answer::DoesNotDecrypt => "does not decrypt".into(),
+        // THE BACKSTOP'S WORDS NAME NO REVISION (chain chore 7): they used to
+        // say 76f766f's decrypt had no bounded refusal, a claim about one pin.
+        // What holds on any build is that a spent bound is not a verdict and
+        // that a key which is not a party's is turned away at the door first.
         Answer::NoAnswerWithin(limit) => format!(
-            "does not decrypt (no answer within {} s — a key that is not a recipient's has no \
-             bounded refusal in polymesh-dart 76f766f's decrypt; the seat's own key answers in ms)",
+            "does not decrypt (no answer within {} s — the backstop's bound, not a verdict; a key \
+             that is not a party's is turned away at the door first, and the seat's own key \
+             answers in ms)",
             limit.as_secs()
         ),
         Answer::NotAParty { ms } => format!("not a party to this leg ({ms} ms)"),
@@ -461,7 +466,13 @@ mod tests {
         // THE BACKSTOP'S LINE, kept: what PR 10's control spent.
         assert_eq!(
             vantage_line("control", "a key we do not hold", "Finalized", "storage cleared · from the harvested SettlementCreated at 25803994:2", &Answer::NoAnswerWithin(Duration::from_secs(10))),
-            "control    (a key we do not hold)         · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · does not decrypt (no answer within 10 s — a key that is not a recipient's has no bounded refusal in polymesh-dart 76f766f's decrypt; the seat's own key answers in ms)"
+            "control    (a key we do not hold)         · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · does not decrypt (no answer within 10 s — the backstop's bound, not a verdict; a key that is not a party's is turned away at the door first, and the seat's own key answers in ms)"
+        );
+        // A LEG OF THE PREVIOUS FORMAT (chain chore 7, stop 2 (b)): the
+        // watcher's own words.
+        assert_eq!(
+            vantage_line("seat", "platform tier-0, index 0", "Finalized", "storage cleared · from the harvested SettlementCreated at 25803994:2", &Answer::PreviousFormat),
+            "seat       (platform tier-0, index 0)     · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · a leg of the previous format (DART v0.1.0); this build does not read it"
         );
         assert_eq!(
             vantage_line("sender", "not a key we hold", "Pending", "storage SettlementLegs at block 1", &Answer::NotHeld),

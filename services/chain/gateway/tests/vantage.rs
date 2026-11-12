@@ -1,9 +1,9 @@
 //! PR 10, item 1 — THE VANTAGE TABLE'S DECRYPTIONS, measured offline.
 //!
 //! A binary of its own, deliberately: a key that is not a party's is turned
-//! away at the door in milliseconds (`is_party` at `76f766f`, PR 11 5(c) —
-//! the investor door by the encryption key, the auditor door with the
-//! catalogue's closure), and the seat's own trial runs under the pre-filter's
+//! away at the door in milliseconds (`is_party` since PR 11 5(c) — the
+//! investor door, asked as an investor since DART v1.0.0, the auditor door
+//! with the catalogue's closure), and the seat's own trial runs under the pre-filter's
 //! supply bound, as the watcher's tier 2 opens a leg (5(b)). What remains
 //! unbounded is polymesh-dart's `decrypt` path itself: a trial that reaches
 //! it with no bound (PR 10's "2^48 per chunk" mechanism was withdrawn by the
