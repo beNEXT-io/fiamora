@@ -327,10 +327,17 @@ things:
   cannot rebuild a pre-upgrade account. The opening's identity scalar and
   random fields are derived differently: the arkworks fork's RFC 9380
   correction, and HKDF in place of a field hash. Pinned as that fact;
-- **a legacy heal, test-only:** v0.1.0's opening through the fork's
-  `LegacyFieldHasher`, with the old legs read through `from_v0`, reproduces
-  every leaf. Whether production gains it is the founder's ruling
-  (`fiamora-chain-chore-7-f1-measured-12nov.md`).
+- **a legacy heal, measured and not built:** v0.1.0's opening through the
+  fork's `LegacyFieldHasher`, with the old legs read through `from_v0`,
+  reproduced every leaf (`fiamora-chain-chore-7-f1-measured-12nov.md`). The
+  founder ruled on 12 November that the Testnet data is made again from scratch
+  after the upgrade, with no migration of ours, so the test-only helper was
+  removed and the path is not built.
+
+So an account's state cannot be assumed rebuildable from its key across a
+protocol version: the sealed row is custody data, to be backed up and
+versioned, and no production upgrade is taken without the protocol's own path
+for existing accounts.
 
 ## Gating against a scratch database
 

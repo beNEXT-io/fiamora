@@ -4435,9 +4435,12 @@ mod tests {
     /// chore-7-f1-measured-12nov.md`). A pre-upgrade account cannot be rebuilt
     /// by replay from this build's opening: the first account fails at its
     /// opening, and exactly the identity and the four random fields differ —
-    /// the keys, the balance, the counter and the asset do not. If the heal is
-    /// ever mended (the founder's ruling: re-tokenise, or a migration of ours
-    /// — (iii) below measures one), THIS test is what changes with it.
+    /// the keys, the balance, the counter and the asset do not. The founder
+    /// ruled (addendum 3, 12 November): the Testnet data is made again from
+    /// scratch after the upgrade — no migration of ours, no rebuild of an
+    /// account opened at v0.1.0. So this is the pinned LIMIT, not a defect
+    /// awaiting a fix: an account opened at v0.1.0 cannot be rebuilt by this
+    /// build.
     ///
     /// On commit 0's tree (v0.1.0) the same comparison found no difference;
     /// `GOLDEN_CAPTURE=1` still routes here, and `golden_capture` refuses any
@@ -4510,11 +4513,16 @@ mod tests {
     //     `the_golden_heal_as_it_stands_cannot_rebuild_a_pre_upgrade_account` —
     //     it cannot, on DART v1.0.0, at the opening, as the reading measured;
     //     pinned as that fact.
-    // (iii) the heal with the legacy opening and a `from_v0` history:
-    //     `the_golden_heals_with_the_legacy_opening_and_a_previous_format_history`,
-    //     test-only. It measures what a migration of ours would cost and whether
-    //     it reproduces the leaves. It is NOT the migration: nothing of it enters
-    //     this module's production code until the founder rules.
+    // (iii) the heal with the legacy opening and a `from_v0` history: MEASURED
+    //     GREEN (13 of 13 leaves; `fiamora-chain-chore-7-f1-measured-12nov.md`)
+    //     by a test-only helper — v0.1.0's opening through the arkworks fork's
+    //     `LegacyFieldHasher`, three dev-dependencies — which addendum 3
+    //     removed with the founder's ruling: no migration of ours, the Testnet
+    //     data made again from scratch. What it measured is kept in the paper
+    //     and the PR body; the path is not built.
+    //
+    // Kept: (i), the property the next protocol move will need — a row sealed
+    // at the old pin proves at the new one — and (ii), the pinned limit.
 
     fn golden_json() -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(GOLDEN).expect("the golden"))
@@ -4628,151 +4636,6 @@ mod tests {
         receiver
             .verify(&encrypted, &root, &mut rng)
             .expect("and the crate's own verifier accepts it");
-    }
-
-    /// THE LEGACY OPENING — test-only (iii). v0.1.0 derived an account's
-    /// opening with arkworks' field hasher as it was released before the
-    /// fork's RFC 9380 correction (`arkworks-algebra` `ece0f9c`), which the fork
-    /// keeps as `LegacyFieldHasher`: once for the identity scalar (label
-    /// "account-identity"), once for the commitment randomness (label
-    /// "commitment and rho randomness" over `secret // identity // asset_id //
-    /// counter`, `polymesh-dart@76f766f` `src/bp/keys.rs` 229–250). Built here
-    /// through the crate's public `new_given_randomness`.
-    fn legacy_opening(
-        keys: &crate::keys::ConfidentialKeys,
-        asset: u32,
-        did: &[u8],
-    ) -> AccountAssetState {
-        use ark_ff::field_hashers::{HashToField, LegacyFieldHasher};
-        use blake2::Blake2b512;
-        use polymesh_dart::PallasScalar;
-        const COUNTER: u16 = 0;
-        let keys = keys.inner();
-        let id: PallasScalar =
-            <LegacyFieldHasher<Blake2b512> as HashToField<PallasScalar>>::new(b"account-identity")
-                .hash_to_field::<1>(did)[0];
-        let mut seed = keys.acct.secret.encode();
-        seed.extend(b"//");
-        seed.extend(did);
-        seed.extend(b"//");
-        seed.extend(asset.to_le_bytes());
-        seed.extend(b"//");
-        seed.extend(COUNTER.to_le_bytes());
-        let [randomness, rho_randomness]: [PallasScalar; 2] =
-            <LegacyFieldHasher<Blake2b512> as HashToField<PallasScalar>>::new(
-                b"commitment and rho randomness",
-            )
-            .hash_to_field(&seed);
-        let state = polymesh_dart_bp::account::AccountState::new_given_randomness(
-            id,
-            keys.acct.public.get_affine().expect("the account point"),
-            keys.enc.public.get_affine().expect("the encryption point"),
-            asset,
-            COUNTER,
-            randomness,
-            rho_randomness,
-            polymesh_dart::poseidon_params().params.clone(),
-        )
-        .expect("the legacy opening");
-        AccountAssetState {
-            current_state: state.try_into().expect("the wrapper's state"),
-            pending_state: None,
-        }
-    }
-
-    /// (iii) THE HEAL WITH THE LEGACY OPENING AND A `from_v0` HISTORY — test-
-    /// only, and what it measures is a migration's cost and reach:
-    ///
-    /// - the opening: `legacy_opening`, compared with the recorded opening;
-    /// - the history: each recorded leg is a v0.1.0 leg, which this build does
-    ///   not decode (asserted) and `LegEncrypted::from_v0` does — opened in the
-    ///   account's own role, its amount compared with the operation's;
-    /// - the fold: each operation advanced through the crate's own state
-    ///   methods (`mint`, `get_sender_affirm_state`, …, `commit_pending_state`)
-    ///   — the transitions v1.0.0's proofs take (`state_method` in
-    ///   `src/bp/affirmation_proofs.rs`' macros) — rather than through a proof
-    ///   over the converted leg, which the crate says "decrypts but every
-    ///   affirmation proof for it is rejected" (`src/bp/leg.rs` 1516–1518); and
-    ///   every step compared with the recorded leaf.
-    #[test]
-    fn the_golden_heals_with_the_legacy_opening_and_a_previous_format_history() {
-        use polymesh_dart::LegRole;
-        let w = GoldenWorld::new();
-        let golden = golden_json();
-        for account in golden["accounts"].as_array().expect("accounts") {
-            let who = account["who"].as_str().expect("who");
-            let asset = account["asset"].as_u64().expect("asset") as u32;
-            let keys = w.keys(who);
-            let mut state = legacy_opening(keys, asset, &DID);
-            assert_eq!(
-                golden_commitment(&state),
-                account["opening"]["commitment"].as_str().expect("opening"),
-                "{who} in {asset}: the legacy opening is not the leaf the chain holds — {}",
-                golden_fields_differing(
-                    &state,
-                    account["opening"]["state"].as_str().expect("state")
-                )
-            );
-            for (k, step) in account["steps"]
-                .as_array()
-                .expect("steps")
-                .iter()
-                .enumerate()
-            {
-                let recorded = &step["operation"];
-                if let Some(leg) = recorded.get("leg") {
-                    let leg = golden_leg_of(leg);
-                    let encrypted = <polymesh_dart::LegEncrypted as codec::Decode>::decode(
-                        &mut &leg.encrypted[..],
-                    )
-                    .expect("the harvested bytes are a LegEncrypted");
-                    assert!(
-                        encrypted.decode().is_err(),
-                        "{who} in {asset}, step {k}: this build does not read a v0.1.0 leg"
-                    );
-                    let (converted, revealed, _mediators) = encrypted
-                        .from_v0()
-                        .expect("from_v0 reads the previous format");
-                    assert_eq!(revealed, Some(asset), "the v0.1.0 leg revealed its asset");
-                    let role = if who == "issuer" {
-                        LegRole::sender()
-                    } else {
-                        LegRole::receiver()
-                    };
-                    let opened = converted
-                        .decrypt(role, keys.inner())
-                        .expect("and decrypts in the account's own role");
-                    assert_eq!(
-                        opened.amount,
-                        recorded["leg_amount"].as_u64().expect("leg_amount"),
-                        "{who} in {asset}, step {k}: the leg's amount, read through from_v0"
-                    );
-                }
-                let change = match golden_op_of(recorded) {
-                    Operation::Mint { amount } => state.mint(amount),
-                    Operation::SenderAffirmation { amount, .. } => {
-                        state.get_sender_affirm_state(amount)
-                    }
-                    Operation::SenderCounterUpdate { .. } => {
-                        state.get_state_for_decreasing_counter()
-                    }
-                    Operation::ReceiverAffirmation { .. } => state.get_receiver_affirm_state(),
-                    Operation::ReceiverClaim { amount, .. } => {
-                        state.get_state_for_claiming_received(amount)
-                    }
-                    other => panic!("the golden records no {other:?}"),
-                };
-                change.unwrap_or_else(|e| panic!("{who} in {asset}, step {k}: {e:?}"));
-                assert!(state.commit_pending_state().expect("promote"));
-                assert_eq!(
-                    golden_commitment(&state),
-                    step["commitment"].as_str().expect("commitment"),
-                    "{who} in {asset}, after step {k}: the legacy heal is not the leaf the chain \
-                     holds — {}",
-                    golden_fields_differing(&state, step["state"].as_str().expect("state"))
-                );
-            }
-        }
     }
 
     /// The golden's seat catalogue: the platform seat at index 0 on both assets,
