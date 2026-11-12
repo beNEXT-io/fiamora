@@ -3849,4 +3849,488 @@ mod tests {
         .expect_err("A's own unreadable settlement, in A's scope");
         w.sweep().await;
     }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // THE GOLDEN — chain chore 7, the order's stop 2 (e).
+    //
+    // The prover rebuilds an account's state by replaying the operations we
+    // recorded, from `init_asset_state` (`replay`). A move of the crate that
+    // changes what those operations rebuild to — the opening, a transition, the
+    // commitment — strands every account already on the chain: its leaf is no
+    // longer the state we derive, and its first proof meets `LeafNotFound`. So
+    // the states and commitments this build derives were captured ONCE, on
+    // `main`'s tree at DART v0.1.0 (`76f766f`, chain chore 6 merged), and every
+    // later build must rebuild the same commitments from the same recorded
+    // operations, against a tree that holds ONLY the recorded commitments — as
+    // the chain does.
+    //
+    //   GOLDEN_CAPTURE=1 cargo test … the_golden   writes the fixture (once)
+    //   cargo test … the_golden                    compares (always)
+    //
+    // A missing fixture FAILS rather than skips (rule 28). The world is the
+    // test master's issuer and investor in two assets: the four operations the
+    // order names — a mint, a sender's affirmation, a counter update, a
+    // receiver's claim — and the investor party to both assets (chain chore
+    // 6's case). The legs are recorded as encrypted, so a later build replays
+    // the ciphertexts the chain recorded rather than ones it made itself. Every
+    // leg operation records the leg's amount, including the three whose v0.1.0
+    // proof did not need it, so a build whose proofs do reads it from here.
+    // And every state is recorded with the bytes `write_cached` stores for it
+    // — the row a later build proves from before it replays (addendum 2, B).
+    // ═══════════════════════════════════════════════════════════════════════
+
+    const GOLDEN: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/prover_state/golden.json"
+    );
+    /// The golden's two assets: numbers in the crate's state, no row anywhere.
+    const GOLDEN_A: u32 = 9700;
+    const GOLDEN_B: u32 = 9701;
+
+    /// Who, which asset, and each operation with its leg's amount.
+    type GoldenPlan = Vec<(&'static str, u32, Vec<(Operation, u64)>)>;
+
+    struct GoldenWorld {
+        issuer: crate::keys::ConfidentialKeys,
+        investor: crate::keys::ConfidentialKeys,
+        seat: crate::keys::ConfidentialKeys,
+        /// The tests' master, which seals the cache's rows as `write_cached` does.
+        master: EnvMasterSeed,
+    }
+
+    impl GoldenWorld {
+        fn new() -> Self {
+            crate::warm_dart_parameters();
+            let master = EnvMasterSeed::new(MASTER.into());
+            let keys = |label: crate::keys::DerivationLabel| {
+                master.confidential(&label).expect("confidential keys")
+            };
+            let (issuer, investor, seat) = (
+                keys(crate::keys::DerivationLabel::issuer("golden")),
+                keys(crate::keys::DerivationLabel::investor("golden")),
+                keys(crate::keys::DerivationLabel::platform_tier0()),
+            );
+            GoldenWorld {
+                issuer,
+                investor,
+                seat,
+                master,
+            }
+        }
+
+        /// The bytes `write_cached` stores for a state: its SCALE encoding, sealed.
+        fn sealed(&self, state: &AccountAssetState) -> String {
+            hex::encode(
+                self.master
+                    .seal_state(&state.encode())
+                    .expect("seal the state"),
+            )
+        }
+
+        fn keys(&self, who: &str) -> &crate::keys::ConfidentialKeys {
+            match who {
+                "issuer" => &self.issuer,
+                "investor" => &self.investor,
+                other => panic!("the golden names no account {other:?}"),
+            }
+        }
+
+        /// One leg, issuer to investor, encrypted as the platform encrypts it:
+        /// the asset id revealed (ruling 22), the platform seat at index 0.
+        fn leg(&self, asset: u32, amount: u64, settlement: u8) -> LegOperand {
+            use polymesh_dart::{AssetState, Leg, LegConfig, PolymeshLimits};
+            let p = self.seat.inner().public_keys();
+            let state = AssetState::new::<PolymeshLimits>(asset, &[(p.acct, p.enc)], &[p.enc])
+                .expect("asset state");
+            let (enc_keys, med_keys) = state.get_encryption_and_mediator_keys().expect("keys");
+            let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+            let config = LegConfig {
+                reveal_asset_id: true,
+                ..Default::default()
+            };
+            let (_, encrypted, _) = Leg::new(
+                self.issuer.inner().public_keys().enc,
+                self.investor.inner().public_keys().enc,
+                asset,
+                amount,
+            )
+            .expect("leg")
+            .encrypt(&mut rng, config.into(), enc_keys, med_keys, Vec::new())
+            .expect("encrypt");
+            let mut settlement_ref = [0xc7u8; 32];
+            settlement_ref[1] = settlement;
+            LegOperand {
+                settlement_ref,
+                leg_id: 0,
+                encrypted: encrypted.encode(),
+            }
+        }
+
+        /// The plan: who, which asset, which operations — in the order the
+        /// chain would see them, so each account's leaves are in the tree before
+        /// the next proof needs them.
+        fn plan(&self) -> GoldenPlan {
+            let one = self.leg(GOLDEN_A, 300, 1);
+            let two = self.leg(GOLDEN_B, 100, 2);
+            vec![
+                (
+                    "issuer",
+                    GOLDEN_A,
+                    vec![
+                        (Operation::Mint { amount: 5_000 }, 0),
+                        (
+                            Operation::SenderAffirmation {
+                                leg: one.clone(),
+                                amount: 300,
+                            },
+                            300,
+                        ),
+                        (Operation::SenderCounterUpdate { leg: one.clone() }, 300),
+                    ],
+                ),
+                (
+                    "issuer",
+                    GOLDEN_B,
+                    vec![
+                        (Operation::Mint { amount: 7_000 }, 0),
+                        (
+                            Operation::SenderAffirmation {
+                                leg: two.clone(),
+                                amount: 100,
+                            },
+                            100,
+                        ),
+                    ],
+                ),
+                (
+                    "investor",
+                    GOLDEN_A,
+                    vec![
+                        (Operation::ReceiverAffirmation { leg: one.clone() }, 300),
+                        (
+                            Operation::ReceiverClaim {
+                                leg: one,
+                                amount: 300,
+                            },
+                            300,
+                        ),
+                    ],
+                ),
+                (
+                    "investor",
+                    GOLDEN_B,
+                    vec![
+                        (Operation::ReceiverAffirmation { leg: two.clone() }, 100),
+                        (
+                            Operation::ReceiverClaim {
+                                leg: two,
+                                amount: 100,
+                            },
+                            100,
+                        ),
+                    ],
+                ),
+            ]
+        }
+    }
+
+    fn golden_leg_json(leg: &LegOperand) -> serde_json::Value {
+        serde_json::json!({
+            "settlement_ref": hex::encode(leg.settlement_ref),
+            "leg_id": leg.leg_id,
+            "encrypted": hex::encode(&leg.encrypted),
+        })
+    }
+
+    fn golden_leg_of(v: &serde_json::Value) -> LegOperand {
+        let bytes = |key: &str| hex::decode(v[key].as_str().expect(key)).expect(key);
+        LegOperand {
+            settlement_ref: bytes("settlement_ref").try_into().expect("32 bytes"),
+            leg_id: v["leg_id"].as_u64().expect("leg_id") as u8,
+            encrypted: bytes("encrypted"),
+        }
+    }
+
+    /// An operation as the golden records it. `leg_amount` is the leg's amount
+    /// for every operation that acts on a leg, whether or not its proof took it.
+    fn golden_op_json(op: &Operation, leg_amount: u64) -> serde_json::Value {
+        match op {
+            Operation::Mint { amount } => serde_json::json!({ "op": "mint", "amount": amount }),
+            Operation::SenderAffirmation { leg, amount } => serde_json::json!({
+                "op": "sender_affirmation", "leg": golden_leg_json(leg), "amount": amount,
+                "leg_amount": leg_amount,
+            }),
+            Operation::SenderCounterUpdate { leg } => serde_json::json!({
+                "op": "sender_counter_update", "leg": golden_leg_json(leg), "leg_amount": leg_amount,
+            }),
+            Operation::ReceiverAffirmation { leg } => serde_json::json!({
+                "op": "receiver_affirmation", "leg": golden_leg_json(leg), "leg_amount": leg_amount,
+            }),
+            Operation::ReceiverClaim { leg, amount } => serde_json::json!({
+                "op": "receiver_claim", "leg": golden_leg_json(leg), "amount": amount,
+                "leg_amount": leg_amount,
+            }),
+            other => panic!("the golden records the four operations the order names: {other:?}"),
+        }
+    }
+
+    fn golden_op_of(v: &serde_json::Value) -> Operation {
+        let amount = || v["amount"].as_u64().expect("amount");
+        let leg = || golden_leg_of(&v["leg"]);
+        match v["op"].as_str().expect("op") {
+            "mint" => Operation::Mint { amount: amount() },
+            "sender_affirmation" => Operation::SenderAffirmation {
+                leg: leg(),
+                amount: amount(),
+            },
+            "sender_counter_update" => Operation::SenderCounterUpdate { leg: leg() },
+            "receiver_affirmation" => Operation::ReceiverAffirmation { leg: leg() },
+            "receiver_claim" => Operation::ReceiverClaim {
+                leg: leg(),
+                amount: amount(),
+            },
+            other => panic!("the golden names no operation {other:?}"),
+        }
+    }
+
+    fn golden_commitment(state: &AccountAssetState) -> String {
+        hex::encode(state.current_commitment().expect("a commitment").encode())
+    }
+
+    fn golden_insert(tree: &mut Replica, commitment_hex: &str) {
+        let bytes = hex::decode(commitment_hex).expect("hex");
+        let commitment =
+            <polymesh_dart::AccountStateCommitment as codec::Decode>::decode(&mut &bytes[..])
+                .expect("a recorded commitment");
+        tree.insert(commitment.as_leaf_value().expect("a leaf value"))
+            .expect("insert the recorded leaf");
+    }
+
+    /// Which of the state's own fields differ from the recorded state's — the
+    /// golden's diagnosis when a commitment does not match.
+    fn golden_fields_differing(ours: &AccountAssetState, recorded_hex: &str) -> String {
+        let bytes = hex::decode(recorded_hex).expect("hex");
+        let Ok(recorded) = <AccountAssetState as codec::Decode>::decode(&mut &bytes[..]) else {
+            return "the recorded state does not decode in this build's layout".to_string();
+        };
+        let (a, b) = (&ours.current_state, &recorded.current_state);
+        let fields: [(&str, bool); 9] = [
+            ("keys", a.keys.encode() == b.keys.encode()),
+            ("balance", a.balance == b.balance),
+            ("counter", a.counter == b.counter),
+            ("identity", a.identity.encode() == b.identity.encode()),
+            ("asset_id", a.asset_id == b.asset_id),
+            ("rho", a.rho.encode() == b.rho.encode()),
+            (
+                "current_rho",
+                a.current_rho.encode() == b.current_rho.encode(),
+            ),
+            ("randomness", a.randomness.encode() == b.randomness.encode()),
+            (
+                "current_randomness",
+                a.current_randomness.encode() == b.current_randomness.encode(),
+            ),
+        ];
+        let differ: Vec<&str> = fields
+            .iter()
+            .filter(|(_, same)| !same)
+            .map(|(name, _)| *name)
+            .collect();
+        format!("fields that differ from the recorded state: {differ:?}")
+    }
+
+    /// Writes the fixture: on `main`'s tree, at v0.1.0, once.
+    fn golden_capture(w: &GoldenWorld) {
+        crate::warm_dart_parameters();
+        let mut tree = Replica::new(1).expect("an account tree");
+        let mut accounts = Vec::new();
+        for (who, asset, steps) in w.plan() {
+            let keys = w.keys(who);
+            let (opening, _) = keys
+                .inner()
+                .init_asset_state(asset, 0, &DID)
+                .expect("the registered state");
+            insert_leaf(&mut tree, &opening);
+            let ops: Vec<Operation> = steps.iter().map(|(op, _)| op.clone()).collect();
+            let mut recorded = Vec::new();
+            for (k, (op, leg_amount)) in steps.iter().enumerate() {
+                let state = replay(keys, &DID, asset, &tree, &ops[..=k])
+                    .unwrap_or_else(|e| panic!("{who} in {asset}, operation {k}: {e:#}"));
+                insert_leaf(&mut tree, &state);
+                recorded.push(serde_json::json!({
+                    "operation": golden_op_json(op, *leg_amount),
+                    "state": hex::encode(state.encode()),
+                    "sealed": w.sealed(&state),
+                    "commitment": golden_commitment(&state),
+                }));
+            }
+            let public = keys.inner().public_keys();
+            accounts.push(serde_json::json!({
+                "who": who,
+                "asset": asset,
+                "account_public": hex::encode(public.acct.encode()),
+                "encryption_public": hex::encode(public.enc.encode()),
+                "opening": {
+                    "state": hex::encode(opening.encode()),
+                    "sealed": w.sealed(&opening),
+                    "commitment": golden_commitment(&opening),
+                },
+                "steps": recorded,
+            }));
+        }
+        let golden = serde_json::json!({
+            "provenance": {
+                "what": "the states and commitments the prover derives for the test master's issuer \
+                         and investor in two assets, from the operations recorded here; chain chore 7, \
+                         the order's stop 2 (e)",
+                "captured_on": "main at de83461 (chain chore 6 merged), run/chain-chore-7 commit 0",
+                "dart": crate::version::DART_REV,
+                "by": "prover_state::tests::the_golden_rebuilds_from_its_recorded_operations, \
+                       GOLDEN_CAPTURE=1",
+                "master": "the tests' MASTER; labels issuer:golden, investor:golden, platform_tier0",
+                "sealed": "each state as write_cached stores it in chain_account_states: its SCALE \
+                           encoding sealed by the master (seal_state); addendum 2, B",
+                "did": hex::encode(DID),
+            },
+            "accounts": accounts,
+        });
+        std::fs::create_dir_all(std::path::Path::new(GOLDEN).parent().expect("a directory"))
+            .expect("the fixture directory");
+        std::fs::write(
+            GOLDEN,
+            serde_json::to_string_pretty(&golden).expect("json") + "\n",
+        )
+        .expect("write the golden");
+    }
+
+    /// THE GOLDEN, COMPARED: every account's opening, then every step, rebuilt
+    /// by this build from the recorded operations against a tree of the
+    /// recorded commitments alone. Red names the account, the step and the
+    /// fields that differ.
+    #[test]
+    fn the_golden_rebuilds_from_its_recorded_operations() {
+        let w = GoldenWorld::new();
+        if std::env::var_os("GOLDEN_CAPTURE").is_some() {
+            golden_capture(&w);
+        }
+        let text = std::fs::read_to_string(GOLDEN).unwrap_or_else(|e| {
+            panic!(
+                "the golden is missing ({GOLDEN}): {e} — it is captured once on v0.1.0's tree \
+                 with GOLDEN_CAPTURE=1; a missing golden fails, never skips (rule 28)"
+            )
+        });
+        let golden: serde_json::Value = serde_json::from_str(&text).expect("the golden's json");
+        let accounts = golden["accounts"].as_array().expect("accounts");
+        assert_eq!(accounts.len(), 4, "two accounts in two assets");
+
+        // THE TREE THE CHAIN HOLDS: the recorded commitments and nothing else.
+        let mut tree = Replica::new(1).expect("an account tree");
+        for account in accounts {
+            golden_insert(
+                &mut tree,
+                account["opening"]["commitment"].as_str().expect("opening"),
+            );
+            for step in account["steps"].as_array().expect("steps") {
+                golden_insert(&mut tree, step["commitment"].as_str().expect("commitment"));
+            }
+        }
+
+        for account in accounts {
+            let who = account["who"].as_str().expect("who");
+            let asset = account["asset"].as_u64().expect("asset") as u32;
+            let keys = w.keys(who);
+            let public = keys.inner().public_keys();
+            assert_eq!(
+                (
+                    hex::encode(public.acct.encode()),
+                    hex::encode(public.enc.encode())
+                ),
+                (
+                    account["account_public"].as_str().expect("key").to_string(),
+                    account["encryption_public"]
+                        .as_str()
+                        .expect("key")
+                        .to_string()
+                ),
+                "{who}: this build derives different keys from the same master and label"
+            );
+
+            crate::warm_dart_parameters();
+            let (opening, _) = keys
+                .inner()
+                .init_asset_state(asset, 0, &DID)
+                .expect("the registered state");
+            assert_eq!(
+                golden_commitment(&opening),
+                account["opening"]["commitment"].as_str().expect("opening"),
+                "{who} in {asset}: the opening this build derives is not the opening the chain \
+                 holds — {}",
+                golden_fields_differing(
+                    &opening,
+                    account["opening"]["state"].as_str().expect("state")
+                )
+            );
+
+            let steps = account["steps"].as_array().expect("steps");
+            let ops: Vec<Operation> = steps
+                .iter()
+                .map(|s| golden_op_of(&s["operation"]))
+                .collect();
+            for (k, step) in steps.iter().enumerate() {
+                let state = replay(keys, &DID, asset, &tree, &ops[..=k]).unwrap_or_else(|e| {
+                    panic!("{who} in {asset}: the recorded operations 0..={k} do not replay: {e:#}")
+                });
+                assert_eq!(
+                    golden_commitment(&state),
+                    step["commitment"].as_str().expect("commitment"),
+                    "{who} in {asset}, after operation {k} ({}): the state this build rebuilds \
+                     is not the state the chain holds — {}",
+                    step["operation"]["op"],
+                    golden_fields_differing(&state, step["state"].as_str().expect("state"))
+                );
+            }
+        }
+    }
+
+    /// THE CACHE'S ROWS, AS RECORDED (addendum 2, B). The gateway proves from a
+    /// row of `chain_account_states` where it is current, and replays only
+    /// where it is absent or stale (`resolve_for_proof`). So the golden holds
+    /// each state as `write_cached` sealed it, and this asks of every one:
+    /// does the row this build opens decode to the state recorded beside it,
+    /// committing to the same leaf? Sealing is ours, not the crate's; the
+    /// decode is the crate's layout. Whether such a row is current and still
+    /// PROVES on a later build is asked where that build is.
+    #[test]
+    fn the_golden_sealed_rows_open_to_its_states() {
+        let w = GoldenWorld::new();
+        let text = std::fs::read_to_string(GOLDEN).expect("the golden");
+        let golden: serde_json::Value = serde_json::from_str(&text).expect("the golden's json");
+        let mut rows = 0;
+        for account in golden["accounts"].as_array().expect("accounts") {
+            let who = account["who"].as_str().expect("who");
+            let asset = account["asset"].as_u64().expect("asset");
+            let steps = account["steps"].as_array().expect("steps");
+            for recorded in std::iter::once(&account["opening"]).chain(steps.iter()) {
+                let sealed =
+                    hex::decode(recorded["sealed"].as_str().expect("sealed")).expect("hex");
+                let plain = w
+                    .master
+                    .open_state(&sealed)
+                    .expect("open the row")
+                    .unwrap_or_else(|| panic!("{who} in {asset}: the row does not open"));
+                let state = <AccountAssetState as codec::Decode>::decode(&mut &plain[..])
+                    .unwrap_or_else(|e| {
+                        panic!("{who} in {asset}: the row opens and does not decode: {e}")
+                    });
+                assert_eq!(
+                    golden_commitment(&state),
+                    recorded["commitment"].as_str().expect("commitment"),
+                    "{who} in {asset}: the row opens to another state — {}",
+                    golden_fields_differing(&state, recorded["state"].as_str().expect("state"))
+                );
+                rows += 1;
+            }
+        }
+        assert_eq!(rows, 13, "four openings and nine steps");
+    }
 }
