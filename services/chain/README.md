@@ -339,6 +339,13 @@ protocol version: the sealed row is custody data, to be backed up and
 versioned, and no production upgrade is taken without the protocol's own path
 for existing accounts.
 
+**Beside it, the same world captured at v1.0.0** (`golden-v1.json`, by
+`GOLDEN_V1_CAPTURE=1` on `406b834` only): its rebuild from the recorded
+operations is green, its legs are v1.0.0's own layout, and its sealed rows
+open. It is what the next protocol move is measured against, as `golden.json`
+measured this one: capture the next golden on the old pin before the pin
+moves, then ask the same three questions on the new one.
+
 ## Gating against a scratch database
 
 A hand drive seals the database and the tree for everyone (canon, D·25): while
