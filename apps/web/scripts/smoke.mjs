@@ -309,7 +309,8 @@ const R2A = (() => {
     clearedByTheRules: sentenceFrom(words, /^ {2}clearedByTheRules: "([^"]+)",$/m),
     byTheRules: sentenceFrom(words, /^ {2}byTheRules: "([^"]+)",$/m),
     refused: sentenceFrom(words, /^ {2}policy_referral:\s*\n\s*"([^"]+)",$/m),
-    reportHeader: JSON.parse(sentenceFrom(words, /columns: (\["Settlement"[^\]]*\]) as readonly string\[\]/)).join(","),
+    // THE FILE'S OWN HEADER (R2b, R2a's walk (iii)): `csvColumns` — the last column whole minutes, *In queue (min)*.
+    reportHeader: JSON.parse(sentenceFrom(words, /csvColumns: (\["Settlement"[^\]]*\]) as readonly string\[\]/)).join(","),
   };
 })();
 /** R-55's sentence (W4, addendum 2, C, E), read from the offerings' map: the issuer seat's publish page draws it, and its crafted *not required* is answered by its code. */

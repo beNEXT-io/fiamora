@@ -25,7 +25,7 @@ import { type HeldCursor, holdCursor } from "@/test/interpreter-cursor";
 import { cardOf, tableOf } from "@/test/markup";
 import { mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
 import { reportCsvOf, reportQueryOf } from "../_components/policy-report";
-import { POLICY_REPORT_WORDS, reportGroundWords, reportSentence, spanWords } from "../_components/words";
+import { POLICY_REPORT_WORDS, reportCaseCells, reportGroundWords, reportSentence, spanWords } from "../_components/words";
 
 const who = vi.hoisted(() => ({ userId: null as string | null, email: "" }));
 
@@ -102,7 +102,8 @@ describe("R2a — the policy report's figures, sentence and file, pure (stop 5)"
     expect(reportSentence(policyReportFigures(PLAN), 3, { kind: "month", year: 2026, month: 11 })).toBe(
       "6 subscriptions under policy v3 in November 2026: 3 cleared — 2 by the rules, 1 taken by a person, 3 referred to a person — 1 affirmed, 1 refused, 1 still open · median time in queue 2 h, the longest 1 d 6 h · 2 holds, 5 h held in all.",
     );
-    expect(reportSentence(policyReportFigures([]), null, { kind: "all" })).toBe("No subscriptions under every version in all.");
+    // R2b (R2a's walk (ii)): THE ALL-TIME PERIOD — *over every month*, never *in all*.
+    expect(reportSentence(policyReportFigures([]), null, { kind: "all" })).toBe("No subscriptions under every version over every month.");
     expect(reportSentence(policyReportFigures([PLAN[3] as PolicyReportCase]), 1, { kind: "month", year: 2026, month: 10 })).toBe(
       "1 subscription under policy v1 in October 2026: 1 cleared by the rules, none referred to a person · no holds.",
     );
@@ -115,7 +116,8 @@ describe("R2a — the policy report's figures, sentence and file, pure (stop 5)"
     expect(figures.closed).toEqual({ affirmed: 2, refused: 1, byAgent: 0, ended: 1, open: 1 });
     expect(figures.queue?.closed, "no decision's clock: not in the time in queue").toBe(3);
     expect(reportSentence(figures, 3, { kind: "month", year: 2026, month: 11 })).toContain("4 referred to a person — 1 affirmed, 1 refused, 1 ended on the chain, no decision, 1 still open");
-    expect(reportCsvOf([ended], new Date(T + 48 * HOUR)).split("\r\n")[1]).toBe(`${ended.settlementId},2026-11-05T10:00:00.000Z,first-time counterparty,no decision — rejected on the chain,—`);
+    // NO DECISION'S CLOCK: in no queue — the file's minutes field empty (R2b, R2a's walk (iii)).
+    expect(reportCsvOf([ended], new Date(T + 48 * HOUR)).split("\r\n")[1]).toBe(`${ended.settlementId},2026-11-05T10:00:00.000Z,first-time counterparty,no decision — rejected on the chain,`);
   });
 
   it("a case the issuer's floor referred under a version of conditions (addendum 2, A): the offering's requirement on the card in its own words, though the version's grounds do not hold it — and a case with the floor and a condition counted once under each", () => {
@@ -132,7 +134,7 @@ describe("R2a — the policy report's figures, sentence and file, pure (stop 5)"
     expect(figures.referred).toEqual({ all: 3, affirmed: 0, refused: 0, byAgent: 0, ended: 0, open: 3 });
     expect(reportGroundWords("offering", v2), "not among v2's own grounds").toBe("the offering requires a mediator");
     expect(reportGroundWords("threshold", v2)).toBe("above 50 units");
-    expect(reportSentence(figures, 2, { kind: "all" })).toBe("3 subscriptions under policy v2 in all: 0 cleared by the rules, 3 referred to a person — 3 still open · no holds.");
+    expect(reportSentence(figures, 2, { kind: "all" })).toBe("3 subscriptions under policy v2 over every month: 0 cleared by the rules, 3 referred to a person — 3 still open · no holds.");
     expect(reportCsvOf([both], new Date(T)).split("\r\n")[1]?.split(",")[2]).toBe("the offering requires a mediator · above 50 units");
   });
 
@@ -163,15 +165,33 @@ describe("R2a — the policy report's figures, sentence and file, pure (stop 5)"
     }
   });
 
-  it("the file: the five columns, the clocks ISO, the grounds ·-joined — a field with a comma quoted (RFC 4180)", () => {
+  it("the file: the five columns, the clocks ISO, the grounds ·-joined — a field with a comma quoted (RFC 4180) — and the time in queue in WHOLE MINUTES (R2b)", () => {
     const [header, row, end] = reportCsvOf([PLAN[0] as PolicyReportCase], new Date(T + 48 * HOUR)).split("\r\n");
-    expect(header).toBe("Settlement,Referred,Grounds,Closed,In queue");
-    expect(row).toBe(`${PLAN[0]?.settlementId},2026-11-05T10:00:00.000Z,"first-time counterparty · above 25,000 units",affirmed by Priya D. · 2026-11-05T12:00:00.000Z,2 h`);
+    // R2b (R2a's walk (iii)): the file's own header, the last column a number of whole minutes — the page keeps *2 h*.
+    expect(header).toBe("Settlement,Referred,Grounds,Closed,In queue (min)");
+    expect(row).toBe(`${PLAN[0]?.settlementId},2026-11-05T10:00:00.000Z,"first-time counterparty · above 25,000 units",affirmed by Priya D. · 2026-11-05T12:00:00.000Z,120`);
     expect(end).toBe("");
-    // A CLEARED CASE NOBODY TOOK: the engine's, in no queue — then the rules', once its affirmation landed.
+    // A CLEARED CASE NOBODY TOOK: the engine's, in no queue — then the rules', once its affirmation landed: empty.
     const engines = reportCsvOf([PLAN[4] as PolicyReportCase], new Date(T + 48 * HOUR)).split("\r\n")[1];
-    expect(engines).toBe(`${PLAN[4]?.settlementId},2026-11-05T10:00:00.000Z,none of the conditions held,cleared — the engine affirms it,—`);
-    expect(reportCsvOf([PLAN[3] as PolicyReportCase], new Date(T)).split("\r\n")[1]).toMatch(/,cleared by the rules,—$/);
+    expect(engines).toBe(`${PLAN[4]?.settlementId},2026-11-05T10:00:00.000Z,none of the conditions held,cleared — the engine affirms it,`);
+    expect(reportCsvOf([PLAN[3] as PolicyReportCase], new Date(T)).split("\r\n")[1]).toMatch(/,cleared by the rules,$/);
+    // THE PAGE'S CELL IS UNCHANGED — two units, *2 h* — and the minutes floor what is not whole (rule 20: 89 s is 1).
+    expect(reportCaseCells(PLAN[0] as PolicyReportCase, null, new Date(T + 48 * HOUR)).inQueue).toBe("2 h");
+    const odd = aCase("09", { closed: { by: "person", act: "affirm", name: "Priya D.", at: new Date(T + 89_000) } });
+    expect(reportCsvOf([odd], new Date(T + 48 * HOUR)).split("\r\n")[1]).toMatch(/,1$/);
+  });
+
+  it("R2b: THE AGENT'S CASE ON THE REPORT — counted under *decided by an agent*, its Closed cell and file row naming the agent from the row", () => {
+    const agents = aCase("0a", { closed: { by: "agent", act: "refuse", agent: "rules-mirror v1", at: new Date(T + 30 * 60_000) } });
+    const figures = policyReportFigures([agents]);
+    expect(figures.referred).toMatchObject({ all: 1, byAgent: 1, affirmed: 0, refused: 0 });
+    expect(reportCaseCells(agents, null, new Date(T + 48 * HOUR)).closed).toBe("refused by the agent rules-mirror v1 · 5 Nov 2026, 10:30 UTC");
+    expect(reportCsvOf([agents], new Date(T + 48 * HOUR)).split("\r\n")[1]).toBe(
+      `${agents.settlementId},2026-11-05T10:00:00.000Z,first-time counterparty,refused by the agent rules-mirror v1 · 2026-11-05T10:30:00.000Z,30`,
+    );
+    expect(reportSentence(figures, 3, { kind: "all" })).toBe(
+      "1 subscription under policy v3 over every month: 0 cleared by the rules, 1 referred to a person — 1 decided by an agent · median time in queue 30 m, the longest 30 m · no holds.",
+    );
   });
 });
 
@@ -412,7 +432,7 @@ describe.runIf(UNDER_GATE)("the policy report on W1's desk — the gate, the rea
 
     const text = await (await file("priya")).text();
     const [header, ...rows] = text.trimEnd().split("\r\n");
-    expect(header).toBe("Settlement,Referred,Grounds,Closed,In queue");
+    expect(header).toBe("Settlement,Referred,Grounds,Closed,In queue (min)");
     expect(rows.length).toBe(figures.subscriptions);
     expect(rows.find((row) => row.startsWith(D.settlements.sAffirmed.id))).toMatch(/,affirmed by Priya P\. · \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z,/);
   });

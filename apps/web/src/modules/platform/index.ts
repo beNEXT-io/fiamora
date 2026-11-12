@@ -1424,7 +1424,8 @@ export interface MediationRow {
  */
 export type CaseHolder =
   // THE REASON IS NULL WHERE IT IS WITHHELD FROM A PARTY (addendum 3, #8).
-  | { kind: "decided"; act: "affirm" | "refuse"; by: string; reasonCode: string | null }
+  // R2b: `by` is the agent's words where an agent decided (`byAgent`), from the row.
+  | { kind: "decided"; act: "affirm" | "refuse"; by: string; byAgent: boolean; reasonCode: string | null }
   | { kind: "held"; by: string; until: Date; reasonCode: string | null }
   | { kind: "hold-expired"; by: string; expiredAt: Date }
   // R2a (stop 4 (c); the reading's F4, F11): A CLEARED CASE NOBODY TOOK, whose engine affirmation has landed — the
@@ -1513,10 +1514,12 @@ export type CaseProvisional =
   | { allowed: boolean; reasons: readonly string[]; rulesetVersion: string }
   | { unavailable: true; cause: string };
 
-/** A person's decision on a case, and what it still owes (W1, addendum 2). */
+/** A decision on a case — a person's, or since R2b the agent's — and what it still owes (W1, addendum 2). */
 export interface CaseDecision {
   act: "affirm" | "refuse";
   by: string;
+  /** R2b: the agent decided — `by` is *the agent ⟨name⟩*, and no seat stands behind it. */
+  byAgent: boolean;
   /** Null, with the note, where withheld from a party (addendum 3, #8). */
   reasonCode: string | null;
   note: string | null;
@@ -1853,6 +1856,7 @@ async function deskFacts(tenantId: string, settlements: readonly AssetSettlement
             .select({
               settlementId: decisions.settlementId, verdictId: decisions.verdictId, userId: decisions.userId, act: decisions.act,
               reasonCode: decisions.reasonCode, note: decisions.note, decidedAt: decisions.decidedAt,
+              authorKind: decisions.authorKind, agent: decisions.agent,
             })
             .from(decisions)
             .where(inArray(decisions.settlementId, ids)),
@@ -1877,7 +1881,30 @@ async function deskFacts(tenantId: string, settlements: readonly AssetSettlement
     holdsOf: (settlementId: string) => read.holds.filter((row) => row.settlementId === settlementId),
     decisionOf: new Map(read.decisions.map((row) => [row.settlementId, row])),
     named,
+    deciderOf: (row: (typeof read.decisions)[number]) => deciderOf(row, named),
   };
+}
+
+/**
+ * WHO DECIDED, IN THE READER'S WORDS, FROM THE ROW (R2b, stop 3 — never recomputed): a person by name, an agent as
+ * *the agent ⟨name and version⟩* — wherever a person's name stands, the agent's stands in its place. `byAgent` lets
+ * the words leave off what only a person is (*(mediator)*). A rule engine's row is a kind nothing writes: loud.
+ */
+function deciderOf(
+  row: { authorKind: "person" | "rule_engine" | "agent"; agent: string | null; userId: string | null },
+  named: (userId: string | null) => string,
+): { by: string; byAgent: boolean } {
+  if (row.authorKind === "agent") {
+    if (row.agent === null) throw new Error("an agent's decision row names no agent — decisions_agent_names_itself should have refused it");
+    return { by: agentAsDecider(row.agent), byAgent: true };
+  }
+  if (row.authorKind === "rule_engine") throw new Error("a decision row by the rule engine, which nothing writes and no page words");
+  return { by: named(row.userId), byAgent: false };
+}
+
+/** An agent where a person's name stands (R2b; the brief's drawing 4): *the agent rules-mirror v1*. */
+export function agentAsDecider(agent: string): string {
+  return `the agent ${agent}`;
 }
 
 /**
@@ -1887,7 +1914,7 @@ async function deskFacts(tenantId: string, settlements: readonly AssetSettlement
  */
 function holderOf(settlementId: string, facts: Awaited<ReturnType<typeof deskFacts>>, now: Date, party = false): CaseHolder {
   const decided = facts.decisionOf.get(settlementId);
-  if (decided) return { kind: "decided", act: decided.act, by: facts.named(decided.userId), reasonCode: party ? null : decided.reasonCode };
+  if (decided) return { kind: "decided", act: decided.act, ...facts.deciderOf(decided), reasonCode: party ? null : decided.reasonCode };
   const [newest] = facts.holdsOf(settlementId);
   if (!newest) return { kind: "not-held" };
   return newest.expiresAt > now
@@ -2349,7 +2376,8 @@ export async function readCaseFile(
     const signed = evidence.find((row) => row.step === "mediator_affirmation");
     personDecision = {
       act: decidedRow.act,
-      by: facts.named(decidedRow.userId),
+      // A PERSON'S OR, SINCE R2b, THE AGENT'S — named from the row (`deciderOf`).
+      ...facts.deciderOf(decidedRow),
       reasonCode: party ? null : decidedRow.reasonCode,
       note: party ? null : decidedRow.note,
       decidedAt: decidedRow.decidedAt,
@@ -2854,7 +2882,7 @@ export interface SupplyCheck extends SupplyFigures {
 }
 
 /** The decision a settled settlement carries, named for what it was (chain chore 1's decision 43). */
-export type CoverageKind = "settlement-time" | "level-1" | "person" | "other";
+export type CoverageKind = "settlement-time" | "level-1" | "person" | "agent" | "other";
 
 /** One settled settlement under verdict coverage (charter A-4). */
 export interface AuditCoverageRow {
@@ -2867,7 +2895,7 @@ export interface AuditCoverageRow {
   kind: CoverageKind | null;
   /** A linked, allowed decision, and the mediator's leg reads affirmed. */
   covered: boolean;
-  /** For a PERSON's decision (W1): who decided, as the decisions row names them; null otherwise. */
+  /** For a PERSON's decision (W1) or the AGENT's (R2b): who decided, as the decisions row names them; null otherwise. */
   decidedBy: string | null;
   /** For a person's decision: the offering whose requirement referred it; null otherwise. */
   offering: string | null;
@@ -3537,7 +3565,10 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
           : decision.action === "INVEST"
             ? "level-1"
             : decision.action === "DECIDE_SETTLEMENT" && decided
-              ? "person"
+              ? // R2b: THE AGENT'S DECISION, named for what it was — by the row's author.
+                decided.authorKind === "agent"
+                ? "agent"
+                : "person"
               : "other";
     return {
       settlementId: s.id,
@@ -3546,7 +3577,7 @@ export async function readAudit(desk: Desk, assetId: string, block?: bigint | nu
       decision,
       kind,
       covered,
-      decidedBy: kind === "person" && decided ? deciders.named(decided.userId) : null,
+      decidedBy: (kind === "person" || kind === "agent") && decided ? deciders.deciderOf(decided).by : null,
       offering: kind === "person" && s.orderId ? (offeringOfOrder.get(s.orderId) ?? null) : null,
     };
   });
@@ -10432,7 +10463,8 @@ export type ReportPeriod = { kind: "month"; year: number; month: number } | { ki
  */
 export type ReportClosed =
   | { by: "person"; act: "affirm" | "refuse"; name: string; at: Date }
-  | { by: "agent"; act: "affirm" | "refuse"; at: Date }
+  // R2b: THE AGENT BY NAME AND VERSION, from its row — what the Closed cell and the file say.
+  | { by: "agent"; act: "affirm" | "refuse"; agent: string; at: Date }
   | { by: "rules" }
   | { by: "chain"; state: Exclude<SettlementState, "pending"> }
   | null;
@@ -10576,7 +10608,10 @@ export async function policyReport(
       ids.length === 0
         ? []
         : await tx
-            .select({ settlementId: decisions.settlementId, authorKind: decisions.authorKind, userId: decisions.userId, act: decisions.act, decidedAt: decisions.decidedAt })
+            .select({
+              settlementId: decisions.settlementId, authorKind: decisions.authorKind, agent: decisions.agent, userId: decisions.userId, act: decisions.act,
+              decidedAt: decisions.decidedAt,
+            })
             .from(decisions)
             .where(inArray(decisions.settlementId, ids)),
     holds:
@@ -10642,14 +10677,15 @@ export async function policyReport(
  * reading as a person with no name — the slice that first writes one words it.
  */
 function decidedBy(
-  decided: { authorKind: "person" | "rule_engine" | "agent"; act: "affirm" | "refuse"; userId: string | null; decidedAt: Date },
+  decided: { authorKind: "person" | "rule_engine" | "agent"; agent: string | null; act: "affirm" | "refuse"; userId: string | null; decidedAt: Date },
   named: (userId: string | null) => string,
 ): Exclude<ReportClosed, null> {
   switch (decided.authorKind) {
     case "person":
       return { by: "person", act: decided.act, name: named(decided.userId), at: decided.decidedAt };
     case "agent":
-      return { by: "agent", act: decided.act, at: decided.decidedAt };
+      if (decided.agent === null) throw new Error("an agent's decision row names no agent — decisions_agent_names_itself should have refused it");
+      return { by: "agent", act: decided.act, agent: decided.agent, at: decided.decidedAt };
     case "rule_engine":
       throw new Error("a decision row by the rule engine, which nothing writes and the report cannot word");
   }

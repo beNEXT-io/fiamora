@@ -1455,13 +1455,13 @@ describe("desk chore 8a — the Mediate table (§3.1, §3.9; addendum 1, A1)", (
     ["referred, nobody has it — amber", queueRow(), "referred — awaiting your decision", "amber"],
     [
       "referred and affirmed — the decider, and the reason in the tree's words, after the separator holderWords writes (A1a)",
-      queueRow({ state: "settled", holder: { kind: "decided", act: "affirm", by: "Martin H.", reasonCode: "DECISION_REVIEWED_NO_CONCERN" } }),
+      queueRow({ state: "settled", holder: { kind: "decided", act: "affirm", byAgent: false, by: "Martin H.", reasonCode: "DECISION_REVIEWED_NO_CONCERN" } }),
       "referred — affirmed by Martin H. · reviewed — no concern",
       "plain",
     ],
     [
       "referred and refused",
-      queueRow({ state: "reverted", holder: { kind: "decided", act: "refuse", by: "Martin H.", reasonCode: "DECISION_SOURCE_OF_FUNDS_UNCLEAR" } }),
+      queueRow({ state: "reverted", holder: { kind: "decided", act: "refuse", byAgent: false, by: "Martin H.", reasonCode: "DECISION_SOURCE_OF_FUNDS_UNCLEAR" } }),
       "referred — refused by Martin H. · source of funds unclear",
       "plain",
     ],
@@ -1510,7 +1510,7 @@ describe("desk chore 8a — the Mediate table (§3.1, §3.9; addendum 1, A1)", (
     ],
     [
       "a party's decided case — the grounds withheld (A1b)",
-      queueRow({ party: true, state: "settled", holder: { kind: "decided", act: "affirm", by: "Martin H.", reasonCode: null } }),
+      queueRow({ party: true, state: "settled", holder: { kind: "decided", act: "affirm", byAgent: false, by: "Martin H.", reasonCode: null } }),
       "decision: recorded — the grounds are not shown to a party",
       "plain",
     ],
@@ -1709,6 +1709,7 @@ const REFERRAL_LINE =
 const decided8 = (over: Partial<CaseDecision> = {}): CaseDecision => ({
   act: "affirm",
   by: "Priya S.",
+  byAgent: false,
   reasonCode: "DECISION_REVIEWED_NO_CONCERN",
   note: "checked against the register",
   decidedAt: utc(2026, 10, 7, 10, 45),
@@ -2686,6 +2687,12 @@ describe("desk chore 8c — the words the one tab, the Desk and the Audit pass w
       { lines: ["Martin H. · allowed"], beneath: ["DECIDE_SETTLEMENT — Series A requires a mediator"] },
     ],
     [
+      // R2b: THE AGENT'S DECISION, named from its row — no seat, no offering's requirement behind it.
+      "the agent's decision",
+      covered({ kind: "agent", decidedBy: "the agent rules-mirror v1", decision: { ...coverageRow(1).decision!, action: "DECIDE_SETTLEMENT" } }),
+      { lines: ["the agent rules-mirror v1 · allowed"], beneath: ["DECIDE_SETTLEMENT"] },
+    ],
+    [
       "level 1",
       covered({ kind: "level-1", decision: { ...coverageRow(1).decision!, action: "INVEST" } }),
       { lines: ["level 1 · allowed"], beneath: ["INVEST — affirmed against the order-time verdict"] },
@@ -2902,14 +2909,14 @@ describe("chain chore 4 — the refusals, the cleared case's sentence, the Verdi
     ],
     [
       "affirmed by a person — the decider and the reason",
-      clearedRow({ holder: { kind: "decided", act: "affirm", by: "Priya S.", reasonCode: "DECISION_REVIEWED_NO_CONCERN" } }),
+      clearedRow({ holder: { kind: "decided", act: "affirm", byAgent: false, by: "Priya S.", reasonCode: "DECISION_REVIEWED_NO_CONCERN" } }),
       MEDIATOR,
       "cleared — affirmed by Priya S. · reviewed — no concern",
       "plain",
     ],
     [
       "refused by a person",
-      clearedRow({ state: "reverted", holder: { kind: "decided", act: "refuse", by: "Priya S.", reasonCode: "DECISION_SOURCE_OF_FUNDS_UNCLEAR" } }),
+      clearedRow({ state: "reverted", holder: { kind: "decided", act: "refuse", byAgent: false, by: "Priya S.", reasonCode: "DECISION_SOURCE_OF_FUNDS_UNCLEAR" } }),
       MEDIATOR,
       "cleared — refused by Priya S. · source of funds unclear",
       "plain",
@@ -4081,5 +4088,69 @@ describe("R1b — the register's, an operator's page's and the jobs page's words
     // A word the table never declared reads as it is — never a blank cell, never a borrowed word.
     expect(jobKindWords("not_a_kind")).toBe("not_a_kind");
     expect(jobKindWords("toString")).toBe("toString");
+  });
+});
+
+
+/**
+ * SPEC-0005 R2b, STOP 3 — THE AGENT'S WORDS, FROM THE ROW, NEVER RECOMPUTED: wherever a person's name stands the agent's
+ * stands in its place, *the agent rules-mirror v1* — the case card's decision line, the queue's and the Settlements
+ * tab's last cell, the coverage row (above), the report (policy-report.test.tsx) — and with no seat behind it, no
+ * *(mediator)*; its note is the rules' codes, in brackets. A party reads who and never why, as for a person. And R2a's
+ * walk's first words item: the issuer's pin wherever the offering's requirement is among the row's causes.
+ */
+describe("R2b — the agent's words, from the row (stop 3)", () => {
+  const AGENT_BY = "the agent rules-mirror v1";
+  const agentDecision = (over: Partial<CaseDecision> = {}): CaseDecision =>
+    decided8({ by: AGENT_BY, byAgent: true, reasonCode: "DECISION_RULES_ALLOWED", note: null, ...over });
+  const decisionLine = (decision: CaseDecision) =>
+    decisionCardRows(caseFile({ personDecision: decision, act: { kind: "closed", refusal: "decided" } })).find((row) => row.key === "decision")?.lines[0];
+
+  it("the case card's decision line: the agent named, no seat's role — and refused, the rules' codes in brackets; a person's line keeps both (rule 20)", () => {
+    expect(decisionLine(agentDecision())).toBe(
+      "affirmed by the agent rules-mirror v1 · the rules allowed at settlement time · 7 Oct 2026, 10:45 UTC · verdict dc8a0000-0004-4000-8000-000000000001",
+    );
+    expect(
+      decisionLine(agentDecision({ act: "refuse", reasonCode: "DECISION_RULES_REFUSED", note: "SUBJECT_NOT_VERIFIED", money: { state: "posted", reference: "order.refused:x" } })),
+    ).toBe(
+      "refused by the agent rules-mirror v1 · the rules refused at settlement time (SUBJECT_NOT_VERIFIED) · 7 Oct 2026, 10:45 UTC · verdict dc8a0000-0004-4000-8000-000000000001",
+    );
+    // THE PAIR THAT DIVERGES MOST: a person's line — the same shape — keeps *(mediator)* and quotes its note.
+    expect(decisionLine(decided8())).toBe(
+      'affirmed by Priya S. (mediator) · reviewed — no concern · "checked against the register" · 7 Oct 2026, 10:45 UTC · verdict dc8a0000-0004-4000-8000-000000000001',
+    );
+  });
+
+  it("the queue's and the Settlements tab's last cell: decided by the agent, its reason's words — and to a party, the agent and no grounds", () => {
+    expect(holderWords({ kind: "decided", act: "affirm", by: AGENT_BY, byAgent: true, reasonCode: "DECISION_RULES_ALLOWED" })).toBe(
+      "decided: affirmed by the agent rules-mirror v1 · the rules allowed at settlement time",
+    );
+    expect(holderWords({ kind: "decided", act: "refuse", by: AGENT_BY, byAgent: true, reasonCode: "DECISION_RULES_REFUSED" })).toBe(
+      "decided: refused by the agent rules-mirror v1 · the rules refused at settlement time",
+    );
+    expect(holderWords({ kind: "decided", act: "affirm", by: AGENT_BY, byAgent: true, reasonCode: null })).toBe(
+      "decided: affirmed by the agent rules-mirror v1 — the grounds are not shown to a party",
+    );
+  });
+
+  it("R2a's walk (i): the issuer's pin on a FLOOR-referred case at level 2 — wherever the offering is among the row's causes — and never where it is not", () => {
+    const pin = { by: "Martin H.", at: utc(2026, 11, 8, 18, 5) };
+    const referral = (grounds: ReferralRecord["grounds"], setting: ReferralRecord["setting"] = "grounds") =>
+      caseCardRows(
+        caseFile({
+          referral: {
+            kind: "referred",
+            offering: "Riverside Loan Notes — Series C",
+            requirement: { kind: "required", reason: "the issuer reviews every subscription", pin },
+            record: { setting, grounds, version: 2, threshold: 50n, sample: null, exponent: 0 },
+          },
+        }),
+      ).find((row) => row.key === CASE_PAGE_WORDS.keys.referral)?.lines[0];
+    const pinned = "— pinned at publication by Martin H. (issuer), 8 Nov 2026, 18:05 UTC";
+    expect(referral(["offering", "threshold"]), "the floor at level 2").toContain(pinned);
+    expect(referral(["offering"], "agent"), "the floor at level 3").toContain(pinned);
+    expect(referral(["offering"], "offering"), "level 1, as before").toContain(pinned);
+    // THE DECOY: the same offering's pin, the case referred by a condition alone — no pin, the offering did not refer it.
+    expect(referral(["threshold"]), "a condition alone").not.toContain("pinned at publication");
   });
 });

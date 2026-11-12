@@ -27,7 +27,7 @@ import { ownerPool } from "@/db/__tests__/helpers";
 import { UNDER_GATE } from "@/test/gate";
 import { HEARTBEAT_SQL, heartbeatRefusal } from "@/test/interpreter-cursor";
 import { liveSeat, mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
-import { AGENT_NAME, DECIDE_REFUSALS, decide, decideAsAgent, resolveDesk } from "../index";
+import { AGENT_NAME, DECIDE_REFUSALS, decide, decideAsAgent, listMediationQueue, readCaseFile, resolveDesk } from "../index";
 
 const W = mediationWorld(
   { prefix: "a9e17b01", slug: "r2b-agent", domain: "r2b-agent.invalid", code: "R2BAGT", name: "R2b Agent" },
@@ -326,6 +326,22 @@ describe.runIf(UNDER_GATE)("decideAsAgent — the agent's path through the gates
       await owner.query(`update chain_settlements set verdict_id = null, verdict_allowed = null where id = $1`, [s.id]);
     }
     expect(await footprint(s.id)).toEqual(before);
+  });
+
+  it("THE WORDS FROM THE ROW (stop 3): the case file and the queue name the agent where a person's name stands — to a party, the agent and no grounds", async () => {
+    await affirmed();
+    const s = S.sReferred.id;
+    const priya = await resolveDesk(W.people.priya.id, W.tenants.halford.slug);
+    const file = await readCaseFile(priya, B, s, W.people.priya.id);
+    expect(file?.personDecision).toMatchObject({ act: "affirm", by: "the agent rules-mirror v1", byAgent: true, reasonCode: "DECISION_RULES_ALLOWED", note: null });
+    const queue = await listMediationQueue(priya, B, W.people.priya.id);
+    expect(queue.rows.find((row) => row.settlementId === s)?.holder).toEqual({
+      kind: "decided", act: "affirm", by: "the agent rules-mirror v1", byAgent: true, reasonCode: "DECISION_RULES_ALLOWED",
+    });
+    // TOM IS THE PARTY (I-6): who decided, and no grounds — as for a person's decision.
+    const tom = await resolveDesk(W.people.tom.id, W.tenants.halford.slug);
+    const partys = await readCaseFile(tom, B, s, W.people.tom.id);
+    expect(partys?.personDecision).toMatchObject({ by: "the agent rules-mirror v1", byAgent: true, reasonCode: null, note: null });
   });
 
   it("a second call on the case it decided: decided already — nothing written twice", async () => {

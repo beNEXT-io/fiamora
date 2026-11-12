@@ -1,6 +1,6 @@
 import { type PolicyReportCase, REPORT_YEARS, type ReportPeriod } from "@/modules/platform";
 import { csvField, pageNumberOf } from "./register";
-import { POLICY_REPORT_WORDS, reportCaseCells } from "./words";
+import { POLICY_REPORT_WORDS, reportCaseCells, reportQueueMs } from "./words";
 
 /**
  * THE POLICY REPORT'S ADDRESS AND FILE (SPEC-0005 R2a, stop 5 (b), (c)) — framework-free, the page's and the CSV
@@ -55,14 +55,19 @@ export function reportHref(base: string, version: number | null, period: ReportP
   return `${base}?${params.toString()}`;
 }
 
-/** THE FILE (stop 5 (c)): the cases table's five columns — the settlement's full id, the clocks ISO, the grounds `·`-joined — newest first, no totals. */
+/**
+ * THE FILE (stop 5 (c)): the cases table's five columns — the settlement's full id, the clocks ISO, the grounds
+ * `·`-joined — newest first, no totals. The time in queue as WHOLE MINUTES under *In queue (min)* (R2b, R2a's walk
+ * (iii)) — a number a spreadsheet sums — and empty where the case is in no queue.
+ */
 export function reportCsvOf(cases: readonly PolicyReportCase[], now: Date): string {
   const iso = (c: PolicyReportCase) => {
     const cells = reportCaseCells(c, null, now);
     const closed = c.closed === null || c.closed.by === "rules" || c.closed.by === "chain" ? cells.closed : `${cells.closed.slice(0, cells.closed.lastIndexOf(" · "))} · ${c.closed.at.toISOString()}`;
-    return [c.settlementId ?? POLICY_REPORT_WORDS.notRaised, c.referredAt.toISOString(), cells.grounds, closed, cells.inQueue];
+    const queued = reportQueueMs(c, now);
+    return [c.settlementId ?? POLICY_REPORT_WORDS.notRaised, c.referredAt.toISOString(), cells.grounds, closed, queued === null ? "" : String(Math.floor(queued / 60_000))];
   };
-  return [POLICY_REPORT_WORDS.columns.join(","), ...cases.map((c) => iso(c).map(csvField).join(","))].join("\r\n") + "\r\n";
+  return [POLICY_REPORT_WORDS.csvColumns.join(","), ...cases.map((c) => iso(c).map(csvField).join(","))].join("\r\n") + "\r\n";
 }
 
 /** The file's name: the asset and the period it reads — `riverside-loan-notes-policy-report-2026-11.csv`. */
