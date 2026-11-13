@@ -189,9 +189,15 @@ describe("R2a — the policy report's figures, sentence and file, pure (stop 5)"
     expect(reportCsvOf([agents], new Date(T + 48 * HOUR)).split("\r\n")[1]).toBe(
       `${agents.settlementId},2026-11-05T10:00:00.000Z,first-time counterparty,refused by the agent rules-mirror v1 · 2026-11-05T10:30:00.000Z,30`,
     );
+    // WHERE AN AGENT DECIDED, *referred* stands alone (R2b's addendum 3, B; the review's N4) — not every case went to a person.
     expect(reportSentence(figures, 3, { kind: "all" })).toBe(
-      "1 subscription under policy v3 over every month: 0 cleared by the rules, 1 referred to a person — 1 decided by an agent · median time in queue 30 m, the longest 30 m · no holds.",
+      "1 subscription under policy v3 over every month: 0 cleared by the rules, 1 referred — 1 decided by an agent · median time in queue 30 m, the longest 30 m · no holds.",
     );
+    // AND *referred to a person* WHEREVER NO AGENT DECIDED — the same open case beside it, the agent's case taken away
+    // (rule 20: the pair one fact apart).
+    const open = aCase("0b", {});
+    expect(reportSentence(policyReportFigures([agents, open]), 3, { kind: "all" })).toContain(": 0 cleared by the rules, 2 referred — 1 decided by an agent, 1 still open");
+    expect(reportSentence(policyReportFigures([open]), 3, { kind: "all" })).toContain(": 0 cleared by the rules, 1 referred to a person — 1 still open");
   });
 });
 

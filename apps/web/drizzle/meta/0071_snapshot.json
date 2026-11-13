@@ -1,5 +1,5 @@
 {
-  "id": "c70457e3-6ace-4b06-a690-20ea559948de",
+  "id": "9665c6a0-0ed9-473a-8746-8672bf308cda",
   "prevId": "db43c00a-e8e9-4b74-bc2d-d1d11653101a",
   "version": "7",
   "dialect": "postgresql",
@@ -2398,6 +2398,14 @@
         "chain_mediation_hands_whose": {
           "name": "chain_mediation_hands_whose",
           "value": "(\"chain_mediation_hands\".\"seat_id\" is not null and \"chain_mediation_hands\".\"user_id\" is not null and \"chain_mediation_hands\".\"agent\" is null) or (\"chain_mediation_hands\".\"seat_id\" is null and \"chain_mediation_hands\".\"user_id\" is null and \"chain_mediation_hands\".\"agent\" is not null)"
+        },
+        "chain_mediation_hands_agent_is_a_decision": {
+          "name": "chain_mediation_hands_agent_is_a_decision",
+          "value": "\"chain_mediation_hands\".\"agent\" is null or \"chain_mediation_hands\".\"kind\" = 'decision'"
+        },
+        "chain_mediation_hands_agent_not_blank": {
+          "name": "chain_mediation_hands_agent_not_blank",
+          "value": "\"chain_mediation_hands\".\"agent\" is null or btrim(\"chain_mediation_hands\".\"agent\") <> ''"
         }
       },
       "isRLSEnabled": false
@@ -3240,6 +3248,10 @@
         "decisions_agent_holds_no_seat": {
           "name": "decisions_agent_holds_no_seat",
           "value": "\"decisions\".\"author_kind\" <> 'agent' or (\"decisions\".\"seat_id\" is null and \"decisions\".\"user_id\" is null)"
+        },
+        "decisions_agent_not_blank": {
+          "name": "decisions_agent_not_blank",
+          "value": "\"decisions\".\"agent\" is null or btrim(\"decisions\".\"agent\") <> ''"
         }
       },
       "isRLSEnabled": false

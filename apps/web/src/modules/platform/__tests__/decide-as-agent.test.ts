@@ -11,6 +11,10 @@
  * a hold live or lapsed, a decision — and left before the second run, so the agent never judges a person's case for
  * them; and a hold laid after its first look is caught under the settlement's lock, in the deciding transaction.
  *
+ * THE ISSUER'S FLOOR IS A PERSON'S (addendum 3, A): a case the offering's requirement referred — alone, or beside a
+ * condition — is left at level 3 too, before the second run; the same case referred by a condition alone is the
+ * agent's. And the agent's refusal whose money is still owed is completed by a mediator, once (addendum 3, C — R5).
+ *
  * Read from the rows the act wrote — decisions, hands, verdicts, the outbox, the events, the order — never from what
  * `decideAsAgent` says it did.
  *
@@ -27,7 +31,7 @@ import { ownerPool } from "@/db/__tests__/helpers";
 import { UNDER_GATE } from "@/test/gate";
 import { HEARTBEAT_SQL, heartbeatRefusal } from "@/test/interpreter-cursor";
 import { liveSeat, mediationWorld, plantDeskWorld, plantMediationWorld, sweepDeskWorld } from "@/test/mediation-world";
-import { AGENT_NAME, DECIDE_REFUSALS, decide, decideAsAgent, listMediationQueue, readCaseFile, resolveDesk } from "../index";
+import { AGENT_NAME, DECIDE_REFUSALS, completeDecided, decide, decideAsAgent, listMediationQueue, readCaseFile, resolveDesk } from "../index";
 
 const W = mediationWorld(
   { prefix: "a9e17b01", slug: "r2b-agent", domain: "r2b-agent.invalid", code: "R2BAGT", name: "R2b Agent" },
@@ -253,6 +257,30 @@ describe.runIf(UNDER_GATE)("decideAsAgent — the agent's path through the gates
     expect((await footprint(S.sDeadAttempt.id)).decisions, "the rollback held — rule 10").toBe(0);
   });
 
+  it("THE AGENT'S REFUSAL WITH ITS MONEY STILL OWED is completed by a mediator's *complete the decision* — the money returned once (addendum 3, C — the review's R5)", async () => {
+    await refused();
+    const s = S.sLapsed.id;
+    const order = D.orders.oLapsed.id;
+    const postings = async () =>
+      (await owner.query<{ n: number }>(`select count(*)::int as n from ledger_entries where tenant_id = $1 and reference like $2`, [H, `order.refused:${order}#%`])).rows[0]!.n;
+    const returnedEvents = async () =>
+      (await owner.query<{ n: number }>(`select count(*)::int as n from events where stream = $1 and type = 'OrderReturned'`, [`order:${order}`])).rows[0]!.n;
+    const status = async () => (await owner.query<{ status: string }>(`select status from orders where id = $1`, [order])).rows[0]!.status;
+    expect(await postings(), "the agent's refusal returned the money, its two legs").toBe(2);
+    // THE MONEY OWED AGAIN — staged as the owner, as decide.test stages a person's: the reversal gone, the order put back.
+    await owner.query(`delete from ledger_entries where tenant_id = $1 and reference like $2`, [H, `order.refused:${order}#%`]);
+    await owner.query(`update orders set status = 'accepted' where id = $1`, [order]);
+    const priya = await resolveDesk(W.people.priya.id, W.tenants.halford.slug);
+    const complete = () => completeDecided(priya, B, s, { actorUserId: W.people.priya.id });
+    expect(await complete()).toMatchObject({ completed: { raise: false, money: true }, owed: { raise: false, money: false }, why: null, faults: [] });
+    expect(await postings(), "returned — one posting, its two legs").toBe(2);
+    expect(await status()).toBe("returned");
+    // A SECOND PRESS: nothing owed — nothing posted twice, and the return's event still once.
+    expect(await complete()).toMatchObject({ completed: { raise: false, money: false }, owed: { raise: false, money: false } });
+    expect(await postings(), "still one posting").toBe(2);
+    expect(await returnedEvents(), "the return's event, once").toBe(1);
+  });
+
   it("INVARIANT TWO — a case any hand is on is left: a hold live, a hold lapsed — touched, naming who and until; NOTHING written, not even the second run", async () => {
     await level3();
     for (const key of ["sHeld", "sHoldExpired"] as const) {
@@ -376,6 +404,29 @@ describe.runIf(UNDER_GATE)("decideAsAgent — the agent's path through the gates
     expect(result).toMatchObject({ dryRun: true, settlementVerdictId: null, verdictId: null, decisionId: null, mediateJobId: null });
     expect(["affirm", "refuse"]).toContain(result.act);
     expect(await footprint(s)).toEqual(before);
+  });
+
+  it("THE ISSUER'S FLOOR IS A PERSON'S (addendum 3, A): referred by the floor alone, or by the floor and a condition — floor, NOTHING written, not even the second run; the dry run too", async () => {
+    // BEFORE R1's test below: no second run is stored on this case yet, so *not even the second run* reads as nought.
+    await level3();
+    const s = S.sDeadAttempt.id;
+    const judged = async () => (await owner.query<{ n: number }>(`select count(*)::int as n from verdicts where reference = $1`, [`settlement.judged:${s}`])).rows[0]!.n;
+    const referBy = (grounds: readonly string[]) =>
+      owner.query(`update referrals r set grounds = $2::text[] from chain_settlements s where s.order_id = r.order_id and s.id = $1`, [s, grounds]);
+    // THE DECOY FIRST (rule 20): referred by a condition alone, the same case is the agent's — its dry run decides it.
+    expect((await agent(s, { dryRun: true })).act).toBe("affirm");
+    try {
+      for (const grounds of [["offering"], ["offering", "threshold"]] as const) {
+        await referBy(grounds);
+        const before = await footprint(s);
+        await expect(agent(s), grounds.join(" + ")).rejects.toMatchObject(refusal("floor"));
+        await expect(agent(s, { dryRun: true }), `${grounds.join(" + ")} · dry run`).rejects.toMatchObject(refusal("floor"));
+        expect(await footprint(s), grounds.join(" + ")).toEqual(before);
+        expect(await judged(), `${grounds.join(" + ")}: no settlement-time verdict of the agent's on the floor's case`).toBe(0);
+      }
+    } finally {
+      await referBy(["threshold"]);
+    }
   });
 
   it("THE DRY RUN TAKES THE STORED SECOND RUN where one is recorded (the review's R1): a refused run left by an earlier attempt, the letter the real run would take", async () => {

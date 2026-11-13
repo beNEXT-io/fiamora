@@ -2572,6 +2572,10 @@ export const chainMediationHands = pgTable(
       "chain_mediation_hands_whose",
       sql`(${t.seatId} is not null and ${t.userId} is not null and ${t.agent} is null) or (${t.seatId} is null and ${t.userId} is null and ${t.agent} is not null)`,
     ),
+    /** AN AGENT'S HAND IS A DECISION (R2b's addendum 3, C — the review's N3): an agent decides or leaves a case; it never holds one. */
+    check("chain_mediation_hands_agent_is_a_decision", sql`${t.agent} is null or ${t.kind} = 'decision'`),
+    /** AN AGENT'S NAME IS NOT EMPTY (the same): blank is no author. */
+    check("chain_mediation_hands_agent_not_blank", sql`${t.agent} is null or btrim(${t.agent}) <> ''`),
   ],
 );
 
@@ -3262,6 +3266,8 @@ export const decisions = pgTable(
     check("decisions_agent_names_itself", sql`(${t.authorKind} = 'agent') = (${t.agent} is not null)`),
     /** R2b: AN AGENT HOLDS NO SEAT — its row names no seat and no person. */
     check("decisions_agent_holds_no_seat", sql`${t.authorKind} <> 'agent' or (${t.seatId} is null and ${t.userId} is null)`),
+    /** R2b: AN AGENT'S NAME IS NOT EMPTY (its addendum 3, C — the review's N3): blank is no author. */
+    check("decisions_agent_not_blank", sql`${t.agent} is null or btrim(${t.agent}) <> ''`),
   ],
 );
 

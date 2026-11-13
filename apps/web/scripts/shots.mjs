@@ -5287,7 +5287,8 @@ const R2A_PEOPLE = [
         status: 200,
         contains: [
           "Policy report",
-          "2 subscriptions under policy v2 in all: 1 cleared by the rules, 1 referred to a person — 1 still open · no holds.",
+          // *over every month* since R2b (R2a's walk (ii)); no agent decided here, so *referred to a person* stands.
+          "2 subscriptions under policy v2 over every month: 1 cleared by the rules, 1 referred to a person — 1 still open · no holds.",
           "Why cases were referred",
           "above 250 units",
           "How the referred cases closed",
@@ -5487,7 +5488,7 @@ const R2B_PEOPLE = [
           "Change the policy",
           "In force: duties: permit with warning · referral: an agent decides · v2 · Martin H.",
           "Referral — who decides a subscription",
-          "Level 3 · An agent decides — level 2's subscriptions, decided first by an agent; what it will not decide goes to a mediator",
+          "Level 3 · An agent decides — a subscription where a ticked condition holds is decided first by an agent; what it will not decide goes to a mediator, and so does every subscription on an offering that requires one",
           "a first-time counterparty — the investor's first subscription on this asset",
           "Record policy",
         ],
@@ -5507,7 +5508,7 @@ const R2B_PEOPLE = [
         status: 200,
         contains: [
           "Policy report",
-          "1 subscription under policy v2 over every month: 0 cleared by the rules, 1 referred to a person — 1 decided by an agent",
+          "1 subscription under policy v2 over every month: 0 cleared by the rules, 1 referred — 1 decided by an agent",
           "How the referred cases closed",
           "decided by an agent",
           "affirmed by the agent rules-mirror v1",

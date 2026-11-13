@@ -77,7 +77,15 @@ async function prepare() {
       where r.order_id = o.id and f.asset_id = $1 and r.outcome = 'referred' and r.tenant_id = $2`,
     [W.assets.b.id, H],
   );
+  // ONE THE ISSUER'S FLOOR REFERRED, BESIDE A CONDITION (addendum 3, A): a case the run would otherwise affirm, left.
+  await owner.query(
+    `update referrals r set grounds = array['offering', 'threshold'] from chain_settlements s where s.order_id = r.order_id and s.id = $1`,
+    [S.sDeadAttempt.id],
+  );
 }
+
+/** The agent's line for a case the issuer's requirement referred (addendum 3, A). */
+const FLOOR = "left — the issuer requires a mediator on this offering — a person decides";
 
 /** What the agent could write anywhere in this world — what "nothing written" compares. */
 async function written() {
@@ -136,6 +144,7 @@ describe.runIf(UNDER_GATE)("scripts/agent-decide.mts — the fixture's agent, ru
     expect(lines).toContain(`${S.sReferred.id} · affirmed — the rules allowed at settlement time · dry run`);
     expect(lines.find((line) => line.startsWith(S.sLapsed.id))).toMatch(/ · refused — the rules refused at settlement time \(.+\) · dry run$/);
     expect(lines.find((line) => line.startsWith(S.sHeld.id))).toMatch(/ · left — a person has it \(held by Priya P\. until \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\) · dry run$/);
+    expect(lines).toContain(`${S.sDeadAttempt.id} · ${FLOOR} · dry run`);
     const would = lines.filter((line) => / · (affirmed|refused) — /.test(line)).length;
     expect(r.stdout).toContain(`would decide ${would}, would leave ${lines.length - would}, over 1 assets at level 3 — dry run, nothing written`);
     expect(await written(), "a dry run writes nothing").toEqual(before);
@@ -150,6 +159,7 @@ describe.runIf(UNDER_GATE)("scripts/agent-decide.mts — the fixture's agent, ru
     expect(lines).toContain(`${S.sReferred.id} · affirmed — the rules allowed at settlement time`);
     expect(lines.find((line) => line.startsWith(S.sLapsed.id))).toMatch(/ · refused — the rules refused at settlement time \(.+\)$/);
     expect(lines.find((line) => line.startsWith(S.sHeld.id))).toMatch(/ · left — a person has it \(held by Priya P\. until .+ UTC\)$/);
+    expect(lines).toContain(`${S.sDeadAttempt.id} · ${FLOOR}`);
     for (const line of lines) expect(line).not.toContain("dry run");
     // OLDEST FIRST, by our record's clock.
     const ids = lines.map((line) => line.slice(0, 36));

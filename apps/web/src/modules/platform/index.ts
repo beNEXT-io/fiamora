@@ -7457,15 +7457,17 @@ export function sampled(orderId: string, n: number): boolean {
  * *every* refers it (`every`); the *offering* decides by its own requirement (`offering`, or nothing); the policy's
  * grounds — and under the *agent*, level 3, the same grounds refer as at level 2 — refer it by every ticked ground that
  * held, in `REFERRAL_GROUNDS`' order: a first-time counterparty; more units than the threshold (equal is not above);
- * the sample's pick; an open finding on the asset. Nothing held is cleared. AT LEVEL 3 THE AGENT DECIDES WHAT THEY
- * REFER (R2b): first, by the rules' letter, and what it leaves goes to a mediator (`decideAsAgent`) — this function
- * says only what is referred, at either level, and nothing here changes with it.
+ * the sample's pick; an open finding on the asset. Nothing held is cleared. AT LEVEL 3 THE AGENT DECIDES WHAT THE
+ * CONDITIONS REFER (R2b): first, by the rules' letter, and what it leaves goes to a mediator (`decideAsAgent`) — this
+ * function says only what is referred, at either level, and nothing here changes with it.
  *
  * THE ISSUER'S REQUIREMENT IS A FLOOR AT EVERY LEVEL (the founder's ruling at R2a's walk, 8 November — addendum 2, A):
  * the issuer carries the responsibility (D-1), so an offering published with a mediator required refers every
  * subscription on it whatever the dial says. Under the grounds and the agent, such an order's causes are the floor
  * first — `offering`, in `CAUSE_ORDER`'s order — then every ticked ground that held; on an offering that requires none,
- * the grounds alone. The dial adds review; it never takes it away.
+ * the grounds alone. The dial adds review; it never takes it away — so a case the floor referred, alone or beside a
+ * condition, is a PERSON'S at every level, level 3 included: the agent leaves it (`floor`; R2b's addendum 3, A). The
+ * floor refers here; who may decide what it referred is `decideAsAgent`'s to say.
  */
 export function referralCauses(
   policy: AssetReferral,
@@ -7487,6 +7489,16 @@ function referralCausesOf(stored: readonly string[]): ReferralCause[] {
   const known: readonly string[] = ["every", "offering", ...REFERRAL_GROUNDS];
   for (const ground of stored) if (!known.includes(ground)) throw new Error(`a referral records a ground nobody declared: ${ground}`);
   return stored as ReferralCause[];
+}
+
+/**
+ * WHAT REFERRED A CASE, AS ITS ROW RECORDS IT — one reading for the report and the agent (R2b's addendum 3, A): the
+ * row's own grounds; a row from before R2a records none and names no version, so it reads as v1 says from its outcome —
+ * the offering's requirement referred it, or nothing held.
+ */
+function causesOfRow(row: { policyVersion: number | null; outcome: string; grounds: readonly string[] }): ReferralCause[] {
+  if (row.policyVersion === null) return row.outcome === "referred" ? ["offering"] : [];
+  return referralCausesOf(row.grounds);
 }
 
 /**
@@ -8411,12 +8423,15 @@ export const DECIDE_REFUSALS = {
   // "COMPLETE THE DECISION" ON A CASE NOBODY DECIDED (addendum 3, #3).
   "not-decided": "no decision yet — there is nothing to complete",
   ratchet: "the settlement-time verdict refused — affirm is closed; refuse or hold",
-  // R2b — THE AGENT'S THREE (`decideAsAgent`): the dial, a case a person has, a case the rules already have. The order
-  // names the third `cleared`; chain chore 4 retired that key from this map (a cleared case is a PERSON'S to take,
-  // ruling 9.4) and pins its absence, so the agent's is `not-referred` — the agent decides referred cases only.
+  // R2b — THE AGENT'S FOUR (`decideAsAgent`): the dial, a case a person has, a case the rules already have, a case the
+  // issuer's requirement referred. The order names the third `cleared`; chain chore 4 retired that key from this map (a
+  // cleared case is a PERSON'S to take, ruling 9.4) and pins its absence, so the agent's is `not-referred` — the agent
+  // decides referred cases only. The fourth is R2b's addendum 3, A — the founder's ruling at R2a's walk: the issuer has
+  // the floor, and the dial adds review and never takes it away; an agent holds no seat, so it is no mediator.
   "not-at-agent": "this asset's referral policy is not at level 3 — no agent decides here",
   touched: "a person has it",
   "not-referred": "cleared by the rules — the engine's to affirm, not the agent's",
+  floor: "the issuer requires a mediator on this offering — a person decides",
   reason: "choose a reason from this act's own list",
   note: "a note is required when the reason is other",
   hours: "a hold lasts between 1 and 120 hours",
@@ -8823,8 +8838,9 @@ export interface AgentCase {
  * THE AGENT'S CASES IN ONE OPERATOR (R2b, stop 2; the reading's gap 11): every asset whose policy in force is at
  * level 3 — the dial read as `decideAsAgent` reads it — and every platform settlement of those assets that is
  * PENDING, REFERRED, UNDECIDED and carries NO VERDICT, oldest first by our record's clock. Read through the seam (the
- * settlements are `chain`'s) and this module's own tables. A case a person holds is listed: the agent meets it and
- * leaves it, and says so — the command's line is where a person reads that the agent left it.
+ * settlements are `chain`'s) and this module's own tables. A case a person holds is listed, and so is a case the
+ * issuer's requirement referred (R2b's addendum 3, A): the agent meets each and leaves it, and says so — the command's
+ * line is where a person reads that the agent left it, and why.
  */
 export async function agentCasesOf(tenantId: string): Promise<{ cases: AgentCase[]; assetsAtAgent: number }> {
   const tenant = parse(z.string().uuid(), tenantId);
@@ -8929,8 +8945,12 @@ async function touchedRefusal(touches: readonly Touch[]): Promise<DecideRefusal>
  *     before the agent's own hand: the authority. A hold laid between the two is caught there; the run and the
  *     agent's verdict made before it stand inert (R-21's shape, said and not built past).
  *
- * And it decides REFERRED cases only: a cleared case is the engine's (`not-referred`), a case decided already is decided —
- * refused plainly, never completed by the agent, whose path completes no person's decision.
+ * And it decides REFERRED cases only: a cleared case is the engine's (`not-referred`); a case referred under a version
+ * that was not at level 3 was sent to a person (`not-at-agent`, the review's D2); A CASE THE ISSUER'S REQUIREMENT
+ * REFERRED — its row's causes include `offering`, alone or beside a condition — is a person's at every level (`floor`,
+ * R2b's addendum 3, A: the dial adds review and never takes it away). Each refused before any touch is read and before
+ * any run, the dry run too: nothing written. A case decided already is decided — refused plainly, never completed by
+ * the agent, whose path completes no person's decision.
  *
  * THEN AS `decide`: the rules' second run over the referral (`judgeSettlement`, recorded once under
  * `settlement.judged:<id>`); THE ACT IS THE RUN'S LETTER — allowed, `affirm` with `DECISION_RULES_ALLOWED`; refused,
@@ -8971,7 +8991,13 @@ export async function decideAsAgent(
   const [referral] = order
     ? await withTenant(tenant, (tx) =>
         tx
-          .select({ id: referrals.id, outcome: referrals.outcome, policyVersion: referrals.policyVersion, policyAssetId: referrals.policyAssetId })
+          .select({
+            id: referrals.id,
+            outcome: referrals.outcome,
+            grounds: referrals.grounds,
+            policyVersion: referrals.policyVersion,
+            policyAssetId: referrals.policyAssetId,
+          })
           .from(referrals)
           .where(eq(referrals.orderId, order.id))
           .limit(1),
@@ -9006,6 +9032,11 @@ export async function decideAsAgent(
   if (under?.referral !== "agent") {
     throw new DecideRefusal("not-at-agent", `referred under policy v${referredUnder}, which is not level 3 — the agent decides only what level 3 referred`);
   }
+  // THE ISSUER'S FLOOR IS A PERSON'S (R2b's addendum 3, A — the founder's ruling at R2a's walk: the issuer has the floor,
+  // and the dial adds review and never takes it away). A case whose causes include the offering's requirement — alone,
+  // or beside a condition that held — is left: before any touch is read and before the rules' second run, so the agent
+  // makes no settlement-time verdict on it either. An agent holds no seat; it is no mediator.
+  if (causesOfRow(referral).includes("offering")) throw new DecideRefusal("floor");
   const ref = { tenantId: tenant, settlementId: settlement.id };
 
   // TOUCHED — THE FIRST LOOK, before the rules' second run.
@@ -10305,8 +10336,9 @@ export type Duties = (typeof DUTIES)[number];
 /**
  * THE SECOND KEY'S FOUR SETTINGS (SPEC-0005 R2a, ruling 3.2) — who decides a subscription: *every* one to a person
  * (level 0); the *offering* decides by its own requirement (level 1, W1's, the default); the policy's *grounds*; an
- * *agent* decides first what the grounds refer (level 3, R2b — *rules-mirror v1*, `decideAsAgent`).
- * `asset_policies_referral_check` says the same.
+ * *agent* decides first what the grounds refer (level 3, R2b — *rules-mirror v1*, `decideAsAgent`) — never what the
+ * issuer's requirement referred, which is a person's at every level (R2b's addendum 3, A).
+ * `asset_policies_referral_check` says the same of the four.
  */
 export const REFERRAL_SETTINGS = ["every", "offering", "grounds", "agent"] as const;
 export type ReferralSetting = (typeof REFERRAL_SETTINGS)[number];
@@ -10669,7 +10701,7 @@ export async function policyReport(
     const referral = referralOfVersion.get(version);
     if (!referral) throw new AssetPolicyMissing(scope.assetId);
     // A ROW FROM BEFORE R2a: the offering's requirement referred it, or nothing held — as v1 says, from the row's outcome.
-    const grounds = row.policyVersion === null ? (row.outcome === "referred" ? (["offering"] as const) : []) : referralCausesOf(row.grounds);
+    const grounds = causesOfRow(row);
     const record: ReferralRecord = { setting: row.policyVersion === null ? "offering" : referral.setting, grounds, version, threshold: referral.threshold, sample: referral.sample, exponent };
     const decided = settlement ? decisionOf.get(settlement.id) : undefined;
     const holdRows = settlement ? facts.holds.filter((hold) => hold.settlementId === settlement.id) : [];

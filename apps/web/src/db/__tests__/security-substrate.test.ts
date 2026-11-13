@@ -249,6 +249,8 @@ describe("security substrate", () => {
         // R2b (0071): an agent holds no seat, and names itself — exactly on its own row.
         "decisions.decisions_agent_holds_no_seat: CHECK (((author_kind <> 'agent'::text) OR ((seat_id IS NULL) AND (user_id IS NULL))))",
         "decisions.decisions_agent_names_itself: CHECK (((author_kind = 'agent'::text) = (agent IS NOT NULL)))",
+        // R2b's addendum 3, C (the review's N3): an agent's name is not empty.
+        "decisions.decisions_agent_not_blank: CHECK (((agent IS NULL) OR (btrim(agent) <> ''::text)))",
         "decisions.decisions_author_kind_check: CHECK ((author_kind = ANY (ARRAY['person'::text, 'rule_engine'::text, 'agent'::text])))",
         "decisions.decisions_person_names_its_seat: CHECK (((author_kind <> 'person'::text) OR ((seat_id IS NOT NULL) AND (user_id IS NOT NULL))))",
         "decisions.decisions_seat_with_its_person: CHECK (((seat_id IS NULL) = (user_id IS NULL)))",
@@ -311,6 +313,9 @@ describe("security substrate", () => {
         [HANDS],
       );
       expect(rows.map((r) => r.def)).toEqual([
+        // R2b's addendum 3, C (the review's N3): an agent's hand is a decision, and its name is not empty.
+        "chain_mediation_hands_agent_is_a_decision: CHECK (((agent IS NULL) OR (kind = 'decision'::text)))",
+        "chain_mediation_hands_agent_not_blank: CHECK (((agent IS NULL) OR (btrim(agent) <> ''::text)))",
         "chain_mediation_hands_datum_matches_kind: CHECK ((((kind = 'hold'::text) AND (until IS NOT NULL) AND (verdict_id IS NULL)) OR ((kind = 'decision'::text) AND (verdict_id IS NOT NULL) AND (until IS NULL))))",
         "chain_mediation_hands_kind_check: CHECK ((kind = ANY (ARRAY['hold'::text, 'decision'::text])))",
         // R2b (0071): whose hand — a person's seat and person, or an agent's name, never both and never neither.
@@ -1280,6 +1285,34 @@ describe("security substrate", () => {
       await rolledBack(async (client) => {
         const f = await seedDesk(client, "hand-seat-only");
         await expect(handOf(client, f, { agent: null, seatId: f.seatId, userId: null })).rejects.toThrow(/chain_mediation_hands_whose/);
+      });
+    });
+
+    /**
+     * R2b's ADDENDUM 3, C (the review's N3) — TWO CHECKS MORE, each by a row that violates it and nothing else: an
+     * agent's hand is a decision (a hold of the agent's, honest in every other column); an agent's name is not empty,
+     * on its decision and on its hand (whitespace, which `agent is not null` and *whose hand* both admit).
+     */
+    it("R2b (0071, addendum 3): REFUSES an agent's hold — an agent's hand is a decision", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "hand-agent-hold");
+        await expect(
+          client.query(
+            `insert into chain_mediation_hands (tenant_id, settlement_id, kind, until, agent) values ($1, $2, 'hold', now() + interval '1 hour', $3)`,
+            [f.tenantId, f.settlementId, AGENT],
+          ),
+        ).rejects.toThrow(/chain_mediation_hands_agent_is_a_decision/);
+      });
+    });
+
+    it("R2b (0071, addendum 3): REFUSES a blank name — on an agent's decision and on an agent's hand", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "agent-blank");
+        await expect(byTheAgent(client, f, { agent: "  ", seatId: null, userId: null })).rejects.toThrow(/decisions_agent_not_blank/);
+      });
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "hand-agent-blank");
+        await expect(handOf(client, f, { agent: "", seatId: null, userId: null })).rejects.toThrow(/chain_mediation_hands_agent_not_blank/);
       });
     });
 

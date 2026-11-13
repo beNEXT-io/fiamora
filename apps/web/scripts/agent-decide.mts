@@ -14,8 +14,10 @@
  * the rules' second run: it AFFIRMS what the settlement-time run allows and
  * REFUSES what it refuses — so it is never looser than the rules and the
  * ratchet can never close on it — and it LEAVES to a mediator any case a person
- * has touched. Its decisions are recorded as the agent's, by name and version,
- * and sign through the same `mediate` raise as a person's.
+ * has touched, and every case the issuer's requirement referred: the issuer has
+ * the floor, and a person decides there at every level (R2b's addendum 3, A).
+ * Its decisions are recorded as the agent's, by name and version, and sign
+ * through the same `mediate` raise as a person's.
  *
  * # What it reads, and what it never does
  *
@@ -23,8 +25,9 @@
  * as `platform-affirm.mts` does, because the tenant is what it is learning —
  * and then nothing but `platform`'s own door: `agentCasesOf` and
  * `decideAsAgent`. It never holds a seat or a key (F-1's eighth point), never
- * decides a cleared case (the engine's), never takes a held one, never decides
- * twice, and never judges by anything but the rules. The real agent — what it
+ * decides a cleared case (the engine's), never takes a held one or one the
+ * issuer's requirement referred, never decides twice, and never judges by
+ * anything but the rules. The real agent — what it
  * reads, how it reasons — is out of M3 (the charter's §14).
  *
  * # Its words
@@ -34,6 +37,7 @@
  *   <settlement> · affirmed — the rules allowed at settlement time
  *   <settlement> · refused — the rules refused at settlement time (<codes>)
  *   <settlement> · left — a person has it (held by <name> until <clock>)
+ *   <settlement> · left — the issuer requires a mediator on this offering — a person decides
  *   <settlement> · left — <the refusal>
  *   decided N, left M, over K assets at level 3
  *

@@ -314,8 +314,9 @@ const R2A = (() => {
   };
 })();
 /**
- * R2b'S WORDS — the dial's fourth setting, the agent by name and as a decider, its reason's words, the refusal it leaves a
- * held case with, the report's count — read from their homes (rule 30), so a word changed there is a word changed here.
+ * R2b'S WORDS — the dial's fourth setting, the agent by name and as a decider, its reason's words, the refusals it leaves a
+ * held case and the issuer's floor with, the report's count — read from their homes (rule 30), so a word changed there is
+ * a word changed here.
  */
 const R2B = (() => {
   const words = "../src/app/o/_components/words.ts";
@@ -328,6 +329,8 @@ const R2B = (() => {
     byAgent: `${sentenceFrom(platform, /return `([^`$]+)\$\{agent\}`;/)}${agent}`,
     rulesAllowed: sentenceFrom(words, /^ {2}DECISION_RULES_ALLOWED: "([^"]+)",$/m),
     touched: sentenceFrom(platform, /^ {2}touched: "([^"]+)",$/m),
+    // THE ISSUER'S FLOOR IS A PERSON'S (addendum 3, A): the refusal the agent leaves such a case with.
+    floor: sentenceFrom(platform, /^ {2}floor: "([^"]+)",$/m),
     decidedByAgent: sentenceFrom(words, /^ {2}decidedByAgent: "([^"]+)",$/m),
   };
 })();
@@ -4247,17 +4250,19 @@ try {
     assertNoServerErrors(r2aCursor, "the R2a dial section");
   }
 
-  // ─── SPEC-0005 R2b — the agent as an author: level 3 through the page, a referred case decided by the agent, a held one left ───
+  // ─── SPEC-0005 R2b — the agent as an author: level 3 through the page, a referred case decided by the agent, a held one left, the issuer's floor a person's ───
   //
   // ON THIS RUN'S ASSET, AFTER R2a'S DIAL AND BEFORE W4 — so the dial's version is v3, as the order reads it: level 3
   // turned through the policy page's own form, its banner and the Policy card's top row v3 / in force; two orders on the
-  // run's first tranche above 50 units, each referred above 50 units under v3, their settlements planted as the gateway
-  // would write them (no gateway runs in a deterministic smoke); the second HELD first by the smoke's mediator through its
-  // own page; then the fixture's agent, `pnpm agent:decide <slug>`, run as a child process with the names this run
-  // already holds — its line for the first, affirmed, the rules allowed; for the held one, left, a person has it; the
-  // case card, the Settlements tab's cell, the report's count and its file's row in the agent's words, read from the row;
-  // and the `mediate` job queued under the agent's verdict. It ends there (addendum 1, C: the operator's close is
-  // carried). Every check asks the markup a person sees (gate chore 3).
+  // run's first tranche above 50 units, each referred above 50 units under v3, and one on W1's reviewed tranche, which
+  // requires a mediator, referred by that requirement alone — their settlements planted as the gateway would write them
+  // (no gateway runs in a deterministic smoke); the second HELD first by the smoke's mediator through its own page; then
+  // the fixture's agent, `pnpm agent:decide <slug>`, run as a child process with the names this run already holds — its
+  // line for the first, affirmed, the rules allowed; for the held one, left, a person has it; for the floor's, left, the
+  // issuer requires a mediator (addendum 3, A), nothing written on it — and the smoke's mediator then decides it through
+  // its own page, as the founder's walk does; the case card, the Settlements tab's cell, the report's count and its
+  // file's row in the agent's words, read from the row; and the `mediate` job queued under the agent's verdict. It ends
+  // there (addendum 1, C: the operator's close is carried). Every check asks the markup a person sees (gate chore 3).
   if (smokeChainAsset) {
     const r2bCursor = output.length;
     const seatsUrl = `${assetUrl}/seats`;
@@ -4322,6 +4327,29 @@ try {
     );
     log(`70 and 80 units referred above 50 under v3 — each the agent's to meet (R2b)`);
 
+    // 2b · THE ISSUER'S FLOOR (addendum 3, A): 40 units on W1's reviewed tranche, which requires a mediator — under the
+    // threshold and not first-time, so the requirement alone refers it under v3; its settlement planted the same way.
+    assert(w1Reviewed, "W1's reviewed tranche is not known to R2b's section");
+    const reviewedPage = await (await fetch(`${ORIGIN}${investAt}`, { headers: { cookie: inviteSession } })).text();
+    assertActionsUnbound(reviewedPage, investAt);
+    const onReviewed = await submitForm(reviewedPage, inviteSession, { tokens: "40" }, investAt, { near: `name="offeringId" value="${w1Reviewed}"` });
+    assert(onReviewed.location === `${investAt}?msg=order_accepted`, `the order of 40 on the reviewed tranche did not land on the accepted banner: ${onReviewed.location}`);
+    const [floorOrder] = await sql(
+      `select o.id, o.tenant_id, r.outcome, r.grounds
+         from orders o join referrals r on r.order_id = o.id
+        where o.offering_id = $1 and o.status = 'accepted' and r.policy_version = 3`,
+      [w1Reviewed],
+    );
+    assert(
+      floorOrder?.outcome === "referred" && JSON.stringify(floorOrder.grounds) === JSON.stringify(["offering"]),
+      `the order of 40 on the reviewed tranche was not referred by the offering's requirement alone under v3: ${JSON.stringify(floorOrder)}`,
+    );
+    const [floors] = await sql(
+      `insert into chain_settlements (tenant_id, origin, order_id, domain_state, chain_asset_id) values ($1, 'platform', $2, 'pending', $3) returning id`,
+      [floorOrder.tenant_id, floorOrder.id, smokeChainAsset.id],
+    );
+    log("40 units on the tranche that requires a mediator referred under v3 by the requirement alone — the issuer's floor (R2b, addendum 3, A)");
+
     // 3 · THE SECOND HELD FIRST, by the smoke's mediator through the case's own hold page: a person has it.
     const heldCaseUrl = `${assetUrl}/cases/${persons.id}`;
     const holdUrl = `${heldCaseUrl}/hold`;
@@ -4347,8 +4375,32 @@ try {
     assert(agentLines.includes(affirmedLine), `the agent's run does not say ${affirmedLine}:\n${agentRun.out}`);
     const leftLine = new RegExp(`^${persons.id} · left — ${literally(R2B.touched)} \\(held by .+ until \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC\\)$`);
     assert(agentLines.some((line) => leftLine.test(line)), `the agent's run does not leave the held case to its person:\n${agentRun.out}`);
+    const floorLine = `${floors.id} · left — ${R2B.floor}`;
+    assert(agentLines.includes(floorLine), `the agent's run does not leave the floor's case to a person — ${floorLine}:\n${agentRun.out}`);
     assert(agentLines.some((line) => /^decided \d+, left \d+, over 1 assets at level 3$/.test(line)), `the agent's run has no closing line:\n${agentRun.out}`);
-    log(`pnpm agent:decide ${tenantSlug}: ${affirmedLine}; the held case left — ${R2B.touched} (R2b)`);
+    // NOTHING WRITTEN ON THE FLOOR'S CASE — no decision, no job, and no second run: the agent made no verdict on it.
+    const [{ decisions: floorDecisions, jobs: floorJobs, judged: floorJudged }] = await sql(
+      `select (select count(*) from decisions where settlement_id = $1)::int as decisions,
+              (select count(*) from chain_jobs where settlement_id = $1)::int as jobs,
+              (select count(*) from verdicts where reference = 'settlement.judged:' || $1::text)::int as judged`,
+      [floors.id],
+    );
+    assert(floorDecisions === 0 && floorJobs === 0 && floorJudged === 0, `the agent wrote on the floor's case: ${floorDecisions} decisions, ${floorJobs} jobs, ${floorJudged} second runs`);
+    log(`pnpm agent:decide ${tenantSlug}: ${affirmedLine}; the held case left — ${R2B.touched}; the floor's left — ${R2B.floor}, nothing written on it (R2b)`);
+
+    // 4b · A PERSON DECIDES THE FLOOR'S CASE — the smoke's mediator, through the case's own affirm page (the founder's walk).
+    const floorCaseUrl = `${assetUrl}/cases/${floors.id}`;
+    const floorFile = await readPage(floorCaseUrl);
+    assert(says(floorFile, `referred: ${R2A.offeringRequires} · policy v3`), `the floor's case file does not say referred: ${R2A.offeringRequires} · policy v3`);
+    const floorAffirmUrl = `${floorCaseUrl}/affirm`;
+    assert(floorFile.includes(`href="${floorAffirmUrl}"`), "the floor's case file offers no affirm — a person cannot decide what the agent left");
+    const personAffirmed = await submitForm(await readPage(floorAffirmUrl), cookie, { reasonCode: "DECISION_REVIEWED_NO_CONCERN" }, floorAffirmUrl, {
+      near: 'name="act" value="affirm"',
+    });
+    assert(personAffirmed.location === `${floorCaseUrl}?msg=affirmed`, `affirming the floor's case redirected to ${personAffirmed.location}`);
+    const [personsDecision] = await sql(`select author_kind, agent, seat_id from decisions where settlement_id = $1`, [floors.id]);
+    assert(personsDecision?.author_kind === "person" && personsDecision.agent === null && personsDecision.seat_id !== null, `the floor's case was not decided by a person: ${JSON.stringify(personsDecision)}`);
+    log("the floor's case decided by a person — the smoke's mediator, through its affirm page, under the mediator seat (R2b, addendum 3, A)");
 
     // 5 · THE AGENT'S WORDS, FROM THE ROW: the case card, the Settlements tab's cell, the report and its file.
     const byAgent = `affirmed by ${R2B.byAgent} · ${R2B.rulesAllowed}`;
@@ -4357,10 +4409,13 @@ try {
     const tabCell = `referred: ${above50} · policy v3 — ${byAgent}`;
     assert(says(await readPage(`${assetUrl}?tab=settlements`), tabCell), `the Settlements tab does not say ${tabCell}`);
     const report = await readPage(reportUrl);
-    assert(says(report, "2 subscriptions under policy v3 in "), "the report's sentence does not count the two subscriptions under v3");
-    assert(says(report, `: 0 cleared by the rules, 2 referred to a person — 1 ${R2B.decidedByAgent}, 1 still open`), "the report's sentence does not say the agent decided one and one is open");
+    assert(says(report, "3 subscriptions under policy v3 in "), "the report's sentence does not count the three subscriptions under v3");
+    // WHERE AN AGENT DECIDED, *referred* STANDS ALONE (addendum 3, B): not every case went to a person.
+    const howTheyStood = `: 0 cleared by the rules, 3 referred — 1 affirmed, 1 ${R2B.decidedByAgent}, 1 still open`;
+    assert(says(report, howTheyStood), `the report's sentence does not say ${howTheyStood}`);
     const countedOnce = (word) => new RegExp(`${literally(asMarkup(word))}(?:<!-- -->)? <span class="font-semibold">1</span>`).test(markupOf(report));
     assert(countedOnce(R2B.decidedByAgent), `the report's card does not count ${R2B.decidedByAgent} 1`);
+    assert(countedOnce(R2A.offeringRequires), `the report's card by ground does not count ${R2A.offeringRequires} once`);
     const csv = await fetch(`${ORIGIN}${policyUrl}/report.csv?version=3&period=all`, { headers: { cookie } });
     assert(csv.status === 200, `the report's file answered ${csv.status}`);
     const fileLines = (await csv.text()).trimEnd().split("\r\n");

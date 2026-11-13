@@ -550,9 +550,10 @@ export const REFERRAL_WORDS = {
     every: { strong: "Level 0 · A person decides", rest: " — every subscription is decided by a mediator" },
     offering: { strong: "Level 1 · The offering decides", rest: " — a subscription goes to a mediator only where its offering requires one · the default" },
     grounds: { strong: "Level 2 · Conditions decide", rest: " — those, and any subscription where a ticked condition holds:" },
+    // R2b's ADDENDUM 3, B — THE FOUNDER'S WORDS: the agent decides what a condition refers; the issuer's floor is a person's.
     agent: {
       strong: "Level 3 · An agent decides",
-      rest: " — level 2's subscriptions, decided first by an agent; what it will not decide goes to a mediator",
+      rest: " — a subscription where a ticked condition holds is decided first by an agent; what it will not decide goes to a mediator, and so does every subscription on an offering that requires one",
     },
   } satisfies Record<ReferralSetting, { strong: string; rest: string }>,
   /** The conditions that carry no number, as the head, the cell and the queue name them. */
@@ -729,7 +730,9 @@ export function spanWords(ms: number): string {
  * THE REPORT'S SENTENCE, FIRST (stop 5 (b); addendum 1, D): *38 subscriptions under policy v3 in November 2026: 29
  * cleared by the rules, 9 referred to a person — 7 affirmed, 1 refused, 1 still open · median time in queue 1 h 42 m,
  * the longest 2 d 4 h · 3 holds, 2 d 11 h held in all.* — the cleared a person took counted apart (*29 cleared — 28 by
- * the rules, 1 taken by a person*); the forms for none and one as `count` writes them.
+ * the rules, 1 taken by a person*); the forms for none and one as `count` writes them. WHERE AN AGENT DECIDED A CASE,
+ * *referred* stands alone — *2 referred — 1 decided by an agent, 1 still open* — since not every case went to a
+ * person; *referred to a person* stays wherever no agent decided (R2b's addendum 3, B; the review's N4).
  */
 export function reportSentence(figures: PolicyReportFigures, version: number | null, period: ReportPeriod): string {
   const under = version === null ? POLICY_REPORT_WORDS.allVersions : `policy v${version}`;
@@ -747,7 +750,7 @@ export function reportSentence(figures: PolicyReportFigures, version: number | n
     r.ended > 0 ? `${num(r.ended)} ${POLICY_REPORT_WORDS.endedOnChain}` : null,
     r.open > 0 ? `${num(r.open)} still open` : null,
   ].filter((part): part is string => part !== null);
-  const referred = r.all === 0 ? "none referred to a person" : `${num(r.all)} referred to a person — ${how.join(", ")}`;
+  const referred = r.all === 0 ? "none referred to a person" : `${num(r.all)} ${r.byAgent > 0 ? "referred" : "referred to a person"} — ${how.join(", ")}`;
   const queue = figures.queue ? ` · median time in queue ${spanWords(figures.queue.medianMs)}, the longest ${spanWords(figures.queue.longest.ms)}` : "";
   const h = figures.holds;
   const holdsPart = h.count === 0 ? count(0, "hold") : `${count(h.count, "hold")}, ${spanWords(h.heldMs)} held in all`;

@@ -3105,9 +3105,10 @@ describe("R2a — the referral's words, by name: the four settings, the grounds,
       every: { strong: "Level 0 · A person decides", rest: " — every subscription is decided by a mediator" },
       offering: { strong: "Level 1 · The offering decides", rest: " — a subscription goes to a mediator only where its offering requires one · the default" },
       grounds: { strong: "Level 2 · Conditions decide", rest: " — those, and any subscription where a ticked condition holds:" },
+      // R2b's addendum 3, B — the founder's words: the issuer's floor goes to a mediator at level 3 too.
       agent: {
         strong: "Level 3 · An agent decides",
-        rest: " — level 2's subscriptions, decided first by an agent; what it will not decide goes to a mediator",
+        rest: " — a subscription where a ticked condition holds is decided first by an agent; what it will not decide goes to a mediator, and so does every subscription on an offering that requires one",
       },
     });
   });
