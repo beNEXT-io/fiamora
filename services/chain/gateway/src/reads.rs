@@ -303,13 +303,18 @@ impl ChainReads for LiveReads<'_> {
         Ok(state.map(|s| s.encode()))
     }
 
+    /// The chain stores the count as `Compact<u32>`, and since codegen 3.9.1
+    /// the generated accessor keeps the wrapper (chain chore 8): unwrapped here,
+    /// so the trait still answers a plain `u32`.
     async fn settlement_leg_count(&self, reference: &[u8; 32]) -> Result<Option<u32>> {
-        self.api
+        let count = self
+            .api
             .query_at(self.hash)
             .confidential_assets()
             .settlement_leg_count(Self::chain_ref(reference)?)
             .await
-            .context("read SettlementLegCount")
+            .context("read SettlementLegCount")?;
+        Ok(count.map(|count| count.0))
     }
 
     async fn settlement_leg(&self, reference: &[u8; 32], leg_id: u8) -> Result<Option<Vec<u8>>> {

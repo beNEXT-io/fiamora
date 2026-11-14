@@ -94,7 +94,7 @@ polymesh-api-codegen-macro = { version = "3.8", features = ["v14"] }
 # has to be completed. `polymesh-api`'s own `serde` feature enables exactly these
 # three together; enabling one or two produces eight unsatisfied bounds, which is
 # how this was found.
-polymesh-api-client = { version = "3.12", default-features = false, features = ["polymesh_v8", "type_info", "std"] }
+polymesh-api-client = { version = "3.15.1", default-features = false, features = ["polymesh_v8", "type_info", "std"] }
 # What the GENERATED module needs in scope. These are not our choices — they are
 # polymesh-api's own dependency list, and the generated code names them directly.
 async-trait = "0.1"

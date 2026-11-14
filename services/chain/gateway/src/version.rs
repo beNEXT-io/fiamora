@@ -72,6 +72,11 @@ mod tests {
     /// one Polymesh v8.2.0's `Cargo.lock` holds at develop 5a69307. A fork that
     /// moved is red here rather than `InvalidProof` on a walk; a repository that
     /// vanished from the lock (a patch entry dropped) is red too.
+    ///
+    /// AND THE CLIENT WITH ITS CODEGEN (chain chore 8). Each must resolve to
+    /// exactly the version written below, by the rule above: a deliberate bump
+    /// edits one line here, and one that was not fails. Each message says what
+    /// returns below it.
     #[test]
     fn the_lockfile_resolves_the_constellation_the_verifier_was_built_with() {
         use std::collections::{BTreeMap, BTreeSet};
@@ -119,6 +124,47 @@ mod tests {
                 "{repository} must resolve to {revision} alone in {path} — the revision Polymesh \
                  v8.2.0's own Cargo.lock holds; a moved branch builds a prover the verifier \
                  rejects with InvalidProof (C59)"
+            );
+        }
+
+        const CLIENT: [(&str, &str, &str); 2] = [
+            (
+                "polymesh-api-client",
+                "3.15.1",
+                "below 3.15.1 the client signs every extrinsic as mortal against the BEST block, \
+                 so an extrinsic dies when the chain replaces its tip — three of the walk's first \
+                 ten on 14 November 2026 were accepted by the pool and never included",
+            ),
+            (
+                "polymesh-api-codegen",
+                "3.9.1",
+                "below 3.9.1 the codegen drops the Compact wrapper on storage values, so \
+                 SettlementLegCount, which the chain stores as Compact<u32>, is generated as a \
+                 bare u32 and every live read of it fails with \"Not enough data to fill buffer\"",
+            ),
+        ];
+        let mut versions: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut name = None;
+        for line in lock.lines() {
+            if let Some(n) = line
+                .strip_prefix("name = \"")
+                .and_then(|s| s.strip_suffix('"'))
+            {
+                name = Some(n);
+            } else if let Some(v) = line
+                .strip_prefix("version = \"")
+                .and_then(|s| s.strip_suffix('"'))
+            {
+                if let Some(n) = name.take() {
+                    versions.entry(n).or_default().insert(v);
+                }
+            }
+        }
+        for (package, version, below) in CLIENT {
+            assert_eq!(
+                versions.get(package),
+                Some(&BTreeSet::from([version])),
+                "{package} must resolve to {version} alone in {path}: {below} (chain chore 8)"
             );
         }
     }
