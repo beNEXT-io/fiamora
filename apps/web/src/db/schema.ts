@@ -2500,6 +2500,10 @@ export const chainJobs = pgTable(
  * yields to a hand of either kind, lapsed or not (ruling 9.3). A laid hand is
  * final: the engine never resumes a settlement a person has taken.
  *
+ * AN AGENT'S HAND IS THE AGENT'S (R2b): an agent's decision lays a hand as a
+ * person's does, naming the agent by name and version and no seat or person —
+ * an agent holds no seat. The engine reads no author: a hand is a hand.
+ *
  * NEVER REVISED. The app holds SELECT and INSERT, the chain role SELECT alone,
  * and nobody holds UPDATE or DELETE: a hold that lapses is still a hand, and a
  * person's later decision is a second row beside it, not an edit of the first.
@@ -2525,10 +2529,11 @@ export const chainMediationHands = pgTable(
     verdictId: uuid("verdict_id"),
     /** When a hold lapses — a hold's datum, null on a decision. A lapsed hold is still a hand. */
     until: timestamp("until", { withTimezone: true }),
-    seatId: uuid("seat_id").notNull(),
-    userId: uuid("user_id")
-      .notNull()
-      .references(() => users.id),
+    /** A person's hand: the seat they acted under and the person — both, or (an agent's hand) neither. */
+    seatId: uuid("seat_id"),
+    userId: uuid("user_id").references(() => users.id),
+    /** AN AGENT'S HAND (R2b): the agent by name and version, as its decision row names it — no seat, no person. */
+    agent: text("agent"),
     laidAt: timestamp("laid_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -2559,6 +2564,18 @@ export const chainMediationHands = pgTable(
       "chain_mediation_hands_datum_matches_kind",
       sql`(${t.kind} = 'hold' and ${t.until} is not null and ${t.verdictId} is null) or (${t.kind} = 'decision' and ${t.verdictId} is not null and ${t.until} is null)`,
     ),
+    /**
+     * WHOSE HAND (R2b): a person's — the seat and the person, no agent — or an agent's — the agent, no seat and no
+     * person. The seat key above is MATCH SIMPLE and admits the agent's nulls; this says they come together.
+     */
+    check(
+      "chain_mediation_hands_whose",
+      sql`(${t.seatId} is not null and ${t.userId} is not null and ${t.agent} is null) or (${t.seatId} is null and ${t.userId} is null and ${t.agent} is not null)`,
+    ),
+    /** AN AGENT'S HAND IS A DECISION (R2b's addendum 3, C — the review's N3): an agent decides or leaves a case; it never holds one. */
+    check("chain_mediation_hands_agent_is_a_decision", sql`${t.agent} is null or ${t.kind} = 'decision'`),
+    /** AN AGENT'S NAME IS NOT EMPTY (the same): blank is no author. */
+    check("chain_mediation_hands_agent_not_blank", sql`${t.agent} is null or btrim(${t.agent}) <> ''`),
   ],
 );
 
@@ -3193,11 +3210,20 @@ export const decisions = pgTable(
      * no row at all.
      */
     verdictAllowed: boolean("verdict_allowed").notNull(),
-    /** D-8's authorship: a person in W1; the rules engine and the agent hold their places (R2). */
+    /**
+     * D-8's authorship: a person (W1) or an agent (R2b). `rule_engine` keeps its place with no writer: R2a names the
+     * rules on a cleared case without a row (the engine's affirmation lands under the order's own verdict), so no
+     * decision row is ever the rules'.
+     */
     authorKind: text("author_kind", { enum: ["person", "rule_engine", "agent"] }).notNull(),
     /** The seat the person acted under, read live at the act. */
     seatId: uuid("seat_id"),
     userId: uuid("user_id").references(() => users.id),
+    /**
+     * THE AGENT, BY NAME AND VERSION, in one column (R2b, ruling 3.5): *rules-mirror v1*. Set exactly on an agent's
+     * row, and an agent's row names no seat and no person — an agent holds no seat and no key (F-1's eighth point).
+     */
+    agent: text("agent"),
     act: text("act", { enum: ["affirm", "refuse"] }).notNull(),
     /** A decision code, compliance's vocabulary (`DECISION_REASON_CODES`). */
     reasonCode: text("reason_code").notNull(),
@@ -3227,15 +3253,21 @@ export const decisions = pgTable(
     check("decisions_author_kind_check", sql`${t.authorKind} in ('person', 'rule_engine', 'agent')`),
     check("decisions_act_check", sql`${t.act} in ('affirm', 'refuse')`),
     check("decisions_act_matches_verdict", sql`(${t.act} = 'affirm') = ${t.verdictAllowed}`),
-    /** A person's decision names the seat and the person; the other kinds' shape is R2's to rule. */
+    /** A person's decision names the seat and the person. */
     check("decisions_person_names_its_seat", sql`${t.authorKind} <> 'person' or (${t.seatId} is not null and ${t.userId} is not null)`),
     /**
      * A SEAT ON A ROW IS ALWAYS THAT ROW'S PERSON'S (addendum 4, #1). The seat
      * key above is MATCH SIMPLE: with `user_id` null it checks nothing, so an
      * author that is no person could name another tenant's seat, or none. Such
-     * an author names neither, until R2 rules its shape and amends this.
+     * an author names neither — R2b's two CHECKs below say so of the agent.
      */
     check("decisions_seat_with_its_person", sql`(${t.seatId} is null) = (${t.userId} is null)`),
+    /** R2b: AN AGENT NAMES ITSELF — the agent column set exactly on an agent's row. */
+    check("decisions_agent_names_itself", sql`(${t.authorKind} = 'agent') = (${t.agent} is not null)`),
+    /** R2b: AN AGENT HOLDS NO SEAT — its row names no seat and no person. */
+    check("decisions_agent_holds_no_seat", sql`${t.authorKind} <> 'agent' or (${t.seatId} is null and ${t.userId} is null)`),
+    /** R2b: AN AGENT'S NAME IS NOT EMPTY (its addendum 3, C — the review's N3): blank is no author. */
+    check("decisions_agent_not_blank", sql`${t.agent} is null or btrim(${t.agent}) <> ''`),
   ],
 );
 

@@ -751,10 +751,30 @@ export interface MediateJobRead {
  * act tells the engine, and all it tells it. A hold carries its `until`; a
  * decision the verdict the person recorded. The seat and the person ride the
  * seat's key, as a hold's and a decision's do.
+ *
+ * AND AN AGENT'S (R2b): a decision only — an agent never holds — naming the
+ * agent by name and version, and no seat or person: an agent holds no seat.
  */
 export type MediationHand =
   | { readonly kind: "hold"; readonly until: Date; readonly seatId: string; readonly userId: string }
-  | { readonly kind: "decision"; readonly verdictId: string; readonly seatId: string; readonly userId: string };
+  | { readonly kind: "decision"; readonly verdictId: string; readonly seatId: string; readonly userId: string }
+  | { readonly kind: "decision"; readonly verdictId: string; readonly agent: string };
+
+/**
+ * A HAND AS ITS ROW STANDS (R2b) — what `ChainSeam.handsOn` reports of one settlement: whose (a person, or an agent
+ * by name), its kind and datum, and when it was laid. A report of the table, never a judgment: whether a hand keeps an
+ * author off a case is `platform`'s rule.
+ */
+export interface HandView {
+  readonly kind: "hold" | "decision";
+  readonly until: Date | null;
+  readonly verdictId: string | null;
+  /** The person who laid it — null on an agent's hand. */
+  readonly userId: string | null;
+  /** The agent, by name and version — null on a person's hand. */
+  readonly agent: string | null;
+  readonly laidAt: Date;
+}
 
 /** A hand laid — its row's id — or the seam's refusal: `UnknownSettlement`, `EngineMediating`. */
 export type LaidHand = { readonly outcome: "laid"; readonly handId: string } | Refusal;

@@ -246,6 +246,11 @@ describe("security substrate", () => {
       expect(rows.map((r) => r.def)).toEqual([
         "decisions.decisions_act_check: CHECK ((act = ANY (ARRAY['affirm'::text, 'refuse'::text])))",
         "decisions.decisions_act_matches_verdict: CHECK (((act = 'affirm'::text) = verdict_allowed))",
+        // R2b (0071): an agent holds no seat, and names itself — exactly on its own row.
+        "decisions.decisions_agent_holds_no_seat: CHECK (((author_kind <> 'agent'::text) OR ((seat_id IS NULL) AND (user_id IS NULL))))",
+        "decisions.decisions_agent_names_itself: CHECK (((author_kind = 'agent'::text) = (agent IS NOT NULL)))",
+        // R2b's addendum 3, C (the review's N3): an agent's name is not empty.
+        "decisions.decisions_agent_not_blank: CHECK (((agent IS NULL) OR (btrim(agent) <> ''::text)))",
         "decisions.decisions_author_kind_check: CHECK ((author_kind = ANY (ARRAY['person'::text, 'rule_engine'::text, 'agent'::text])))",
         "decisions.decisions_person_names_its_seat: CHECK (((author_kind <> 'person'::text) OR ((seat_id IS NOT NULL) AND (user_id IS NOT NULL))))",
         "decisions.decisions_seat_with_its_person: CHECK (((seat_id IS NULL) = (user_id IS NULL)))",
@@ -308,8 +313,13 @@ describe("security substrate", () => {
         [HANDS],
       );
       expect(rows.map((r) => r.def)).toEqual([
+        // R2b's addendum 3, C (the review's N3): an agent's hand is a decision, and its name is not empty.
+        "chain_mediation_hands_agent_is_a_decision: CHECK (((agent IS NULL) OR (kind = 'decision'::text)))",
+        "chain_mediation_hands_agent_not_blank: CHECK (((agent IS NULL) OR (btrim(agent) <> ''::text)))",
         "chain_mediation_hands_datum_matches_kind: CHECK ((((kind = 'hold'::text) AND (until IS NOT NULL) AND (verdict_id IS NULL)) OR ((kind = 'decision'::text) AND (verdict_id IS NOT NULL) AND (until IS NULL))))",
         "chain_mediation_hands_kind_check: CHECK ((kind = ANY (ARRAY['hold'::text, 'decision'::text])))",
+        // R2b (0071): whose hand — a person's seat and person, or an agent's name, never both and never neither.
+        "chain_mediation_hands_whose: CHECK ((((seat_id IS NOT NULL) AND (user_id IS NOT NULL) AND (agent IS NULL)) OR ((seat_id IS NULL) AND (user_id IS NULL) AND (agent IS NOT NULL))))",
       ]);
     });
   });
@@ -1219,6 +1229,105 @@ describe("security substrate", () => {
       });
     });
 
+    /**
+     * SPEC-0005 R2b (0071) — THE AGENT'S SHAPE, BY EXAMPLE: an agent names itself and holds no seat, on its decision's
+     * row and on its hand. Each CHECK by a row that violates it, the honest row beside it admitted (rule 20: the pair
+     * that diverges most — the same insert, one column apart).
+     */
+    const byTheAgent = (client: PoolClient, f: Desk, cols: { agent: string | null; seatId: string | null; userId: string | null; kind?: string }) =>
+      client.query(
+        `insert into decisions (tenant_id, settlement_id, verdict_id, verdict_allowed, author_kind, seat_id, user_id, agent, act, reason_code)
+         values ($1, $2, $3, false, $4, $5, $6, $7, 'refuse', 'DECISION_RULES_REFUSED')`,
+        [f.tenantId, f.settlementId, f.refusing, cols.kind ?? "agent", cols.seatId, cols.userId, cols.agent],
+      );
+    const handOf = (client: PoolClient, f: Desk, cols: { agent: string | null; seatId: string | null; userId: string | null }) =>
+      client.query(
+        `insert into chain_mediation_hands (tenant_id, settlement_id, kind, verdict_id, seat_id, user_id, agent)
+         values ($1, $2, 'decision', $3, $4, $5, $6)`,
+        [f.tenantId, f.settlementId, f.refusing, cols.seatId, cols.userId, cols.agent],
+      );
+    const AGENT = "rules-mirror v1";
+
+    it("R2b (0071): REFUSES an agent's decision naming a seat and its person — an agent holds no seat", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "agent-seated");
+        await expect(byTheAgent(client, f, { agent: AGENT, seatId: f.seatId, userId: f.mediator })).rejects.toThrow(/decisions_agent_holds_no_seat/);
+      });
+    });
+
+    it("R2b (0071): REFUSES an agent's decision that names no agent, and a person's that names one — the agent names itself", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "agent-nameless");
+        await expect(byTheAgent(client, f, { agent: null, seatId: null, userId: null })).rejects.toThrow(/decisions_agent_names_itself/);
+      });
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "person-with-agent");
+        await expect(byTheAgent(client, f, { kind: "person", agent: AGENT, seatId: f.seatId, userId: f.mediator })).rejects.toThrow(
+          /decisions_agent_names_itself/,
+        );
+      });
+    });
+
+    it("R2b (0071): REFUSES an agent's hand with a seat, a hand naming nobody, an agent's hand naming a person — whose hand", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "hand-agent-seated");
+        await expect(handOf(client, f, { agent: AGENT, seatId: f.seatId, userId: f.mediator })).rejects.toThrow(/chain_mediation_hands_whose/);
+      });
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "hand-nobody");
+        await expect(handOf(client, f, { agent: null, seatId: null, userId: null })).rejects.toThrow(/chain_mediation_hands_whose/);
+      });
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "hand-agent-person");
+        await expect(handOf(client, f, { agent: AGENT, seatId: null, userId: f.mediator })).rejects.toThrow(/chain_mediation_hands_whose/);
+      });
+      // A SEAT WITHOUT ITS PERSON, no agent: MATCH SIMPLE would skip the seat key, so the CHECK holds the line.
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "hand-seat-only");
+        await expect(handOf(client, f, { agent: null, seatId: f.seatId, userId: null })).rejects.toThrow(/chain_mediation_hands_whose/);
+      });
+    });
+
+    /**
+     * R2b's ADDENDUM 3, C (the review's N3) — TWO CHECKS MORE, each by a row that violates it and nothing else: an
+     * agent's hand is a decision (a hold of the agent's, honest in every other column); an agent's name is not empty,
+     * on its decision and on its hand (whitespace, which `agent is not null` and *whose hand* both admit).
+     */
+    it("R2b (0071, addendum 3): REFUSES an agent's hold — an agent's hand is a decision", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "hand-agent-hold");
+        await expect(
+          client.query(
+            `insert into chain_mediation_hands (tenant_id, settlement_id, kind, until, agent) values ($1, $2, 'hold', now() + interval '1 hour', $3)`,
+            [f.tenantId, f.settlementId, AGENT],
+          ),
+        ).rejects.toThrow(/chain_mediation_hands_agent_is_a_decision/);
+      });
+    });
+
+    it("R2b (0071, addendum 3): REFUSES a blank name — on an agent's decision and on an agent's hand", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "agent-blank");
+        await expect(byTheAgent(client, f, { agent: "  ", seatId: null, userId: null })).rejects.toThrow(/decisions_agent_not_blank/);
+      });
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "hand-agent-blank");
+        await expect(handOf(client, f, { agent: "", seatId: null, userId: null })).rejects.toThrow(/chain_mediation_hands_agent_not_blank/);
+      });
+    });
+
+    it("R2b (0071): ADMITS the honest agent — its decision and its hand naming it and no seat — and a person's hand as before", async () => {
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "agent-honest");
+        await expect(byTheAgent(client, f, { agent: AGENT, seatId: null, userId: null })).resolves.toBeDefined();
+        await expect(handOf(client, f, { agent: AGENT, seatId: null, userId: null })).resolves.toBeDefined();
+      });
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "hand-person-honest");
+        await expect(handOf(client, f, { agent: null, seatId: f.seatId, userId: f.mediator })).resolves.toBeDefined();
+      });
+    });
+
     it("leaves NOTHING behind — the rule-10 assertion, not a hope", async () => {
       // COUNTED BY THIS DESCRIBE'S OWN MARKS, never database-wide: other files
       // write decisions and holds in parallel, and a global count would read
@@ -1231,13 +1340,20 @@ describe("security substrate", () => {
         const f = await seedDesk(client, "sweep-hold");
         await hold(client, f, f.other).catch(() => {});
       });
-      const { rows } = await owner.query<{ tenants: number; decisions: number; holds: number; users: number }>(
+      // R2b: AN HONEST AGENT'S DECISION AND HAND, WRITTEN — the rows that would stay if the rollback did not hold.
+      await rolledBack(async (client) => {
+        const f = await seedDesk(client, "sweep-agent");
+        await byTheAgent(client, f, { agent: AGENT, seatId: null, userId: null });
+        await handOf(client, f, { agent: AGENT, seatId: null, userId: null });
+      });
+      const { rows } = await owner.query<{ tenants: number; decisions: number; holds: number; hands: number; users: number }>(
         `select (select count(*) from tenants where slug like 'a8-w1-%')::int as tenants,
                 (select count(*) from decisions d join tenants t on t.id = d.tenant_id where t.slug like 'a8-w1-%')::int as decisions,
                 (select count(*) from holds h join tenants t on t.id = h.tenant_id where t.slug like 'a8-w1-%')::int as holds,
+                (select count(*) from chain_mediation_hands m join tenants t on t.id = m.tenant_id where t.slug like 'a8-w1-%')::int as hands,
                 (select count(*) from users where email like 'w1-%@example.invalid' or email like 'a8-w1-%@example.invalid')::int as users`,
       );
-      expect(rows).toEqual([{ tenants: 0, decisions: 0, holds: 0, users: 0 }]);
+      expect(rows).toEqual([{ tenants: 0, decisions: 0, holds: 0, hands: 0, users: 0 }]);
     });
   });
 

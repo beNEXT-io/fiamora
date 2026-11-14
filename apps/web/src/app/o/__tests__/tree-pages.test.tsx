@@ -1145,12 +1145,15 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
     expect(radiosOf(html)).toEqual([
       { value: "permit", checked: true, sentence: "permit with warning: one person may hold the issuer and mediator seats on this asset" },
       { value: "forbid", checked: false, sentence: "forbid: no person may hold both the issuer and mediator seats on this asset" },
-      // R2a: THE REFERRAL'S COLUMN — the four levels, *the offering decides* in force, the agent's drawn last and refused by the act.
+      // R2a: THE REFERRAL'S COLUMN — the four levels, *the offering decides* in force, the agent's drawn last (R2b: like the others).
       { value: "every", checked: false, sentence: "Level 0 · A person decides — every subscription is decided by a mediator" },
       { value: "offering", checked: true, sentence: said(REFERRAL_WORDS.sentence.offering) },
       { value: "grounds", checked: false, sentence: said(REFERRAL_WORDS.sentence.grounds) },
       { value: "agent", checked: false, sentence: said(REFERRAL_WORDS.sentence.agent) },
     ]);
+    // R2b: THE AGENT'S RADIO DRAWN LIKE THE OTHERS — its label the plain one, never muted (R2a drew it muted and refused).
+    expect(html).toMatch(/<label class="flex items-start gap-2"><input type="radio"[^>]*name="referral"[^>]*value="agent"/);
+    expect(html, "no radio's label is muted").not.toMatch(/<label class="[^"]*text-neutral-600[^"]*"><input type="radio"/);
     // THE LEADS BOLD, each its own element — the six, in the page's order.
     expect([...html.matchAll(/<strong class="font-semibold">([^<]*)<\/strong>/g)].map((m) => m[1])).toEqual([
       "permit with warning:",
@@ -1310,22 +1313,29 @@ describe("W4 — the policy page: read, and its act posted from its own form", (
     }
   });
 
-  it("R2a: the agent refused with its sentence — it arrives with R2b — the form holding what was typed, and nothing recorded; a setting that is none is not understood", async () => {
+  it("R2b: LEVEL 3 RECORDED through the page — the conditions' refusals as at level 2 first, the form holding what was typed; a setting that is none is not understood", async () => {
     const carried = formOf(await openPolicy("martin"));
     try {
-      expect(await postPolicy("martin", { ...carried, duties: "permit", referral: "agent", "ground-first-time": "on", threshold: "", sample: "", reason: "let the agent take the first ones" })).toBe(
-        `${policyUrl}?msg=policy_agent`,
-      );
-      const refused = await openPolicy("martin", W.assets.a.id, { msg: "policy_agent" });
-      expect(words(refused)).toContain(POLICY_WORDS.policy_agent);
-      expect(radiosOf(refused).filter((radio) => radio.checked).map((radio) => radio.value)).toEqual(["permit", "agent"]);
-      // THE AGENT FIRST, whatever else the form got wrong: a ticked threshold with no number still reads as the agent.
+      // THE DECOYS FIRST: level 3 with a ticked threshold and no number, and with no condition at all — the
+      // conditions' refusal, as at level 2, the form holding what was typed and nothing recorded.
       expect(await postPolicy("martin", { ...carried, duties: "permit", referral: "agent", "ground-threshold": "on", threshold: "", sample: "", reason: "let the agent take the first ones" })).toBe(
-        `${policyUrl}?msg=policy_agent`,
+        `${policyUrl}?msg=policy_referral`,
+      );
+      const refused = await openPolicy("martin", W.assets.a.id, { msg: "policy_referral" });
+      expect(words(refused)).toContain(POLICY_WORDS.policy_referral);
+      expect(radiosOf(refused).filter((radio) => radio.checked).map((radio) => radio.value)).toEqual(["permit", "agent"]);
+      const none = Object.fromEntries(Object.entries(carried).filter(([name]) => !name.startsWith("ground-")));
+      expect(await postPolicy("martin", { ...none, duties: "permit", referral: "agent", threshold: "", sample: "", reason: "let the agent take the first ones" }), "level 3 with no condition").toBe(
+        `${policyUrl}?msg=policy_referral`,
       );
       expect(await postPolicy("martin", { ...carried, duties: "permit", referral: "lottery", threshold: "", sample: "", reason: "a setting nobody declared" })).toBe(`${policyUrl}?msg=policy_invalid`);
       expect(await postPolicy("martin", { ...carried, duties: "permit", reason: "no referral posted at all" }), "a post that chooses no setting").toBe(`${policyUrl}?msg=policy_invalid`);
       expect(await versions()).toEqual([{ version: 1, duties: "permit", reason: "the default, written by a test" }]);
+      // THEN LEVEL 3 WITH ITS CONDITION — recorded, v2, and checked the next time the page is read.
+      expect(await postPolicy("martin", { ...carried, duties: "permit", referral: "agent", "ground-first-time": "on", threshold: "", sample: "", reason: "let the agent take the first ones" })).toBe(
+        `${seatsUrl}?msg=policy_recorded&version=2`,
+      );
+      expect(radiosOf(await openPolicy("martin")).filter((radio) => radio.checked).map((radio) => radio.value)).toEqual(["permit", "agent"]);
     } finally {
       await resetPolicies(w4owner, W);
     }

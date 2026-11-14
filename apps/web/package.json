@@ -15,6 +15,7 @@
     "db:studio": "drizzle-kit studio",
     "fixture:desk": "node scripts/fixture-desk.mjs",
     "console:seat": "node scripts/console-seat.mjs",
+    "agent:decide": "tsx scripts/agent-decide.mts",
     "shots": "node scripts/shots.mjs",
     "smoke": "node scripts/smoke.mjs",
     "smoke:https": "node scripts/smoke.mjs --https",

@@ -11,7 +11,7 @@ import { CHAIN_STATUS_WORDS, truncate } from "./shared";
 import type { ChainAssetView, ChainPanelView, EvidenceRow, SeatView, ServiceHealth, ServiceObservation, SettlementState } from "@/modules/chain";
 import type { DecisionReasonCode } from "@/modules/compliance";
 import { assertCurrency, currencyLabel, formatMoney } from "@/modules/ledger";
-import { ACT_REASONS, ADMITTED_STATUS_CHANGES, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
+import { ACT_REASONS, ADMITTED_STATUS_CHANGES, AUDIT_REFUSALS, DECIDE_REFUSALS, HOLD_HOURS, agentAsDecider, exceptionActOf, formatTokenAmount, judgeExpiry, latestOf } from "@/modules/platform";
 import type { Shown } from "./pill";
 import type { Cell } from "./table";
 import { type CaseActName, type ExceptionActName, actSetting } from "./operator-form";
@@ -514,9 +514,9 @@ export const POLICY_WORDS = {
   policy_reason: "a reason is required — at least ten characters; nothing was recorded",
   policy_version: "someone recorded a policy since this page was drawn — the one in force is above; choose again",
   policy_invalid: "the form was not understood — choose permit with warning or forbid; nothing was recorded",
-  // R2a (stop 2 (b)): THE SECOND KEY'S TWO REFUSALS — the agent's setting, which arrives with R2b, and grounds the act
-  // could not read. Each refused before anything is written, so nothing was recorded is true here too.
-  policy_agent: "the agent decides arrives with R2b — choose another setting; nothing was recorded",
+  // R2a (stop 2 (b)): THE SECOND KEY'S REFUSAL — conditions the act could not read, refused before anything is written,
+  // so nothing was recorded is true here too. (R2a's other, the agent's setting refused until R2b, is gone: R2b records
+  // level 3.)
   policy_referral:
     "the conditions were not understood — tick at least one condition, give the threshold a whole number of units above zero and the sample a whole number of two or more; nothing was recorded",
   // NEVER "NOTHING WAS RECORDED" (W4's review): the event is written after the version commits, so a fault there
@@ -550,9 +550,10 @@ export const REFERRAL_WORDS = {
     every: { strong: "Level 0 · A person decides", rest: " — every subscription is decided by a mediator" },
     offering: { strong: "Level 1 · The offering decides", rest: " — a subscription goes to a mediator only where its offering requires one · the default" },
     grounds: { strong: "Level 2 · Conditions decide", rest: " — those, and any subscription where a ticked condition holds:" },
+    // R2b's ADDENDUM 3, B — THE FOUNDER'S WORDS: the agent decides what a condition refers; the issuer's floor is a person's.
     agent: {
       strong: "Level 3 · An agent decides",
-      rest: " — level 2's subscriptions, decided first by an agent; what it will not decide goes to a mediator (arrives with R2b)",
+      rest: " — a subscription where a ticked condition holds is decided first by an agent; what it will not decide goes to a mediator, and so does every subscription on an offering that requires one",
     },
   } satisfies Record<ReferralSetting, { strong: string; rest: string }>,
   /** The conditions that carry no number, as the head, the cell and the queue name them. */
@@ -583,15 +584,15 @@ export const REFERRAL_WORDS = {
 export const POLICY_COLUMNS: readonly string[] = ["Version", "Duties", "Referral", "By", "Reason", "Recorded"];
 
 /** The policy page's refusals, each the key of its `?msg=` sentence there. */
-const POLICY_MESSAGES = ["policy_reason", "policy_version", "policy_invalid", "policy_agent", "policy_referral", "policy_failed"] as const satisfies readonly (keyof typeof POLICY_WORDS)[];
+const POLICY_MESSAGES = ["policy_reason", "policy_version", "policy_invalid", "policy_referral", "policy_failed"] as const satisfies readonly (keyof typeof POLICY_WORDS)[];
 export type PolicyMessage = (typeof POLICY_MESSAGES)[number];
 
 /**
- * THE REFUSALS THAT KEEP WHAT WAS TYPED (R2a; R1c's draft): the reason's floor, the agent, the grounds, a fault — the
- * page reads its draft back after one of these. Not `policy_version`: the policy in force moved, and the page draws
- * it, so a reader chooses again from what is now true. Not `policy_invalid`: no form of this page posts one.
+ * THE REFUSALS THAT KEEP WHAT WAS TYPED (R2a; R1c's draft): the reason's floor, the grounds, a fault — the page reads
+ * its draft back after one of these. Not `policy_version`: the policy in force moved, and the page draws it, so a
+ * reader chooses again from what is now true. Not `policy_invalid`: no form of this page posts one.
  */
-export const POLICY_KEEPS_DRAFT: readonly PolicyMessage[] = ["policy_reason", "policy_agent", "policy_referral", "policy_failed"];
+export const POLICY_KEEPS_DRAFT: readonly PolicyMessage[] = ["policy_reason", "policy_referral", "policy_failed"];
 
 /** A `?msg=` the policy page answers with its sentence — or null for anything else, looked up as an own key. */
 export function policyMessageOf(value: string | undefined): PolicyMessage | null {
@@ -661,6 +662,8 @@ export const POLICY_REPORT_WORDS = {
   period: "Period",
   allVersions: "every version",
   allTime: "all",
+  /** The report's sentence under the all-time period (R2b, R2a's walk (ii)) — in place of *in all*. */
+  overEveryMonth: "over every month",
   csv: "CSV",
   cards: { byGround: "Why cases were referred", closed: "How the referred cases closed", queue: "Time in queue", holds: "Holds", cases: "The cases" },
   byGroundNote: "(a case can have more than one)",
@@ -688,6 +691,11 @@ export const POLICY_REPORT_WORDS = {
   nothingHeld: "none",
   expiredUnrenewed: "expired unrenewed",
   columns: ["Settlement", "Referred", "Grounds", "Closed", "In queue"] as readonly string[],
+  /**
+   * THE FILE'S COLUMNS (R2b, R2a's walk (iii)): the page's five, the last a number of whole minutes under its own header —
+   * a spreadsheet sums a number, never *1 h 42 m*. Empty where the case is in no queue.
+   */
+  csvColumns: ["Settlement", "Referred", "Grounds", "Closed", "In queue (min)"] as readonly string[],
   notRaised: "not yet raised",
   openNobody: "open — nobody has it",
   openHeld: "open — held by",
@@ -722,11 +730,14 @@ export function spanWords(ms: number): string {
  * THE REPORT'S SENTENCE, FIRST (stop 5 (b); addendum 1, D): *38 subscriptions under policy v3 in November 2026: 29
  * cleared by the rules, 9 referred to a person — 7 affirmed, 1 refused, 1 still open · median time in queue 1 h 42 m,
  * the longest 2 d 4 h · 3 holds, 2 d 11 h held in all.* — the cleared a person took counted apart (*29 cleared — 28 by
- * the rules, 1 taken by a person*); the forms for none and one as `count` writes them.
+ * the rules, 1 taken by a person*); the forms for none and one as `count` writes them. WHERE AN AGENT DECIDED A CASE,
+ * *referred* stands alone — *2 referred — 1 decided by an agent, 1 still open* — since not every case went to a
+ * person; *referred to a person* stays wherever no agent decided (R2b's addendum 3, B; the review's N4).
  */
 export function reportSentence(figures: PolicyReportFigures, version: number | null, period: ReportPeriod): string {
   const under = version === null ? POLICY_REPORT_WORDS.allVersions : `policy v${version}`;
-  const head = `${count(figures.subscriptions, "subscription")} under ${under} ${period.kind === "all" ? "in all" : `in ${periodWords(period)}`}`;
+  // THE ALL-TIME PERIOD (R2b, R2a's walk (ii)): *under policy v2 over every month*, never *in all*.
+  const head = `${count(figures.subscriptions, "subscription")} under ${under} ${period.kind === "all" ? POLICY_REPORT_WORDS.overEveryMonth : `in ${periodWords(period)}`}`;
   const lead = `${head.charAt(0).toUpperCase()}${head.slice(1)}`;
   if (figures.subscriptions === 0) return `${lead}.`;
   const c = figures.cleared;
@@ -739,7 +750,7 @@ export function reportSentence(figures: PolicyReportFigures, version: number | n
     r.ended > 0 ? `${num(r.ended)} ${POLICY_REPORT_WORDS.endedOnChain}` : null,
     r.open > 0 ? `${num(r.open)} still open` : null,
   ].filter((part): part is string => part !== null);
-  const referred = r.all === 0 ? "none referred to a person" : `${num(r.all)} referred to a person — ${how.join(", ")}`;
+  const referred = r.all === 0 ? "none referred to a person" : `${num(r.all)} ${r.byAgent > 0 ? "referred" : "referred to a person"} — ${how.join(", ")}`;
   const queue = figures.queue ? ` · median time in queue ${spanWords(figures.queue.medianMs)}, the longest ${spanWords(figures.queue.longest.ms)}` : "";
   const h = figures.holds;
   const holdsPart = h.count === 0 ? count(0, "hold") : `${count(h.count, "hold")}, ${spanWords(h.heldMs)} held in all`;
@@ -782,11 +793,21 @@ export function reportCaseCells(c: PolicyReportCase, caseHref: string | null, no
         ? REFERRAL_WORDS.clearedByTheRules
         : c.closed.by === "chain"
           ? `${POLICY_REPORT_WORDS.noDecision} ${c.closed.state} ${POLICY_REPORT_WORDS.onTheChain}`
-          : `${c.closed.act === "affirm" ? "affirmed" : "refused"} by ${c.closed.by === "person" ? c.closed.name : "an agent"} · ${clock(c.closed.at)}`;
-  // THE CLOCK TO THE DECISION, or to now while open; a case the chain ended has no decision's clock to stop at.
-  const until = c.closed === null ? now : c.closed.by === "person" || c.closed.by === "agent" ? c.closed.at : null;
-  const inQueue = engines || until === null ? POLICY_REPORT_WORDS.notInQueue : spanWords(until.getTime() - c.referredAt.getTime());
+          : `${c.closed.act === "affirm" ? "affirmed" : "refused"} by ${c.closed.by === "person" ? c.closed.name : agentAsDecider(c.closed.agent)} · ${clock(c.closed.at)}`;
+  const queued = reportQueueMs(c, now);
+  const inQueue = queued === null ? POLICY_REPORT_WORDS.notInQueue : spanWords(queued);
   return { settlement, referred: clock(c.referredAt), grounds, closed, inQueue };
+}
+
+/**
+ * A CASE'S TIME IN QUEUE, in milliseconds — the clock to the decision, or to now while open — or null where it is in no
+ * queue: a cleared case nobody took (the engine's, or the rules' once it landed), or one the chain ended, which has no
+ * decision's clock to stop at. One definition for the page's cell and the file's minutes (R2b, R2a's walk (iii)).
+ */
+export function reportQueueMs(c: PolicyReportCase, now: Date): number | null {
+  if (c.outcome === "cleared" && !c.taken) return null;
+  const until = c.closed === null ? now : c.closed.by === "person" || c.closed.by === "agent" ? c.closed.at : null;
+  return until === null ? null : until.getTime() - c.referredAt.getTime();
 }
 
 /** Who a version is by: *the default* for v1 — whoever wrote it — the recorder by name after it, *the platform* for a later version nobody signed (none does). */
@@ -1030,6 +1051,9 @@ export const REASON_WORDS: Record<DecisionReasonCode | HoldReasonCode, string> =
   DECISION_SANCTIONS_CONCERN: "sanctions concern",
   DECISION_DOCUMENTS_MISSING: "documents missing",
   DECISION_OTHER: "other",
+  // R2b: THE AGENT'S TWO — it decides by the letter of the rules' second run, and says so (the brief's drawing 4).
+  DECISION_RULES_ALLOWED: "the rules allowed at settlement time",
+  DECISION_RULES_REFUSED: "the rules refused at settlement time",
   HOLD_AWAITING_DOCUMENTS: "awaiting documents",
   HOLD_AWAITING_COUNTERPARTY: "awaiting counterparty",
   HOLD_ESCALATED: "escalated",
@@ -1405,9 +1429,10 @@ function referralWords(referral: CaseReferral): string {
   if (referral.kind === "external") return CASE_WORDS.referralExternal;
   const requirement = referral.requirement;
   if (referral.record) {
-    // R2a (stop 4 (b)): THE ROW'S OWN WORDS — and the issuer's pin kept where the offering decided.
+    // R2a (stop 4 (b)): THE ROW'S OWN WORDS — and the issuer's pin kept WHEREVER THE OFFERING'S REQUIREMENT IS AMONG THE
+    // ROW'S CAUSES (R2b, R2a's walk (i)): at level 1, and the floor at levels 0, 2 and 3 alike — never only under level 1.
     const line = referralRecordWords(referral.kind, referral.record);
-    const pin = referral.record.setting === "offering" && requirement.kind !== "before-w1" ? requirement.pin : null;
+    const pin = referral.record.grounds.includes("offering") && requirement.kind !== "before-w1" ? requirement.pin : null;
     return pin ? `${line} — pinned at publication by ${pin.by} (issuer), ${clock(pin.at)}` : line;
   }
   if (requirement.kind === "before-w1") return `cleared: ${referral.offering} does not require a mediator (before W1)`;
@@ -1506,14 +1531,20 @@ function completionLine(completion: NonNullable<CaseFile["completion"]>): string
   return `completed ${clock(completion.completedAt ?? completion.at)}`;
 }
 
-/** A person's decision, what it still owes, and the latest attempt to complete it — the decision section's lines (W1). */
+/**
+ * A decision, what it still owes, and the latest attempt to complete it — the decision section's lines (W1). A
+ * person's names them and their seat's role, *(mediator)*, and quotes their note; THE AGENT'S (R2b; the brief's drawing
+ * 4) names *the agent ⟨name⟩* — no seat stands behind it — and its note is the rules' codes, in brackets after the
+ * rules' words: *refused by the agent rules-mirror v1 · the rules refused at settlement time (⟨codes⟩)*.
+ */
 function decisionLines(decision: CaseDecision, completion: CaseFile["completion"]): string[] {
   const verb = decision.act === "affirm" ? "affirmed" : "refused";
-  const note = decision.note ? ` · "${decision.note}"` : "";
+  const note = decision.note ? (decision.byAgent ? ` (${decision.note})` : ` · "${decision.note}"`) : "";
+  const by = decision.byAgent ? decision.by : `${decision.by} (mediator)`;
   const lines = [
     decision.reasonCode === null
       ? PARTY_WORDS.decision
-      : `decision recorded: ${verb} by ${decision.by} (mediator) · ${reasonWords(decision.reasonCode)}${note} · ${clock(decision.decidedAt)} · verdict ${decision.verdictId}`,
+      : `decision recorded: ${verb} by ${by} · ${reasonWords(decision.reasonCode)}${note} · ${clock(decision.decidedAt)} · verdict ${decision.verdictId}`,
     `the mediator's ${decision.act === "affirm" ? "affirmation" : "refusal"}: ${jobWords(decision)}`,
   ];
   if (decision.money) {
@@ -1872,6 +1903,8 @@ function coverageDecision(row: AuditCoverageRow): string {
     if (row.kind === "level-1") return `level 1 — affirmed against the order-time verdict (${decision.action} · allowed)`;
     // A PERSON'S DECISION, NAMED FOR WHAT IT WAS (W1).
     if (row.kind === "person") return `decided by ${row.decidedBy} (${decision.action} · allowed) — ${row.offering} requires a mediator`;
+    // THE AGENT'S (R2b), named for what it was: *decided by the agent rules-mirror v1 (⟨action⟩ · allowed)*.
+    if (row.kind === "agent") return `decided by ${row.decidedBy} (${decision.action} · allowed)`;
     return `decided under ${decision.action} · allowed`;
   }
   if (!decision) return "settled without a recorded decision";
@@ -1891,6 +1924,7 @@ export function coverageDecisionCell(row: AuditCoverageRow): StackedCell | ToneL
     if (row.kind === "settlement-time") return { lines: ["at settlement time · allowed"], beneath: [`${decision.action} — the operator's recovery`] };
     if (row.kind === "level-1") return { lines: ["level 1 · allowed"], beneath: [`${decision.action} — affirmed against the order-time verdict`] };
     if (row.kind === "person") return { lines: [`${row.decidedBy} · allowed`], beneath: [`${decision.action} — ${row.offering} requires a mediator`] };
+    if (row.kind === "agent") return { lines: [`${row.decidedBy} · allowed`], beneath: [decision.action] };
     return { lines: ["allowed"], beneath: [decision.action] };
   }
   // UNCOVERED (A3): the file's own sentence, one line, amber — the rows that make the card's aside amber.

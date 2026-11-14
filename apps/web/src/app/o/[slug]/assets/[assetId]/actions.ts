@@ -482,11 +482,9 @@ export async function recordAssetPolicy(formData: FormData): Promise<void> {
   const exponent = await tokenExponentOf(desk.tenantId, assetId);
   const threshold = grounds.includes("threshold") ? parseTokenAmount(thresholdTyped, exponent) : null;
   const sample = grounds.includes("sample") ? sampleOf(sampleTyped) : null;
-  // A TICKED GROUND WHOSE NUMBER IS NOT ONE: the grounds' refusal, before the act — but the agent first, as the module
-  // judges it, since nothing else about the form matters while its setting is refused.
+  // A TICKED GROUND WHOSE NUMBER IS NOT ONE: the grounds' refusal, before the act — at level 2 and level 3 alike (R2b).
   if ((grounds.includes("threshold") && threshold === null) || (grounds.includes("sample") && sample === null)) {
     await setFormDraft("policy", typed);
-    if (setting.data === "agent") redirect(`${formPage}?msg=policy_agent`);
     redirect(`${formPage}?msg=policy_referral`);
   }
 
@@ -505,10 +503,9 @@ export async function recordAssetPolicy(formData: FormData): Promise<void> {
     // THE POLICY IN FORCE MOVED: the page draws the new one, and its reader chooses again from what is now true.
     if (cause instanceof PolicyActRefusal && cause.reason === "version") redirect(`${formPage}?msg=policy_version`);
     if (cause instanceof InvalidRequestError) redirect(`${formPage}?msg=policy_invalid`);
-    // A REFUSED FORM KEEPS WHAT WAS TYPED (R1c's draft; R2a): the reason's floor, the agent, the grounds, a fault.
+    // A REFUSED FORM KEEPS WHAT WAS TYPED (R1c's draft; R2a): the reason's floor, the grounds, a fault.
     await setFormDraft("policy", typed);
     if (cause instanceof PolicyActRefusal && cause.reason === "reason") redirect(`${formPage}?msg=policy_reason`);
-    if (cause instanceof PolicyActRefusal && cause.reason === "agent") redirect(`${formPage}?msg=policy_agent`);
     if (cause instanceof PolicyActRefusal && cause.reason === "referral") redirect(`${formPage}?msg=policy_referral`);
     logDriverError("platform", "recordPolicy", cause);
     redirect(`${formPage}?msg=policy_failed`);

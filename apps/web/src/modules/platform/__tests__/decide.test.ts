@@ -549,6 +549,7 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
         W.tenants.halford.id,
         reference,
       ]);
+      const seat = await liveSeat(owner, W, "b", "priya", "mediator");
       expect(rows).toEqual([
         {
           type: "SettlementDecided",
@@ -556,7 +557,9 @@ describe.runIf(UNDER_GATE)("decide — the gates, the act, the ratchet (SPEC-000
           actor_user_id: W.people.priya.id,
           payload: {
             settlementId: s.id, decisionId: decision.id, verdictId: D.verdicts.vDecideRefusedOwed.id, act: "refuse",
-            reasonCode: "DECISION_SANCTIONS_CONCERN", seatId: await liveSeat(owner, W, "b", "priya", "mediator"), note: "a name close to one on the list",
+            reasonCode: "DECISION_SANCTIONS_CONCERN", seatId: seat, note: "a name close to one on the list",
+            // R2b: WHO DECIDED, from the row — the person by seat and self (the agent's own event names the agent).
+            author: { kind: "person", seatId: seat, userId: W.people.priya.id },
           },
         },
       ]);
