@@ -287,6 +287,12 @@ pub fn check(
 /// wraps a `BoundedVec<u8>` where 8001030's wrapped a `Vec<u8>` — the same
 /// bytes on the wire, which is why `render_type` renders a bound as the
 /// sequence it wraps.
+///
+/// 8002000 IS NOT LISTED, though `prior/` holds a file of that number: it is
+/// the tree's file (Polymesh `develop` `5a69307`, 514,764 bytes) this tree
+/// vendored before Testnet ran 8002000, kept byte-identical when the pair was
+/// vendored again from Testnet at the release (chain chore 7, addendum 8, D).
+/// Its spec is the vendored one, so the watcher never asks for it.
 pub const COMPATIBLE_PRIOR_SPECS: &[u32] = &[8_001_000, 8_001_010, 8_001_020, 8_001_030];
 
 /// A prior spec's metadata, read from `metadata/prior/polymesh-<spec>.meta` at

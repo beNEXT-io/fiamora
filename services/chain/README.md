@@ -120,15 +120,24 @@ specs it replaced — 8001000 (PR 9b's prior), 8001010 (PR 9b's vendored,
 each moved byte-identical — are kept under `metadata/prior/` as the fixtures
 the cross-spec equality test loads — nothing at boot or codegen reads `prior/`.
 
-**Since chain chore 7 the vendored spec is 8002000** (v8.2.0, DART v1.0.0;
-514,764 bytes, transaction version 8). It is the first file that came from a
-tree, not a dialled node, because no node at 8002000 existed to dial: it is
-Polymesh's own `.metadata/polymesh_testnet/8002000.meta` at `develop`
-`5a69307` (git blob `093036eb`, sha256 `9ab4a0f3…dba3`), checked before it was
-written, with its record in the exact text `vendor-metadata` writes. What
-makes that honest is the walk: on the upgrade day, `vendor-metadata` against
-upgraded Testnet must reproduce the pair byte for byte, with
-`git status --porcelain` silent, or the walk stops.
+**Since chain chore 7 the vendored spec is 8002000** (v8.2.0, DART v1.0.0).
+Its first file came from a tree, not a dialled node, because no node at 8002000
+existed to dial: Polymesh's own `.metadata/polymesh_testnet/8002000.meta` at
+`develop` `5a69307` (514,764 bytes, git blob `093036eb`, sha256
+`9ab4a0f3…dba3`). One spec number then carried three runtimes — that file, a
+node of `df73b93` (515,880 bytes) and the release — so on 13 November, with the
+tag `v8.2.0` cut (`b3a8845`) and Testnet upgraded to it, the pair was vendored
+again **from Testnet itself**: 517,778 bytes, transaction version 8, sha256
+`c0d62303…1ef4`. A node of the release's image
+(`polymeshassociation/polymesh:8.2.0-testnet-debian`, digest
+`sha256:7c1f7861…5e73`, `--chain testnet-dev`) served the same bytes under
+`cmp`. Against the file it replaced the structural diff is additions alone —
+#2031's `CachedDartParametersVersion`, #2021's per-NFT freezes, and the
+errors and storage `develop` added since `5a69307` — and nothing the bindings
+name moved. The replaced file is kept under `prior/` as
+`polymesh-8002000.meta`, byte-identical, beside its record. It is not on the
+proven-compatible list, because its spec is the vendored one, and nothing reads
+it.
 
 8001030 moved under `prior/` byte-identical and joined the proven-compatible
 list. The roster's ten events are laid out identically but for one bound:
