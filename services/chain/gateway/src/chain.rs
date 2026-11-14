@@ -123,25 +123,34 @@ pub async fn chain_info() -> Result<()> {
         }
     }
 
-    // The chain's own DART parameters, loaded before any tree work. Loading
-    // these against the wrong revision is where `InvalidProof` starts.
+    // The chain's own DART parameters, loaded before any tree work. A cache
+    // this pin refuses is stated as a fact with both causes, ours first
+    // (`dart_params`; F4, addendum 6, A).
     let cached = api
         .query()
         .confidential_assets()
         .cached_dart_parameters()
         .await
-        .context("REFUSING: could not read cached DART parameters")?
-        .context("REFUSING: the chain published no DART parameters")?;
-    polymesh_dart::init::load_params(&cached[..]).map_err(|e| {
-        anyhow::anyhow!(
-            "REFUSING: chain DART parameters rejected by the pinned \
-             revision ({DART_REV}) — this is the version-skew signature: {e:?}"
-        )
-    })?;
-    println!(
-        "dart params    : {} bytes, accepted by the pinned revision",
-        cached.len()
-    );
+        .context("REFUSING: could not read cached DART parameters")?;
+    let bytes = crate::dart_params::load_from_chain(cached)?;
+    println!("dart params    : {bytes} bytes, accepted by the pinned revision");
+
+    // WHETHER EACH ROLE IS OPEN (addendum 6, C 3) — reads only: each role's
+    // spec in `RequiredClaims`, kept beside the role it was read for, and
+    // resolved as the pallet resolves it (`roles`).
+    let mut read = Vec::new();
+    for role in crate::roles::Role::ALL {
+        let spec = api
+            .query()
+            .confidential_assets()
+            .required_claims(role.kind())
+            .await
+            .context("REFUSING: could not read ConfidentialAssets::RequiredClaims")?;
+        read.push((role, spec.map(|s| s.trusted_issuers.len())));
+    }
+    for line in crate::roles::lines(&read) {
+        println!("{line}");
+    }
 
     println!("\n── the replica (C44) ────────────────────────────");
     let height = api
@@ -2432,6 +2441,59 @@ pub async fn serve() -> Result<()> {
     }
 }
 
+/// THE SEATS FROM THE CHAIN'S TWO KEY SETS — pure, so the pairing is pinned
+/// without a node (chain chore 7; the review's finding 3).
+///
+/// One key commonly holds both roles at one index, costing one slot rather
+/// than two — so a seat is a slot by index and the roles are flags on it.
+///
+/// SINCE 8002000 (DART v1.0.0) `Keys` holds two SORTED SETS: the encryption
+/// keys of auditors and mediators together, and the mediators' affirmation
+/// keys (`polymesh-dart@406b834` `src/bp/asset.rs` 110–144, `new_bounded`).
+/// It was a map of affirmation key → encryption-key index; the pairing the
+/// map carried is gone from the chain — `create_asset` still sends it, and
+/// `new_bounded` sorts the two halves apart. So the pairing is EXACT only where
+/// the chain leaves one choice: no mediator (every encryption key an
+/// auditor's slot, by its position), or one mediator and one encryption key —
+/// every asset of ours, which `create_asset` registers with one platform seat
+/// holding both roles at 0. Anything else is refused by name rather than
+/// paired by the sets' sort order, which the first draft did: it would have
+/// put a mediator's account key on another party's encryption key whenever
+/// the two sets sorted differently.
+pub fn seats_from_keys(
+    asset_id: u32,
+    mediators: &[Vec<u8>],
+    enc_keys: &[Vec<u8>],
+) -> Result<Vec<crate::reconcile::Seat>> {
+    anyhow::ensure!(
+        mediators.is_empty() || (mediators.len() == 1 && enc_keys.len() == 1),
+        "asset {asset_id} holds {} mediator key(s) and {} encryption key(s): since spec 8002000 \
+         the chain keeps an asset's mediator keys and its encryption keys as two sorted sets, \
+         and which encryption key a mediator holds is not on the chain. The seats are paired \
+         only where the chain leaves one choice — no mediator, or one mediator and one \
+         encryption key, as `create_asset` registers every asset of ours — and this asset's \
+         pairing is not guessed",
+        mediators.len(),
+        enc_keys.len()
+    );
+    enc_keys
+        .iter()
+        .enumerate()
+        .map(|(position, enc_key)| {
+            let index = i16::try_from(position).with_context(|| {
+                format!("asset {asset_id}: encryption key {position} does not fit a seat index")
+            })?;
+            Ok(crate::reconcile::Seat {
+                index,
+                account_key: mediators.first().filter(|_| index == 0).cloned(),
+                encryption_key: enc_key.clone(),
+                is_mediator: index == 0 && !mediators.is_empty(),
+                is_auditor: true,
+            })
+        })
+        .collect()
+}
+
 /// Reads the chain's own account of an asset — supply and seats (#108).
 ///
 /// THE SECOND SOURCE. Everything else the panel knows about an asset descends
@@ -2457,50 +2519,11 @@ pub async fn read_asset_back(api: &Api, asset_id: u32) -> Result<AssetReadback> 
         .context("read ConfidentialAssets::Keys")?
         .with_context(|| format!("the chain has no key set for asset {asset_id}"))?;
 
-    // The seats, as the CHAIN holds them. `mediators` is a map of account key →
-    // key_index; `auditors` is a set of encryption keys. One key commonly holds
-    // both roles at one index, costing one slot rather than two — so the seats
-    // are assembled by index and the roles are flags on the slot.
-    let mut seats: std::collections::BTreeMap<i16, crate::reconcile::Seat> =
-        std::collections::BTreeMap::new();
-
-    for (account_key, key_index) in keys.mediators.iter() {
-        let index = i16::from(*key_index);
-        let entry = seats
-            .entry(index)
-            .or_insert_with(|| crate::reconcile::Seat {
-                index,
-                account_key: None,
-                encryption_key: Vec::new(),
-                is_mediator: false,
-                is_auditor: false,
-            });
-        entry.account_key = Some(account_key.encode());
-        entry.is_mediator = true;
-    }
-
-    for (position, enc_key) in keys.enc_keys.iter().enumerate() {
-        let index = i16::try_from(position).unwrap_or(0);
-        let entry = seats
-            .entry(index)
-            .or_insert_with(|| crate::reconcile::Seat {
-                index,
-                account_key: None,
-                encryption_key: Vec::new(),
-                is_mediator: false,
-                is_auditor: false,
-            });
-        entry.encryption_key = enc_key.encode();
-        entry.is_auditor = true;
-    }
-
-    // A mediator slot with no encryption key would violate the table's own
-    // requirement; the chain always pairs them, and if it ever did not, this is
-    // where we would rather find out than at the INSERT.
-    let seats: Vec<_> = seats
-        .into_values()
-        .filter(|s| !s.encryption_key.is_empty())
-        .collect();
+    // The seats, as the CHAIN holds them: `seats_from_keys`, which says when
+    // the chain no longer says enough to pair them.
+    let mediators: Vec<Vec<u8>> = keys.mediators.iter().map(|k| k.encode()).collect();
+    let enc_keys: Vec<Vec<u8>> = keys.enc_keys.iter().map(|k| k.encode()).collect();
+    let seats = seats_from_keys(asset_id, &mediators, &enc_keys)?;
 
     // THE CHAIN'S OWN CEILING, read from the metadata's CONSTANTS section — not
     // a `2` this codebase believes. Pallet limits are not storage, so no query
@@ -2593,13 +2616,14 @@ async fn full_status(config: &Config, instance: &str) -> Result<crate::reconcile
         .await?
         .context("the node returned no runtime version")?;
 
+    // THE SAME DOOR AS THE BURST'S (`dart_params`): its words reach the status
+    // line, `status read failed (heartbeat still fresh): REFUSING: …`.
     let cached = api
         .query()
         .confidential_assets()
         .cached_dart_parameters()
-        .await?
-        .context("no DART parameters")?;
-    polymesh_dart::init::load_params(&cached[..]).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        .await?;
+    crate::dart_params::load_from_chain(cached)?;
 
     let chain_root = api
         .query()
@@ -3095,9 +3119,16 @@ fn report_cycle(report: &crate::watcher::ScanReport) {
     }
     // THE COST FIGURE IS MEASURED (P31): milliseconds, per block, and the node
     // round trips the cycle made — so the next figure is a measurement.
+    // THE PREVIOUS FORMAT ONLY WHEN MET (chain chore 7, stop 2 (b)): a cycle
+    // that met none prints the line it always printed, word for word.
+    let previous = if report.previous_format > 0 {
+        format!(", previous format {}", report.previous_format)
+    } else {
+        String::new()
+    };
     println!(
         "watcher: blocks {}..{} ({} consumed) — harvested {} (ours {}, external {}, \
-         undecided {}), foreign {} dropped — {}",
+         undecided {}), foreign {} dropped{previous} — {}",
         report.from,
         report.to,
         report.blocks,
@@ -5263,6 +5294,12 @@ pub async fn vantage_read(settlement_uuid: &str) -> Result<()> {
             },
             Err(a) => Err(a),
         };
+        // A LEG OF THE PREVIOUS FORMAT is read through by each vantage, and its
+        // lines say so (chain chore 7).
+        let source = match &leg {
+            Ok(l) => vantage::with_previous_format(source, l),
+            Err(_) => source,
+        };
 
         // THE FOUR KEYS.
         let mut lines = Vec::new();
@@ -6092,12 +6129,15 @@ async fn run_affirm_job(
                 crate::burst::submit_sender_affirmation(&mut ctx, proof).await?
             }
             AffirmSide::Receiver => {
-                // NO AMOUNT. `ReceiverAffirmationProof` proves against what the
-                // leg carries rather than a figure we supply — see its builder.
+                // THE LEG'S OWN AMOUNT, since v1.0.0: the proof ties it to what
+                // the leg carries, so it is the order's figure or nothing proves
+                // — see its builder. The balance does not move.
+                let tokens = crate::widths::tokens(amount)?;
                 let proof = crate::burst::build_receiver_affirmation(
                     &ctx.subject_keys,
                     &leg_ref,
                     &leg,
+                    tokens,
                     &mut resolved.state,
                     &tree,
                 )?;
@@ -6450,10 +6490,12 @@ async fn custody_act(
                 crate::burst::submit_receiver_claim(&mut ctx, proof).await?
             }
             CustodyAct::CounterUpdate => {
+                let tokens = crate::widths::tokens(amount)?;
                 let proof = crate::burst::build_sender_counter_update(
                     &ctx.subject_keys,
                     &leg_ref,
                     &leg,
+                    tokens,
                     &mut resolved.state,
                     &tree,
                 )?;
@@ -6754,15 +6796,15 @@ async fn run_revert_job(
                 crate::burst::submit_sender_revert(&mut ctx, proof).await?
             }
             AffirmSide::Receiver => {
-                // WITHOUT ONE: the receiver never held the tokens, so there is
-                // no balance to put back and only the counter comes down
-                // (`no_balance!`). The amount is read above for the sender's
-                // arm and deliberately unused here.
-                let _ = amount;
+                // NO BALANCE PUT BACK: the receiver never held the tokens, so
+                // only the counter comes down (`no_balance!`). Since v1.0.0 the
+                // proof is still handed the leg's amount, which it ties to the
+                // leg without moving the balance — see its builder.
                 let proof = crate::burst::build_receiver_revert(
                     &ctx.subject_keys,
                     &leg_ref,
                     &leg,
+                    amount,
                     &mut resolved.state,
                     &tree,
                 )?;
@@ -7593,6 +7635,74 @@ mod claim_tests {
     #[test]
     fn the_word_the_runner_prints_is_the_constant() {
         assert_eq!(LEG_FINALIZED, "LEG_FINALIZED");
+    }
+}
+
+#[cfg(test)]
+mod seats_from_keys_tests {
+    use super::*;
+
+    /// A seat as `(index, account key, encryption key, mediator, auditor)`.
+    type SeatLine = (i16, Option<Vec<u8>>, Vec<u8>, bool, bool);
+
+    fn summary(seats: &[crate::reconcile::Seat]) -> Vec<SeatLine> {
+        seats
+            .iter()
+            .map(|s| {
+                (
+                    s.index,
+                    s.account_key.clone(),
+                    s.encryption_key.clone(),
+                    s.is_mediator,
+                    s.is_auditor,
+                )
+            })
+            .collect()
+    }
+
+    /// THE REVIEW'S FINDING 3 (chain chore 7). Every asset of ours — one
+    /// platform seat holding both roles at 0 — reads back as that one seat;
+    /// an asset of auditors alone reads each key at its position; and an
+    /// asset whose mediators the chain no longer pairs with their encryption
+    /// keys is REFUSED BY NAME, where the first draft paired them by the two
+    /// sets' sort order. The chain holds no pairing to check such a guess
+    /// against, so the refusal does not depend on the keys' values.
+    #[test]
+    fn the_seats_pair_only_where_the_chain_leaves_one_choice() {
+        let (m, e) = (vec![0xa1; 32], vec![0xe1; 32]);
+        assert_eq!(
+            summary(
+                &seats_from_keys(7, std::slice::from_ref(&m), std::slice::from_ref(&e))
+                    .expect("ours")
+            ),
+            vec![(0, Some(m.clone()), e.clone(), true, true)],
+            "one seat, both roles, index 0 — as `create_asset` registers"
+        );
+
+        let auditors = vec![vec![0xe1; 32], vec![0xe2; 32]];
+        assert_eq!(
+            summary(&seats_from_keys(7, &[], &auditors).expect("auditors alone")),
+            vec![
+                (0, None, auditors[0].clone(), false, true),
+                (1, None, auditors[1].clone(), false, true)
+            ],
+            "every encryption key an auditor's slot, by its position"
+        );
+
+        let mediators = vec![vec![0xa1; 32], vec![0xa2; 32]];
+        let enc_keys = vec![vec![0xe1; 32], vec![0xe2; 32]];
+        let refused = seats_from_keys(7, &mediators, &enc_keys)
+            .expect_err("two mediators are not paired by sort order");
+        let words = format!("{refused:#}");
+        assert!(
+            words.contains("asset 7 holds 2 mediator key(s) and 2 encryption key(s)")
+                && words.contains("is not guessed"),
+            "{words}"
+        );
+        assert!(
+            seats_from_keys(7, std::slice::from_ref(&m), &enc_keys).is_err(),
+            "one mediator among two encryption keys is no less a guess"
+        );
     }
 }
 

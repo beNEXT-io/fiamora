@@ -256,38 +256,21 @@ pub async fn history_for(
     for (_, _, settlement_ref, payload) in &created {
         let legs = crate::watcher::legs_of(payload)?;
         for (leg_id, encrypted) in legs.iter().enumerate() {
-            let leg = <polymesh_dart::LegEncrypted as codec::Decode>::decode(&mut &encrypted[..])
-                .context("a harvested leg did not decode")?;
-            let Some(opened) = crate::watcher::try_open_leg(seat, catalogue, &leg) else {
-                // Not one of our assets. Not an attribution failure — the
-                // harvest holds only classified settlements, and a leg that does
-                // not open under our seat is no asset of ours.
-                continue;
-            };
-            // ONE ASSET'S HISTORY — the truth per leg (chain chore 6). One seat,
-            // through the catalogue's key indices, opens every asset of ours, so a
-            // leg of another asset OPENS — and is not this account's history in
-            // THIS asset: replayed into this asset's state, the crate refuses it
-            // (*Asset-id mismatch between leg config and account state*). The
-            // scope names the asset by the settlement's row; this names it by the
-            // leg itself, and keeps a settlement's legs of another asset out of
-            // this asset's history whatever the scope admits. (The other half of
-            // a settlement whose legs span two assets — this asset's legs in a
-            // settlement whose row names the other — the row-keyed scope does not
-            // admit at all: see `operations_for`.)
-            if opened.asset_id != on_chain_asset {
-                continue;
-            }
-            let role = if opened.sender.encode() == account_encryption_key {
-                Role::Sender
-            } else if opened.receiver.encode() == account_encryption_key {
-                Role::Receiver
-            } else {
+            let Some((role, amount)) = attribute_leg(
+                seat,
+                catalogue,
+                account_encryption_key,
+                on_chain_asset,
+                settlement_ref,
+                leg_id,
+                encrypted,
+            )?
+            else {
                 continue;
             };
             mine.insert(
                 (settlement_ref.clone(), leg_id as i32),
-                (role, opened.amount, encrypted.clone()),
+                (role, amount, encrypted.clone()),
             );
         }
     }
@@ -343,7 +326,10 @@ pub async fn history_for(
                 })
             }
             ("ConfidentialAssets.ReceiverAffirmed", Role::Receiver) => {
-                Some(Operation::ReceiverAffirmation { leg: operand })
+                Some(Operation::ReceiverAffirmation {
+                    leg: operand,
+                    amount: *amount,
+                })
             }
             ("ConfidentialAssets.ReceiverClaimed", Role::Receiver) => {
                 Some(Operation::ReceiverClaim {
@@ -358,10 +344,16 @@ pub async fn history_for(
                 })
             }
             ("ConfidentialAssets.ReceiverAffirmationReverted", Role::Receiver) => {
-                Some(Operation::ReceiverRevert { leg: operand })
+                Some(Operation::ReceiverRevert {
+                    leg: operand,
+                    amount: *amount,
+                })
             }
             ("ConfidentialAssets.SenderCounterUpdated", Role::Sender) => {
-                Some(Operation::SenderCounterUpdate { leg: operand })
+                Some(Operation::SenderCounterUpdate {
+                    leg: operand,
+                    amount: *amount,
+                })
             }
             // The other party's events, and the two settlement-level kinds, move
             // nothing in THIS account. Skipped rather than refused: a sender's
@@ -374,6 +366,76 @@ pub async fn history_for(
         }
     }
     Ok(ops)
+}
+
+/// ONE HARVESTED LEG, ATTRIBUTED — `history_for`'s per-leg question, pure.
+///
+/// `Some((role, amount))` when the leg opens under our seat, names
+/// `on_chain_asset`, and has this account as sender or receiver; `None` for
+/// any other leg (the skips `history_for` documents). Bytes that are not a
+/// `LegEncrypted` are an error: a fact we hold and cannot read.
+///
+/// # A leg of the previous format is refused BY NAME (the review's finding 2)
+///
+/// `try_open_leg` reads a v0.1.0 leg through `from_v0`, so such a leg opens
+/// and is attributed like any other. It cannot be REPLAYED: the converted
+/// leg decrypts, and every proof over it is rejected (`polymesh-dart@406b834`
+/// `src/bp/leg.rs` 1516–1518). Before this check the first draft skipped the
+/// leg — it did not open — and the replay that followed came out a leaf
+/// short, which the caller's halt blames on the watcher's history: a halt
+/// accusing a neighbour of the precondition it never checked (rule 29). So
+/// the precondition is checked here, where it is known, and named.
+fn attribute_leg(
+    seat: &polymesh_dart::EncryptionKeyPair,
+    catalogue: &crate::watcher::SeatCatalogue,
+    account_encryption_key: &[u8],
+    on_chain_asset: polymesh_dart::AssetId,
+    settlement_ref: &[u8],
+    leg_id: usize,
+    encrypted: &[u8],
+) -> Result<Option<(Role, u64)>> {
+    let leg = <polymesh_dart::LegEncrypted as codec::Decode>::decode(&mut &encrypted[..])
+        .context("a harvested leg did not decode")?;
+    let Some(opened) = crate::watcher::try_open_leg(seat, catalogue, &leg) else {
+        // Not one of our assets. Not an attribution failure — the harvest
+        // holds only classified settlements, and a leg that does not open
+        // under our seat is no asset of ours.
+        return Ok(None);
+    };
+    // ONE ASSET'S HISTORY — the truth per leg (chain chore 6). One seat,
+    // through the catalogue's key indices, opens every asset of ours, so a
+    // leg of another asset OPENS — and is not this account's history in THIS
+    // asset: replayed into this asset's state, the crate refuses it
+    // (*Asset-id mismatch between leg config and account state*). The scope
+    // names the asset by the settlement's row; this names it by the leg
+    // itself, and keeps a settlement's legs of another asset out of this
+    // asset's history whatever the scope admits. (The other half of a
+    // settlement whose legs span two assets — this asset's legs in a
+    // settlement whose row names the other — the row-keyed scope does not
+    // admit at all: see `operations_for`.)
+    if opened.asset_id != on_chain_asset {
+        return Ok(None);
+    }
+    let role = if opened.sender.encode() == account_encryption_key {
+        Role::Sender
+    } else if opened.receiver.encode() == account_encryption_key {
+        Role::Receiver
+    } else {
+        return Ok(None);
+    };
+    if crate::watcher::is_previous_format(&leg) {
+        anyhow::bail!(
+            "settlement {} leg {leg_id} is this account's ({role:?}) in asset {on_chain_asset}, \
+             and it is {}: the account's history began before the chain moved to DART v1.0.0, \
+             and no replay can be built on such a leg — every proof over a converted leg is \
+             rejected. The watcher's history holds the leg; what this account lacks is a \
+             current sealed row (chain_account_states) to prove from, and a pre-upgrade account \
+             is not healed by replay",
+            hex::encode(settlement_ref),
+            crate::watcher::PREVIOUS_FORMAT
+        );
+    }
+    Ok(Some((role, opened.amount)))
 }
 
 /// `owner_of_asset` under a name the interpreter can call.
@@ -684,12 +746,12 @@ pub enum Operation {
     #[allow(missing_docs)]
     // P49 debt, allow-listed 2026-09-09 — document, then delete this line
     SenderAffirmation { leg: LegOperand, amount: u64 },
-    /// `ReceiverAffirmationProof` — the receiver accepted the leg. NO AMOUNT:
-    /// the receiver proves against what the sender encrypted (see
-    /// `build_receiver_affirmation`).
+    /// `ReceiverAffirmationProof` — the receiver accepted the leg. The balance
+    /// does not move; since v1.0.0 the proof is handed the leg's AMOUNT, which
+    /// it ties to what the sender encrypted (see `build_receiver_affirmation`).
     #[allow(missing_docs)]
     // P49 debt, allow-listed 2026-09-09 — document, then delete this line
-    ReceiverAffirmation { leg: LegOperand },
+    ReceiverAffirmation { leg: LegOperand, amount: u64 },
     /// `ReceiverClaimProof` — the receiver took the tokens into its balance.
     #[allow(missing_docs)]
     // P49 debt, allow-listed 2026-09-09 — document, then delete this line
@@ -714,13 +776,13 @@ pub enum Operation {
     /// `ReceiverRevertAffirmationProof` — arrives with the R2 refusal arc.
     #[allow(missing_docs)]
     // P49 debt, allow-listed 2026-09-09 — document, then delete this line
-    ReceiverRevert { leg: LegOperand },
+    ReceiverRevert { leg: LegOperand, amount: u64 },
     /// `SenderCounterUpdateProof` — the sender's finalisation, the fourth act:
     /// raised at Executed by the interpreter, run by `counter_update`, and
     /// folded here (F4).
     #[allow(missing_docs)]
     // P49 debt, allow-listed 2026-09-09 — document, then delete this line
-    SenderCounterUpdate { leg: LegOperand },
+    SenderCounterUpdate { leg: LegOperand, amount: u64 },
     /// `InstantSenderAffirmationProof` — `execute_instant_settlement`, a flow
     /// this platform does not use.
     #[allow(missing_docs)]
@@ -793,7 +855,11 @@ impl Operation {
 /// designed — ruling 27.
 ///
 /// Derived by reading `polymesh-dart@bbfb31e` for every public constructor that
-/// takes `&mut AccountAssetState`:
+/// takes `&mut AccountAssetState`, and RE-DERIVED at `406b834` (DART v1.0.0,
+/// chain chore 7): the same nine — `src/bp/asset.rs:315` and the two macros'
+/// eight at `src/bp/affirmation_proofs.rs` 291/313 and 734/756, with the
+/// machinery at 104/123, 547/566 and `src/bp/mint_split.rs:59`. At the first
+/// reading:
 ///
 ///   * `src/bp/asset.rs:268` — `AssetMintingProof::new`
 ///   * `src/bp/affirmation_proofs.rs` — eight types generated by the
@@ -878,7 +944,7 @@ pub fn replay(
                 )
                 .map_err(|e| anyhow::anyhow!("replay operation {i} (sender affirmation): {e:?}"))?;
             }
-            Operation::ReceiverAffirmation { leg } => {
+            Operation::ReceiverAffirmation { leg, amount } => {
                 let (leg_ref, encrypted) = leg.decode(i)?;
                 let _discarded = polymesh_dart::ReceiverAffirmationProof::<
                     PolymeshLimits,
@@ -888,6 +954,7 @@ pub fn replay(
                     keys.inner(),
                     &leg_ref,
                     &encrypted,
+                    *amount,
                     &mut state,
                     tree,
                 )
@@ -922,10 +989,10 @@ pub fn replay(
             // account goes on to be used again — the next cache miss would halt
             // on history the chain has already accepted.
             //
-            // NO AMOUNT — `no_balance!`. The receiver never held the tokens, so
-            // only the counter comes down, and the operand carries everything
-            // the proof needs.
-            Operation::ReceiverRevert { leg } => {
+            // NO BALANCE — `no_balance!`. The receiver never held the tokens, so
+            // only the counter comes down. Since v1.0.0 the proof is handed the
+            // leg's amount, which it ties to the leg without moving the balance.
+            Operation::ReceiverRevert { leg, amount } => {
                 let (leg_ref, encrypted) = leg.decode(i)?;
                 let _discarded = polymesh_dart::ReceiverRevertAffirmationProof::<
                     PolymeshLimits,
@@ -935,6 +1002,7 @@ pub fn replay(
                     keys.inner(),
                     &leg_ref,
                     &encrypted,
+                    *amount,
                     &mut state,
                     tree,
                 )
@@ -969,13 +1037,14 @@ pub fn replay(
             // `no_balance!`, and the same `get_state_for_decreasing_counter` the
             // receiver's revert takes: the counter comes down by one and the
             // balance does not move, through the crate's own constructor, as
-            // `custody_act` builds it live. No amount — the variant carries none
-            // because the proof takes none. Producible since PR 9 raised
+            // `custody_act` builds it live. The variant carries the leg's amount
+            // because v1.0.0's proof takes it (and the balance still does not
+            // move); until then it carried none. Producible since PR 9 raised
             // `counter_update` at Executed, so an issuer's history holds one
             // after every completed settlement and the next cache miss —
             // Diverged, Unsealable or Absent — has to replay it. Ruling 49's
             // argument, one operation along.
-            Operation::SenderCounterUpdate { leg } => {
+            Operation::SenderCounterUpdate { leg, amount } => {
                 let (leg_ref, encrypted) = leg.decode(i)?;
                 let _discarded = polymesh_dart::SenderCounterUpdateProof::<
                     PolymeshLimits,
@@ -985,6 +1054,7 @@ pub fn replay(
                     keys.inner(),
                     &leg_ref,
                     &encrypted,
+                    *amount,
                     &mut state,
                     tree,
                 )
@@ -2303,7 +2373,10 @@ mod tests {
             leg: leg.clone(),
             amount: AMOUNT,
         };
-        let update = Operation::SenderCounterUpdate { leg: leg.clone() };
+        let update = Operation::SenderCounterUpdate {
+            leg: leg.clone(),
+            amount: AMOUNT,
+        };
 
         let after_mint =
             replay(&w.keys, &DID, ASSET, &w.tree, std::slice::from_ref(&mint)).expect("mint");
@@ -2343,8 +2416,24 @@ mod tests {
         // THE LEAF THE CHAIN HOLDS: the live constructor, from the same state.
         let mut live = after_affirm.clone();
         let (leg_ref, encrypted) = leg.decode(2).expect("the operand decodes");
+        // THE LEG'S AMOUNT, NOT A CHOICE (chain chore 7; the review's finding
+        // 4): one more than the leg encrypts is REFUSED WHEN BUILT, by the
+        // crate's own check against the leg — measured, not left to a verifier.
+        let refused = crate::burst::build_sender_counter_update(
+            &w.keys,
+            &leg_ref,
+            &encrypted,
+            AMOUNT + 1,
+            &mut after_affirm.clone(),
+            &w.tree,
+        )
+        .expect_err("a counter update for another amount does not build");
+        assert!(
+            format!("{refused:#}").contains("amount does not match"),
+            "{refused:#}"
+        );
         let _proof = crate::burst::build_sender_counter_update(
-            &w.keys, &leg_ref, &encrypted, &mut live, &w.tree,
+            &w.keys, &leg_ref, &encrypted, AMOUNT, &mut live, &w.tree,
         )
         .expect("the live constructor");
         assert!(
@@ -2540,7 +2629,10 @@ mod tests {
                 leg: leg.clone(),
                 amount: 1,
             },
-            Operation::ReceiverAffirmation { leg: leg.clone() },
+            Operation::ReceiverAffirmation {
+                leg: leg.clone(),
+                amount: 1,
+            },
             Operation::ReceiverClaim {
                 leg: leg.clone(),
                 amount: 1,
@@ -2549,8 +2641,14 @@ mod tests {
                 leg: leg.clone(),
                 amount: 1,
             },
-            Operation::ReceiverRevert { leg: leg.clone() },
-            Operation::SenderCounterUpdate { leg: leg.clone() },
+            Operation::ReceiverRevert {
+                leg: leg.clone(),
+                amount: 1,
+            },
+            Operation::SenderCounterUpdate {
+                leg: leg.clone(),
+                amount: 1,
+            },
             Operation::InstantSenderAffirmation {
                 leg: leg.clone(),
                 amount: 1,
@@ -2741,6 +2839,7 @@ mod tests {
 
         let catalogue = crate::watcher::SeatCatalogue {
             key_indices: vec![0],
+            mediator_indices: vec![0],
             max_asset_id: Some(100),
             supplies: [(ASSET, 1_000_000)].into(),
         };
@@ -3128,6 +3227,7 @@ mod tests {
         // ONE SEAT OPENS BOTH: one key index, and the bounds cover both assets.
         let catalogue = crate::watcher::SeatCatalogue {
             key_indices: vec![0],
+            mediator_indices: vec![0],
             max_asset_id: Some(b.1),
             supplies: [(a.1, 1_000_000), (b.1, 1_000_000)].into(),
         };
@@ -3490,11 +3590,11 @@ mod tests {
             .map(|op| match op {
                 Operation::Mint { .. } => None,
                 Operation::SenderAffirmation { leg, .. }
-                | Operation::ReceiverAffirmation { leg }
+                | Operation::ReceiverAffirmation { leg, .. }
                 | Operation::ReceiverClaim { leg, .. }
                 | Operation::SenderRevert { leg, .. }
-                | Operation::ReceiverRevert { leg }
-                | Operation::SenderCounterUpdate { leg }
+                | Operation::ReceiverRevert { leg, .. }
+                | Operation::SenderCounterUpdate { leg, .. }
                 | Operation::InstantSenderAffirmation { leg, .. }
                 | Operation::InstantReceiverAffirmation { leg, .. } => {
                     Some((leg.settlement_ref, leg.leg_id))
@@ -3848,5 +3948,960 @@ mod tests {
         .await
         .expect_err("A's own unreadable settlement, in A's scope");
         w.sweep().await;
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // THE GOLDEN — chain chore 7, the order's stop 2 (e).
+    //
+    // The prover rebuilds an account's state by replaying the operations we
+    // recorded, from `init_asset_state` (`replay`). A move of the crate that
+    // changes what those operations rebuild to — the opening, a transition, the
+    // commitment — strands every account already on the chain: its leaf is no
+    // longer the state we derive, and its first proof meets `LeafNotFound`. So
+    // the states and commitments this build derives were captured ONCE, on
+    // `main`'s tree at DART v0.1.0 (`76f766f`, chain chore 6 merged), and every
+    // later build must rebuild the same commitments from the same recorded
+    // operations, against a tree that holds ONLY the recorded commitments — as
+    // the chain does.
+    //
+    //   GOLDEN_CAPTURE=1 cargo test … the_golden   writes the fixture (once)
+    //   cargo test … the_golden                    compares (always)
+    //
+    // A missing fixture FAILS rather than skips (rule 28). The world is the
+    // test master's issuer and investor in two assets: the four operations the
+    // order names — a mint, a sender's affirmation, a counter update, a
+    // receiver's claim — and the investor party to both assets (chain chore
+    // 6's case). The legs are recorded as encrypted, so a later build replays
+    // the ciphertexts the chain recorded rather than ones it made itself. Every
+    // leg operation records the leg's amount, including the three whose v0.1.0
+    // proof did not need it, so a build whose proofs do reads it from here.
+    // And every state is recorded with the bytes `write_cached` stores for it
+    // — the row a later build proves from before it replays (addendum 2, B).
+    //
+    // A SECOND GOLDEN BESIDE IT, AT v1.0.0 (addendum 3, B4): the same world,
+    // captured by this build on its own pin, whose rebuild from its recorded
+    // operations is green. It is what the NEXT protocol move is measured
+    // against, as `golden.json` was for this one:
+    //
+    //   GOLDEN_V1_CAPTURE=1 cargo test … the_golden_v1   writes it (once)
+    //   cargo test … the_golden_v1                       compares (always)
+    // ═══════════════════════════════════════════════════════════════════════
+
+    const GOLDEN: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/prover_state/golden.json"
+    );
+    /// The same world, captured at DART v1.0.0 (`406b834`), chain chore 7.
+    const GOLDEN_V1: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/prover_state/golden-v1.json"
+    );
+    /// The revision each golden is captured on, and on no other.
+    const GOLDEN_REV: &str = "76f766f732fbf290525fce663487d3c7fcc910c8";
+    const GOLDEN_V1_REV: &str = "406b8349e9cffeaaa48b854573f62286d6b37b7c";
+    /// The golden's two assets: numbers in the crate's state, no row anywhere.
+    const GOLDEN_A: u32 = 9700;
+    const GOLDEN_B: u32 = 9701;
+
+    /// Who, which asset, and each operation with its leg's amount.
+    type GoldenPlan = Vec<(&'static str, u32, Vec<(Operation, u64)>)>;
+
+    struct GoldenWorld {
+        issuer: crate::keys::ConfidentialKeys,
+        investor: crate::keys::ConfidentialKeys,
+        seat: crate::keys::ConfidentialKeys,
+        /// The tests' master, which seals the cache's rows as `write_cached` does.
+        master: EnvMasterSeed,
+    }
+
+    impl GoldenWorld {
+        fn new() -> Self {
+            crate::warm_dart_parameters();
+            let master = EnvMasterSeed::new(MASTER.into());
+            let keys = |label: crate::keys::DerivationLabel| {
+                master.confidential(&label).expect("confidential keys")
+            };
+            let (issuer, investor, seat) = (
+                keys(crate::keys::DerivationLabel::issuer("golden")),
+                keys(crate::keys::DerivationLabel::investor("golden")),
+                keys(crate::keys::DerivationLabel::platform_tier0()),
+            );
+            GoldenWorld {
+                issuer,
+                investor,
+                seat,
+                master,
+            }
+        }
+
+        /// The bytes `write_cached` stores for a state: its SCALE encoding, sealed.
+        fn sealed(&self, state: &AccountAssetState) -> String {
+            hex::encode(
+                self.master
+                    .seal_state(&state.encode())
+                    .expect("seal the state"),
+            )
+        }
+
+        fn keys(&self, who: &str) -> &crate::keys::ConfidentialKeys {
+            match who {
+                "issuer" => &self.issuer,
+                "investor" => &self.investor,
+                other => panic!("the golden names no account {other:?}"),
+            }
+        }
+
+        /// One leg, issuer to investor, encrypted as the platform encrypts it:
+        /// the asset id revealed (ruling 22), the platform seat at index 0.
+        fn leg(&self, asset: u32, amount: u64, settlement: u8) -> LegOperand {
+            use polymesh_dart::{AssetState, Leg, LegConfig, PolymeshLimits};
+            let p = self.seat.inner().public_keys();
+            let state = AssetState::new::<PolymeshLimits>(asset, &[(p.acct, p.enc)], &[p.enc])
+                .expect("asset state");
+            let (enc_keys, med_keys) = state.get_encryption_and_mediator_keys().expect("keys");
+            let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+            let config = LegConfig {
+                reveal_asset_id: true,
+                ..Default::default()
+            };
+            let (_, encrypted, _) = Leg::new(
+                self.issuer.inner().public_keys().enc,
+                self.investor.inner().public_keys().enc,
+                asset,
+                amount,
+            )
+            .expect("leg")
+            .encrypt(&mut rng, config.into(), enc_keys, med_keys, Vec::new())
+            .expect("encrypt");
+            let mut settlement_ref = [0xc7u8; 32];
+            settlement_ref[1] = settlement;
+            LegOperand {
+                settlement_ref,
+                leg_id: 0,
+                encrypted: encrypted.encode(),
+            }
+        }
+
+        /// The plan: who, which asset, which operations — in the order the
+        /// chain would see them, so each account's leaves are in the tree before
+        /// the next proof needs them.
+        fn plan(&self) -> GoldenPlan {
+            let one = self.leg(GOLDEN_A, 300, 1);
+            let two = self.leg(GOLDEN_B, 100, 2);
+            vec![
+                (
+                    "issuer",
+                    GOLDEN_A,
+                    vec![
+                        (Operation::Mint { amount: 5_000 }, 0),
+                        (
+                            Operation::SenderAffirmation {
+                                leg: one.clone(),
+                                amount: 300,
+                            },
+                            300,
+                        ),
+                        (
+                            Operation::SenderCounterUpdate {
+                                leg: one.clone(),
+                                amount: 300,
+                            },
+                            300,
+                        ),
+                    ],
+                ),
+                (
+                    "issuer",
+                    GOLDEN_B,
+                    vec![
+                        (Operation::Mint { amount: 7_000 }, 0),
+                        (
+                            Operation::SenderAffirmation {
+                                leg: two.clone(),
+                                amount: 100,
+                            },
+                            100,
+                        ),
+                    ],
+                ),
+                (
+                    "investor",
+                    GOLDEN_A,
+                    vec![
+                        (
+                            Operation::ReceiverAffirmation {
+                                leg: one.clone(),
+                                amount: 300,
+                            },
+                            300,
+                        ),
+                        (
+                            Operation::ReceiverClaim {
+                                leg: one,
+                                amount: 300,
+                            },
+                            300,
+                        ),
+                    ],
+                ),
+                (
+                    "investor",
+                    GOLDEN_B,
+                    vec![
+                        (
+                            Operation::ReceiverAffirmation {
+                                leg: two.clone(),
+                                amount: 100,
+                            },
+                            100,
+                        ),
+                        (
+                            Operation::ReceiverClaim {
+                                leg: two,
+                                amount: 100,
+                            },
+                            100,
+                        ),
+                    ],
+                ),
+            ]
+        }
+    }
+
+    fn golden_leg_json(leg: &LegOperand) -> serde_json::Value {
+        serde_json::json!({
+            "settlement_ref": hex::encode(leg.settlement_ref),
+            "leg_id": leg.leg_id,
+            "encrypted": hex::encode(&leg.encrypted),
+        })
+    }
+
+    fn golden_leg_of(v: &serde_json::Value) -> LegOperand {
+        let bytes = |key: &str| hex::decode(v[key].as_str().expect(key)).expect(key);
+        LegOperand {
+            settlement_ref: bytes("settlement_ref").try_into().expect("32 bytes"),
+            leg_id: v["leg_id"].as_u64().expect("leg_id") as u8,
+            encrypted: bytes("encrypted"),
+        }
+    }
+
+    /// An operation as the golden records it. `leg_amount` is the leg's amount
+    /// for every operation that acts on a leg, whether or not its proof took it.
+    fn golden_op_json(op: &Operation, leg_amount: u64) -> serde_json::Value {
+        match op {
+            Operation::Mint { amount } => serde_json::json!({ "op": "mint", "amount": amount }),
+            Operation::SenderAffirmation { leg, amount } => serde_json::json!({
+                "op": "sender_affirmation", "leg": golden_leg_json(leg), "amount": amount,
+                "leg_amount": leg_amount,
+            }),
+            Operation::SenderCounterUpdate { leg, .. } => serde_json::json!({
+                "op": "sender_counter_update", "leg": golden_leg_json(leg), "leg_amount": leg_amount,
+            }),
+            Operation::ReceiverAffirmation { leg, .. } => serde_json::json!({
+                "op": "receiver_affirmation", "leg": golden_leg_json(leg), "leg_amount": leg_amount,
+            }),
+            Operation::ReceiverClaim { leg, amount } => serde_json::json!({
+                "op": "receiver_claim", "leg": golden_leg_json(leg), "amount": amount,
+                "leg_amount": leg_amount,
+            }),
+            other => panic!("the golden records the four operations the order names: {other:?}"),
+        }
+    }
+
+    fn golden_op_of(v: &serde_json::Value) -> Operation {
+        let amount = || v["amount"].as_u64().expect("amount");
+        let leg_amount = || v["leg_amount"].as_u64().expect("leg_amount");
+        let leg = || golden_leg_of(&v["leg"]);
+        match v["op"].as_str().expect("op") {
+            "mint" => Operation::Mint { amount: amount() },
+            "sender_affirmation" => Operation::SenderAffirmation {
+                leg: leg(),
+                amount: amount(),
+            },
+            // THE LEG'S AMOUNT, RECORDED FOR THIS: v0.1.0's proofs for these two
+            // took none, v1.0.0's take it — read from the golden, never changed.
+            "sender_counter_update" => Operation::SenderCounterUpdate {
+                leg: leg(),
+                amount: leg_amount(),
+            },
+            "receiver_affirmation" => Operation::ReceiverAffirmation {
+                leg: leg(),
+                amount: leg_amount(),
+            },
+            "receiver_claim" => Operation::ReceiverClaim {
+                leg: leg(),
+                amount: amount(),
+            },
+            other => panic!("the golden names no operation {other:?}"),
+        }
+    }
+
+    fn golden_commitment(state: &AccountAssetState) -> String {
+        hex::encode(state.current_commitment().expect("a commitment").encode())
+    }
+
+    fn golden_insert(tree: &mut Replica, commitment_hex: &str) {
+        let bytes = hex::decode(commitment_hex).expect("hex");
+        let commitment =
+            <polymesh_dart::AccountStateCommitment as codec::Decode>::decode(&mut &bytes[..])
+                .expect("a recorded commitment");
+        tree.insert(commitment.as_leaf_value().expect("a leaf value"))
+            .expect("insert the recorded leaf");
+    }
+
+    /// Which of the state's own fields differ from the recorded state's — the
+    /// golden's diagnosis when a commitment does not match.
+    fn golden_fields_differing(ours: &AccountAssetState, recorded_hex: &str) -> String {
+        let bytes = hex::decode(recorded_hex).expect("hex");
+        let Ok(recorded) = <AccountAssetState as codec::Decode>::decode(&mut &bytes[..]) else {
+            return "the recorded state does not decode in this build's layout".to_string();
+        };
+        let (a, b) = (&ours.current_state, &recorded.current_state);
+        let fields: [(&str, bool); 9] = [
+            ("keys", a.keys.encode() == b.keys.encode()),
+            ("balance", a.balance == b.balance),
+            ("counter", a.counter == b.counter),
+            ("identity", a.identity.encode() == b.identity.encode()),
+            ("asset_id", a.asset_id == b.asset_id),
+            ("rho", a.rho.encode() == b.rho.encode()),
+            (
+                "current_rho",
+                a.current_rho.encode() == b.current_rho.encode(),
+            ),
+            ("randomness", a.randomness.encode() == b.randomness.encode()),
+            (
+                "current_randomness",
+                a.current_randomness.encode() == b.current_randomness.encode(),
+            ),
+        ];
+        let differ: Vec<&str> = fields
+            .iter()
+            .filter(|(_, same)| !same)
+            .map(|(name, _)| *name)
+            .collect();
+        format!("fields that differ from the recorded state: {differ:?}")
+    }
+
+    /// Which golden: its file, the one revision it is captured on, and its
+    /// provenance's words.
+    struct GoldenFile {
+        path: &'static str,
+        rev: &'static str,
+        what: &'static str,
+        captured_on: &'static str,
+        by: &'static str,
+    }
+
+    /// v0.1.0's, captured at commit 0 — its provenance as the file records it.
+    const V0: GoldenFile = GoldenFile {
+        path: GOLDEN,
+        rev: GOLDEN_REV,
+        what: "the order's stop 2 (e)",
+        captured_on: "main at de83461 (chain chore 6 merged), run/chain-chore-7 commit 0",
+        by: "prover_state::tests::the_golden_rebuilds_from_its_recorded_operations, \
+             GOLDEN_CAPTURE=1",
+    };
+
+    /// v1.0.0's, beside it (addendum 3, B4).
+    const V1: GoldenFile = GoldenFile {
+        path: GOLDEN_V1,
+        rev: GOLDEN_V1_REV,
+        what: "addendum 3, B4 — the golden the next protocol move is measured against",
+        captured_on: "run/chain-chore-7 commit 9, on ff561f9",
+        by: "prover_state::tests::the_golden_v1_rebuilds_from_its_recorded_operations, \
+             GOLDEN_V1_CAPTURE=1",
+    };
+
+    /// Writes a golden: on its own revision, once — and on no other build. A
+    /// golden IS one revision's states; a capture on another pin would
+    /// overwrite the evidence with the thing it is evidence against.
+    fn golden_capture(w: &GoldenWorld, file: &GoldenFile) {
+        assert_eq!(
+            crate::version::DART_REV,
+            file.rev,
+            "{} is captured on DART {} only",
+            file.path,
+            file.rev
+        );
+        crate::warm_dart_parameters();
+        let mut tree = Replica::new(1).expect("an account tree");
+        let mut accounts = Vec::new();
+        for (who, asset, steps) in w.plan() {
+            let keys = w.keys(who);
+            let (opening, _) = keys
+                .inner()
+                .init_asset_state(asset, 0, &DID)
+                .expect("the registered state");
+            insert_leaf(&mut tree, &opening);
+            let ops: Vec<Operation> = steps.iter().map(|(op, _)| op.clone()).collect();
+            let mut recorded = Vec::new();
+            for (k, (op, leg_amount)) in steps.iter().enumerate() {
+                let state = replay(keys, &DID, asset, &tree, &ops[..=k])
+                    .unwrap_or_else(|e| panic!("{who} in {asset}, operation {k}: {e:#}"));
+                insert_leaf(&mut tree, &state);
+                recorded.push(serde_json::json!({
+                    "operation": golden_op_json(op, *leg_amount),
+                    "state": hex::encode(state.encode()),
+                    "sealed": w.sealed(&state),
+                    "commitment": golden_commitment(&state),
+                }));
+            }
+            let public = keys.inner().public_keys();
+            accounts.push(serde_json::json!({
+                "who": who,
+                "asset": asset,
+                "account_public": hex::encode(public.acct.encode()),
+                "encryption_public": hex::encode(public.enc.encode()),
+                "opening": {
+                    "state": hex::encode(opening.encode()),
+                    "sealed": w.sealed(&opening),
+                    "commitment": golden_commitment(&opening),
+                },
+                "steps": recorded,
+            }));
+        }
+        let golden = serde_json::json!({
+            "provenance": {
+                "what": format!(
+                    "the states and commitments the prover derives for the test master's issuer \
+                     and investor in two assets, from the operations recorded here; chain chore 7, \
+                     {}",
+                    file.what
+                ),
+                "captured_on": file.captured_on,
+                "dart": crate::version::DART_REV,
+                "by": file.by,
+                "master": "the tests' MASTER; labels issuer:golden, investor:golden, platform_tier0",
+                "sealed": "each state as write_cached stores it in chain_account_states: its SCALE \
+                           encoding sealed by the master (seal_state); addendum 2, B",
+                "did": hex::encode(DID),
+            },
+            "accounts": accounts,
+        });
+        std::fs::create_dir_all(
+            std::path::Path::new(file.path)
+                .parent()
+                .expect("a directory"),
+        )
+        .expect("the fixture directory");
+        std::fs::write(
+            file.path,
+            serde_json::to_string_pretty(&golden).expect("json") + "\n",
+        )
+        .expect("write the golden");
+    }
+
+    /// THE HEAL, COMPARED: every account's opening, then every step, rebuilt by
+    /// this build from the recorded operations against a tree of the recorded
+    /// commitments alone. `None` when all thirteen match; else the first that
+    /// does not, naming the account, the step and the fields that differ. The
+    /// keys are asserted outright: they must not move on any build.
+    fn golden_heal_first_difference(w: &GoldenWorld, file: &GoldenFile) -> Option<String> {
+        let text = std::fs::read_to_string(file.path).unwrap_or_else(|e| {
+            panic!(
+                "the golden is missing ({}): {e} — it is captured once on DART {} ({}); a \
+                 missing golden fails, never skips (rule 28)",
+                file.path, file.rev, file.by
+            )
+        });
+        let golden: serde_json::Value = serde_json::from_str(&text).expect("the golden's json");
+        let accounts = golden["accounts"].as_array().expect("accounts");
+        assert_eq!(accounts.len(), 4, "two accounts in two assets");
+
+        // THE TREE THE CHAIN HOLDS: the recorded commitments and nothing else.
+        let mut tree = Replica::new(1).expect("an account tree");
+        for account in accounts {
+            golden_insert(
+                &mut tree,
+                account["opening"]["commitment"].as_str().expect("opening"),
+            );
+            for step in account["steps"].as_array().expect("steps") {
+                golden_insert(&mut tree, step["commitment"].as_str().expect("commitment"));
+            }
+        }
+
+        for account in accounts {
+            let who = account["who"].as_str().expect("who");
+            let asset = account["asset"].as_u64().expect("asset") as u32;
+            let keys = w.keys(who);
+            let public = keys.inner().public_keys();
+            assert_eq!(
+                (
+                    hex::encode(public.acct.encode()),
+                    hex::encode(public.enc.encode())
+                ),
+                (
+                    account["account_public"].as_str().expect("key").to_string(),
+                    account["encryption_public"]
+                        .as_str()
+                        .expect("key")
+                        .to_string()
+                ),
+                "{who}: this build derives different keys from the same master and label"
+            );
+
+            crate::warm_dart_parameters();
+            let (opening, _) = keys
+                .inner()
+                .init_asset_state(asset, 0, &DID)
+                .expect("the registered state");
+            if golden_commitment(&opening)
+                != account["opening"]["commitment"].as_str().expect("opening")
+            {
+                return Some(format!(
+                    "{who} in {asset}: the opening this build derives is not the opening the chain \
+                     holds — {}",
+                    golden_fields_differing(
+                        &opening,
+                        account["opening"]["state"].as_str().expect("state")
+                    )
+                ));
+            }
+
+            let steps = account["steps"].as_array().expect("steps");
+            let ops: Vec<Operation> = steps
+                .iter()
+                .map(|s| golden_op_of(&s["operation"]))
+                .collect();
+            for (k, step) in steps.iter().enumerate() {
+                let state = match replay(keys, &DID, asset, &tree, &ops[..=k]) {
+                    Ok(state) => state,
+                    Err(e) => {
+                        return Some(format!(
+                            "{who} in {asset}: the recorded operations 0..={k} do not replay: {e:#}"
+                        ))
+                    }
+                };
+                if golden_commitment(&state) != step["commitment"].as_str().expect("commitment") {
+                    return Some(format!(
+                        "{who} in {asset}, after operation {k} ({}): the state this build \
+                         rebuilds is not the state the chain holds — {}",
+                        step["operation"]["op"],
+                        golden_fields_differing(&state, step["state"].as_str().expect("state"))
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    /// (ii) THE HEAL AS IT STANDS — pinned as the measured fact it is on DART
+    /// v1.0.0, not left red (addendum 2, B (ii); the paper `fiamora-chain-
+    /// chore-7-f1-measured-12nov.md`). A pre-upgrade account cannot be rebuilt
+    /// by replay from this build's opening: the first account fails at its
+    /// opening, and exactly the identity and the four random fields differ —
+    /// the keys, the balance, the counter and the asset do not. The founder
+    /// ruled (addendum 3, 12 November): the Testnet data is made again from
+    /// scratch after the upgrade — no migration of ours, no rebuild of an
+    /// account opened at v0.1.0. So this is the pinned LIMIT, not a defect
+    /// awaiting a fix: an account opened at v0.1.0 cannot be rebuilt by this
+    /// build.
+    ///
+    /// On commit 0's tree (v0.1.0) the same comparison found no difference;
+    /// `GOLDEN_CAPTURE=1` still routes here, and `golden_capture` refuses any
+    /// build but that one.
+    #[test]
+    fn the_golden_heal_as_it_stands_cannot_rebuild_a_pre_upgrade_account() {
+        let w = GoldenWorld::new();
+        if std::env::var_os("GOLDEN_CAPTURE").is_some() {
+            golden_capture(&w, &V0);
+        }
+        assert_eq!(
+            golden_heal_first_difference(&w, &V0).as_deref(),
+            Some(
+                "issuer in 9700: the opening this build derives is not the opening the chain \
+                 holds — fields that differ from the recorded state: [\"identity\", \"rho\", \
+                 \"current_rho\", \"randomness\", \"current_randomness\"]"
+            ),
+            "the heal as it stands, on DART v1.0.0"
+        );
+    }
+
+    /// THE GOLDEN AT v1.0.0 REBUILDS FROM ITS RECORDED OPERATIONS (addendum 3,
+    /// B4). The same world as `golden.json`, captured by this build on its own
+    /// pin: every opening and every step this build rebuilds, from the recorded
+    /// operations against a tree of the recorded commitments alone, is the
+    /// recorded leaf — thirteen of thirteen. It is what the next protocol move
+    /// is measured against, exactly as `golden.json` measured this one; its
+    /// legs are this build's own (v1.0.0's layout), so the next move meets
+    /// them as this move met v0.1.0's.
+    #[test]
+    fn the_golden_v1_rebuilds_from_its_recorded_operations() {
+        let w = GoldenWorld::new();
+        if std::env::var_os("GOLDEN_V1_CAPTURE").is_some() {
+            golden_capture(&w, &V1);
+        }
+        assert_eq!(
+            golden_heal_first_difference(&w, &V1),
+            None,
+            "the v1.0.0 golden rebuilds from its recorded operations on DART v1.0.0"
+        );
+        let golden: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(GOLDEN_V1).expect("the v1 golden"))
+                .expect("its json");
+        assert_eq!(
+            golden["provenance"]["dart"].as_str(),
+            Some(GOLDEN_V1_REV),
+            "captured on this pin"
+        );
+        for account in golden["accounts"].as_array().expect("accounts") {
+            for step in account["steps"].as_array().expect("steps") {
+                if let Some(leg) = step["operation"].get("leg") {
+                    let leg = golden_leg_of(leg);
+                    let encrypted = <polymesh_dart::LegEncrypted as codec::Decode>::decode(
+                        &mut &leg.encrypted[..],
+                    )
+                    .expect("a LegEncrypted");
+                    assert!(
+                        encrypted.decode().is_ok(),
+                        "its legs are this build's own layout"
+                    );
+                }
+            }
+        }
+    }
+
+    /// THE CACHE'S ROWS, AS RECORDED (addendum 2, B). The gateway proves from a
+    /// row of `chain_account_states` where it is current, and replays only
+    /// where it is absent or stale (`resolve_for_proof`). So each golden holds
+    /// each state as `write_cached` sealed it, and this asks of every one, in
+    /// both goldens: does the row this build opens decode to the state recorded
+    /// beside it, committing to the same leaf? Sealing is ours, not the
+    /// crate's; the decode is the crate's layout. Whether such a row is current
+    /// and still PROVES on a later build is asked where that build is.
+    #[test]
+    fn the_golden_sealed_rows_open_to_its_states() {
+        let w = GoldenWorld::new();
+        for file in [&V0, &V1] {
+            golden_sealed_rows_open(&w, file);
+        }
+    }
+
+    fn golden_sealed_rows_open(w: &GoldenWorld, file: &GoldenFile) {
+        let text = std::fs::read_to_string(file.path).expect("the golden");
+        let golden: serde_json::Value = serde_json::from_str(&text).expect("the golden's json");
+        let mut rows = 0;
+        for account in golden["accounts"].as_array().expect("accounts") {
+            let who = account["who"].as_str().expect("who");
+            let asset = account["asset"].as_u64().expect("asset");
+            let steps = account["steps"].as_array().expect("steps");
+            for recorded in std::iter::once(&account["opening"]).chain(steps.iter()) {
+                let sealed =
+                    hex::decode(recorded["sealed"].as_str().expect("sealed")).expect("hex");
+                let plain = w
+                    .master
+                    .open_state(&sealed)
+                    .expect("open the row")
+                    .unwrap_or_else(|| panic!("{who} in {asset}: the row does not open"));
+                let state = <AccountAssetState as codec::Decode>::decode(&mut &plain[..])
+                    .unwrap_or_else(|e| {
+                        panic!("{who} in {asset}: the row opens and does not decode: {e}")
+                    });
+                assert_eq!(
+                    golden_commitment(&state),
+                    recorded["commitment"].as_str().expect("commitment"),
+                    "{who} in {asset}: the row opens to another state — {}",
+                    golden_fields_differing(&state, recorded["state"].as_str().expect("state"))
+                );
+                rows += 1;
+            }
+        }
+        assert_eq!(rows, 13, "{}: four openings and nine steps", file.path);
+    }
+
+    // ── ADDENDUM 2, B: THE THREE QUESTIONS OF A PRE-UPGRADE ACCOUNT ──────────
+    //
+    // (i) the cache: does a row sealed before the pin moved still prove after?
+    //     `the_golden_sealed_rows_open_to_its_states` above, and
+    //     `the_golden_sealed_rows_are_current_and_still_prove` below.
+    // (ii) the heal as it stands:
+    //     `the_golden_heal_as_it_stands_cannot_rebuild_a_pre_upgrade_account` —
+    //     it cannot, on DART v1.0.0, at the opening, as the reading measured;
+    //     pinned as that fact.
+    // (iii) the heal with the legacy opening and a `from_v0` history: MEASURED
+    //     GREEN (13 of 13 leaves; `fiamora-chain-chore-7-f1-measured-12nov.md`)
+    //     by a test-only helper — v0.1.0's opening through the arkworks fork's
+    //     `LegacyFieldHasher`, three dev-dependencies — which addendum 3
+    //     removed with the founder's ruling: no migration of ours, the Testnet
+    //     data made again from scratch. What it measured is kept in the paper
+    //     and the PR body; the path is not built.
+    //
+    // Kept: (i), the property the next protocol move will need — a row sealed
+    // at the old pin proves at the new one — and (ii), the pinned limit.
+
+    fn golden_json() -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(GOLDEN).expect("the golden"))
+            .expect("the golden's json")
+    }
+
+    /// A recorded row, opened as `read_cached` opens one.
+    fn golden_open(w: &GoldenWorld, recorded: &serde_json::Value) -> AccountAssetState {
+        let sealed = hex::decode(recorded["sealed"].as_str().expect("sealed")).expect("hex");
+        let plain = w
+            .master
+            .open_state(&sealed)
+            .expect("open the row")
+            .expect("the row opens");
+        <AccountAssetState as codec::Decode>::decode(&mut &plain[..]).expect("the row decodes")
+    }
+
+    /// (i) THE CACHE, ON THIS BUILD. The rows a v0.1.0 build sealed, opened
+    /// here: each account's last row is CURRENT against the chain's own tree
+    /// and spent nullifiers — its leaf present, its nullifier unpublished —
+    /// while the opening it moved past is not (rule 20's pair). And a sender's
+    /// and a receiver's affirmation built FROM those rows, on a new leg of the
+    /// old asset made by this build, verify under the crate's own verifier.
+    /// Green means an account that has acted proves on from its row after the
+    /// upgrade, and only the heal is in question.
+    #[tokio::test]
+    async fn the_golden_sealed_rows_are_current_and_still_prove() {
+        let w = GoldenWorld::new();
+        let golden = golden_json();
+        let accounts = golden["accounts"].as_array().expect("accounts");
+
+        // THE CHAIN AS THE GOLDEN LEFT IT: every recorded leaf in the tree, and
+        // the nullifier of every state an account moved past, published.
+        let mut tree = Replica::new(1).expect("an account tree");
+        let mut published = Published::default();
+        let mut last: Vec<(String, u32, AccountAssetState)> = Vec::new();
+        for account in accounts {
+            let who = account["who"].as_str().expect("who").to_string();
+            let asset = account["asset"].as_u64().expect("asset") as u32;
+            let steps = account["steps"].as_array().expect("steps");
+            let rows: Vec<&serde_json::Value> = std::iter::once(&account["opening"])
+                .chain(steps.iter())
+                .collect();
+            let states: Vec<AccountAssetState> = rows.iter().map(|r| golden_open(&w, r)).collect();
+            for row in &rows {
+                golden_insert(&mut tree, row["commitment"].as_str().expect("commitment"));
+            }
+            let (current, moved_past) = states.split_last().expect("an opening at least");
+            for state in moved_past {
+                published.publish(state);
+            }
+            last.push((who, asset, current.clone()));
+        }
+
+        for (who, asset, state) in &last {
+            assert!(
+                is_current(&tree, &published, state)
+                    .await
+                    .expect("judge the row"),
+                "{who} in {asset}: the row a v0.1.0 build sealed is current on this build"
+            );
+        }
+        let superseded = golden_open(&w, &accounts[0]["opening"]);
+        assert!(
+            !is_current(&tree, &published, &superseded)
+                .await
+                .expect("judge the row"),
+            "and a row the account moved past is not — the same leaf, its nullifier published"
+        );
+
+        // A NEW LEG OF THE OLD ASSET, made by this build: the issuer sends 50 of
+        // asset 9700 to the investor, each proving from its v0.1.0 row.
+        const NEW: u64 = 50;
+        let leg = w.leg(GOLDEN_A, NEW, 3);
+        let (leg_ref, encrypted) = leg.decode(0).expect("this build's own leg");
+        tree.set_block_number(9_701)
+            .expect("the tree knows its block");
+        let root = tree.root().expect("a root to verify against");
+        let mut rng = <rand_chacha::ChaCha20Rng as rand::SeedableRng>::from_entropy();
+        let row = |who: &str| {
+            last.iter()
+                .find(|(w, a, _)| w == who && *a == GOLDEN_A)
+                .map(|(_, _, s)| s.clone())
+                .expect("the account's row in the old asset")
+        };
+
+        let mut issuer = row("issuer");
+        let sender = crate::burst::build_sender_affirmation(
+            &w.issuer,
+            &leg_ref,
+            NEW,
+            &encrypted,
+            &mut issuer,
+            &tree,
+        )
+        .expect("a sender's affirmation builds from the v0.1.0 row");
+        sender
+            .verify(&encrypted, &root, &mut rng)
+            .expect("and the crate's own verifier accepts it");
+
+        let mut investor = row("investor");
+        let receiver = crate::burst::build_receiver_affirmation(
+            &w.investor,
+            &leg_ref,
+            &encrypted,
+            NEW,
+            &mut investor,
+            &tree,
+        )
+        .expect("a receiver's affirmation builds from the v0.1.0 row");
+        receiver
+            .verify(&encrypted, &root, &mut rng)
+            .expect("and the crate's own verifier accepts it");
+    }
+
+    /// The golden's seat catalogue: the platform seat at index 0 on both
+    /// assets, each asset's amount search bounded at 5,000 — not each issuer's
+    /// mint (9700's is 5,000, 9701's is 7,000). The bound serves because it only
+    /// has to cover the golden's legs, 300 in 9700 and 100 in 9701.
+    fn golden_catalogue() -> crate::watcher::SeatCatalogue {
+        crate::watcher::SeatCatalogue {
+            key_indices: vec![0],
+            mediator_indices: vec![0],
+            max_asset_id: Some(GOLDEN_B),
+            supplies: [(GOLDEN_A, 5_000), (GOLDEN_B, 5_000)].into(),
+        }
+    }
+
+    /// A recorded leg: `(settlement_ref, leg_id, bytes, asset, the leg's amount)`.
+    type GoldenLeg = ([u8; 32], u8, Vec<u8>, u32, u64);
+
+    /// Every leg the golden records, once — v0.1.0's ciphertexts, as the chain
+    /// holds them.
+    fn golden_legs() -> Vec<GoldenLeg> {
+        let golden = golden_json();
+        let mut out: Vec<GoldenLeg> = Vec::new();
+        for account in golden["accounts"].as_array().expect("accounts") {
+            let asset = account["asset"].as_u64().expect("asset") as u32;
+            for step in account["steps"].as_array().expect("steps") {
+                let recorded = &step["operation"];
+                if let Some(leg) = recorded.get("leg") {
+                    let leg = golden_leg_of(leg);
+                    let amount = recorded["leg_amount"].as_u64().expect("leg_amount");
+                    if !out
+                        .iter()
+                        .any(|(r, i, ..)| (*r, *i) == (leg.settlement_ref, leg.leg_id))
+                    {
+                        out.push((leg.settlement_ref, leg.leg_id, leg.encrypted, asset, amount));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// THE REVIEW'S FINDING 1, ON OUR OWN SIDE — A PRE-UPGRADE LEG OF OURS
+    /// OPENS, READ THROUGH. The golden's legs are v0.1.0's, encrypted to the
+    /// golden's platform seat: this build's layout does not decode one, and
+    /// `try_open_leg` — the one opener tier 2, the ingest, the leg rows and the
+    /// history share — opens every one under the seat, to the recorded asset
+    /// and amount. The first draft named and set such a leg aside, so the
+    /// watcher would have dropped a pre-upgrade settlement of ours that v0.1.0
+    /// kept; the stranger's half is the watcher's
+    /// (`a_leg_of_the_previous_format_is_read_through_and_classified_as_before`).
+    #[test]
+    fn a_pre_upgrade_leg_of_ours_opens_read_through() {
+        let w = GoldenWorld::new();
+        let legs = golden_legs();
+        assert_eq!(legs.len(), 2, "the golden settles two legs, one per asset");
+        for (settlement_ref, leg_id, bytes, asset, amount) in legs {
+            let leg = <polymesh_dart::LegEncrypted as codec::Decode>::decode(&mut &bytes[..])
+                .expect("the harvested bytes are a LegEncrypted");
+            assert!(
+                crate::watcher::is_previous_format(&leg),
+                "{}/{leg_id}: a v0.1.0 leg",
+                hex::encode(settlement_ref)
+            );
+            let opened =
+                crate::watcher::try_open_leg(&w.seat.inner().enc, &golden_catalogue(), &leg)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{}/{leg_id}: a pre-upgrade leg of ours does not open under our seat",
+                            hex::encode(settlement_ref)
+                        )
+                    });
+            assert_eq!((opened.asset_id, opened.amount), (asset, amount));
+            assert_eq!(
+                opened.sender.encode(),
+                w.issuer.inner().public_keys().enc.encode(),
+                "the issuer sent it"
+            );
+        }
+    }
+
+    /// THE REVIEW'S FINDING 2 — THE HISTORY REFUSES A PRE-UPGRADE LEG BY NAME
+    /// (rule 29). Each golden leg, attributed to its sender and to its
+    /// receiver, is an error that names the leg, the side, the asset and the
+    /// previous format, and says the watcher's history holds it; this build's
+    /// own leg of the same shape attributes as it always did, and a leg of the
+    /// other asset is no part of this asset's history — refused by nothing.
+    #[test]
+    fn the_history_refuses_a_pre_upgrade_leg_by_name() {
+        let w = GoldenWorld::new();
+        let seat = &w.seat.inner().enc;
+        let catalogue = golden_catalogue();
+        let issuer = w.issuer.inner().public_keys().enc.encode();
+        let investor = w.investor.inner().public_keys().enc.encode();
+        for (settlement_ref, leg_id, bytes, asset, _) in golden_legs() {
+            for (account, side) in [(&issuer, "Sender"), (&investor, "Receiver")] {
+                let refused = attribute_leg(
+                    seat,
+                    &catalogue,
+                    account,
+                    asset,
+                    &settlement_ref,
+                    usize::from(leg_id),
+                    &bytes,
+                )
+                .expect_err("a pre-upgrade leg is not attributed for a replay");
+                let words = format!("{refused:#}");
+                for needle in [
+                    format!("settlement {} leg {leg_id}", hex::encode(settlement_ref)),
+                    format!("({side}) in asset {asset}"),
+                    crate::watcher::PREVIOUS_FORMAT.to_string(),
+                    "The watcher's history holds the leg".to_string(),
+                ] {
+                    assert!(words.contains(&needle), "{needle:?} not in: {words}");
+                }
+            }
+            let other = if asset == GOLDEN_A {
+                GOLDEN_B
+            } else {
+                GOLDEN_A
+            };
+            assert_eq!(
+                attribute_leg(
+                    seat,
+                    &catalogue,
+                    &issuer,
+                    other,
+                    &settlement_ref,
+                    usize::from(leg_id),
+                    &bytes
+                )
+                .expect("another asset's leg is skipped, not refused"),
+                None
+            );
+        }
+        let current = w.leg(GOLDEN_A, 300, 9);
+        assert_eq!(
+            attribute_leg(
+                seat,
+                &catalogue,
+                &issuer,
+                GOLDEN_A,
+                &current.settlement_ref,
+                0,
+                &current.encrypted
+            )
+            .expect("this build's leg attributes"),
+            Some((Role::Sender, 300))
+        );
+        assert_eq!(
+            attribute_leg(
+                seat,
+                &catalogue,
+                &investor,
+                GOLDEN_A,
+                &current.settlement_ref,
+                0,
+                &current.encrypted
+            )
+            .expect("this build's leg attributes"),
+            Some((Role::Receiver, 300))
+        );
     }
 }

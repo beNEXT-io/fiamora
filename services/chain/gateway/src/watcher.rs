@@ -486,6 +486,34 @@ where
     Ok(out)
 }
 
+/// THE TWO EVENTS WORTH A LINE THOUGH NOT OURS (chain chore 7, stop 2 (c)).
+///
+/// Spec 8002000 appends five events to the pallet and adds `WorkerModules`;
+/// every one is seen and not ours — `harvest_block` keeps the ten settlement
+/// kinds and passes over the rest uncounted, as it always has. Two of them are
+/// how the chain will say Polymesh opened a role: `RequiredClaimSet` and
+/// `RequiredClaimRemoved` (the upgrade's migration blocks every role until Root
+/// installs a claim). So the scan prints a line for each, in the record's own
+/// words, and keeps nothing.
+pub fn required_claim_lines<E>(
+    block_number: i64,
+    records: &[polymesh_api_client::EventRecord<E>],
+) -> Vec<String>
+where
+    E: polymesh_api_client::EnumInfo + std::fmt::Debug,
+{
+    records
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.event.as_name(),
+                "ConfidentialAssets.RequiredClaimSet" | "ConfidentialAssets.RequiredClaimRemoved"
+            )
+        })
+        .map(|r| format!("  polymesh: block {block_number} — {:?}", r.event))
+        .collect()
+}
+
 /// WRITES A BLOCK'S HARVEST AND ADVANCES THE CURSOR, ATOMICALLY — ruling 24.
 ///
 /// One transaction covers both, so the cursor commits with its harvest or
@@ -650,6 +678,44 @@ pub enum Classification {
     Undecided { why: String },
 }
 
+/// The words for a leg of the previous format — one text for the cycle line,
+/// the vantage table and the history's halt.
+pub const PREVIOUS_FORMAT: &str =
+    "a leg of the previous format (DART v0.1.0), read through `from_v0`";
+
+/// A LEG OF THE PREVIOUS FORMAT, READ THROUGH (chain chore 7, stop 2 (b)).
+///
+/// v1.0.0's layout does not decode a v0.1.0 leg (`polymesh-dart@406b834`
+/// `dart-bp/src/leg/old.rs` 188), and `LegEncrypted::from_v0` reads one with
+/// `deserialize_compressed_exact` (`src/bp/encode.rs` 584–588): every curve
+/// point validated and not one byte left over, converted to v1.0.0's layout.
+/// `Some(converted)` for such a leg; `None` for a leg this build reads as it
+/// stands, and for bytes that are neither — a corrupt leg stays the decode
+/// failure it was, told apart by structure and not by length.
+///
+/// # Why read through rather than set aside (the review's finding 1)
+///
+/// v0.1.0 read these legs: a pre-upgrade settlement that opened under our
+/// seat was `External` and kept, a stranger's was `Foreign`. The first draft
+/// of this chore named and dropped every such leg — so a settlement of ours
+/// that the watcher had not yet classified when the chain upgraded would have
+/// been dropped, unrecoverably, where v0.1.0 kept it. Read through, every
+/// opener (tier 2, the ingest, the leg rows, the vantage table) answers as
+/// v0.1.0 did. The converted leg DECRYPTS; every affirmation proof over it is
+/// rejected (`src/bp/leg.rs` 1516–1518) — so the one reader that would build
+/// on it, the history's replay, refuses it by name (`prover_state`).
+pub fn read_through(leg: &polymesh_dart::LegEncrypted) -> Option<polymesh_dart::LegEncrypted> {
+    if leg.decode().is_ok() {
+        return None;
+    }
+    leg.from_v0().ok().map(|(converted, _, _)| converted)
+}
+
+/// Is this a leg of the previous format? — [`read_through`]'s question alone.
+pub fn is_previous_format(leg: &polymesh_dart::LegEncrypted) -> bool {
+    read_through(leg).is_some()
+}
+
 /// TIER 1 — OURS BY REFERENCE, in one query.
 ///
 /// Every settlement we originate has its `settlement_ref` in `chain_settlements`
@@ -730,6 +796,14 @@ pub struct SeatCatalogue {
     /// says the seat is read, and because an asset created differently would
     /// otherwise be invisible to the watcher with nothing to notice.
     pub key_indices: Vec<usize>,
+    /// THE INDICES WHERE OUR SEAT IS REGISTERED AS MEDIATOR (chain chore 7) —
+    /// `chain_asset_seats` where `is_mediator`. At v1.0.0 a leg that reveals
+    /// its asset id carries no mediator entry: its mediators are the asset's
+    /// registered affirmation keys, held by the chain (`LegMediators`), not
+    /// the leg. So the crate's decryption can only answer `auditor n` for such
+    /// a leg (`polymesh-dart@406b834` `src/bp/leg.rs` 1630–1643), and the
+    /// seat's line names the role our registration gives it at that index.
+    pub mediator_indices: Vec<usize>,
     /// The highest on-chain asset id we have issued.
     ///
     /// Bounds the decryption's search for the asset id. Too low and our own legs
@@ -777,6 +851,15 @@ pub async fn seat_catalogue(db: &crate::db::ChainDb) -> Result<SeatCatalogue> {
             .await
             .context("read the seat indices we occupy")?;
 
+            let mediators: Vec<i16> = sqlx::query_scalar(
+                "select distinct seat_index from chain_asset_seats
+                  where is_mediator
+                  order by seat_index",
+            )
+            .fetch_all(&mut **tx)
+            .await
+            .context("read the seat indices where we are registered as mediator")?;
+
             let max_asset_id: Option<i64> = sqlx::query_scalar(
                 "select max(on_chain_asset_id) from chain_assets
                   where on_chain_asset_id is not null",
@@ -803,6 +886,11 @@ pub async fn seat_catalogue(db: &crate::db::ChainDb) -> Result<SeatCatalogue> {
 
             Ok(SeatCatalogue {
                 key_indices: indices
+                    .into_iter()
+                    .filter(|i| *i >= 0)
+                    .map(|i| i as usize)
+                    .collect(),
+                mediator_indices: mediators
                     .into_iter()
                     .filter(|i| *i >= 0)
                     .map(|i| i as usize)
@@ -839,15 +927,26 @@ pub async fn seat_catalogue(db: &crate::db::ChainDb) -> Result<SeatCatalogue> {
 /// revealed id ran to its own limit before answering "not yours"); a revealed
 /// id of ours bounds the amount search by that asset's supply; a hidden id
 /// keeps the catalogue's asset-id bound and the largest supply we issued.
-/// `max_amount` is the fourth argument since the pin moved to `76f766f`.
+/// `max_amount` is the last argument since the pin moved to `76f766f`; v1.0.0
+/// puts `affirmation_key` before `max_asset_id` (`polymesh-dart@406b834`
+/// `src/bp/leg.rs` 1583–1590), the mediator's account key, which only turns
+/// an answer of `auditor` into `mediator` — this takes the leg and drops the
+/// role, so it passes `None`.
 /// `is_party` is deliberately NOT called here: its auditor door is exactly
 /// this filter, and it returns a role, not the leg — the DART team's answer
 /// used once instead of twice (R25).
+///
+/// A leg of the previous format is READ THROUGH first ([`read_through`]), so
+/// every caller — tier 2, the ingest, the leg rows, the history — opens a
+/// pre-upgrade leg as v0.1.0 did. Which of them may BUILD on what it opened is
+/// each caller's question: the history's replay may not, and says so.
 pub fn try_open_leg(
     seat: &polymesh_dart::EncryptionKeyPair,
     catalogue: &SeatCatalogue,
     leg: &polymesh_dart::LegEncrypted,
 ) -> Option<polymesh_dart::Leg> {
+    let converted = read_through(leg);
+    let leg = converted.as_ref().unwrap_or(leg);
     let max_amount = match prefilter(catalogue, leg) {
         Ok(Prefilter::Try { max_amount }) => max_amount,
         // A foreign asset, or bytes that do not decode: nothing to open. The
@@ -860,7 +959,7 @@ pub fn try_open_leg(
         // chain is not ours — so a failure here is not logged and not an error.
         // It is the answer "not ours", which is what tier 2 exists to give.
         if let Ok((opened, _role)) =
-            leg.try_decrypt_with_key(seat, Some(*index), catalogue.max_asset_id, max_amount)
+            leg.try_decrypt_with_key(seat, Some(*index), None, catalogue.max_asset_id, max_amount)
         {
             return Some(opened);
         }
@@ -1013,6 +1112,11 @@ pub struct ScanReport {
     /// Tier 2 could not decide — kept for the interpreter, never a halt.
     /// A rising count means the interpreter is behind the watcher.
     pub undecided: u64,
+    /// Legs of the previous format (DART v0.1.0) tier 2 read through
+    /// `from_v0` (chain chore 7, stop 2 (b); [`read_through`]) — classified
+    /// as v0.1.0 would have classified them, and counted so the cycle line
+    /// says how many pre-upgrade legs it met.
+    pub previous_format: u64,
     /// Node round trips the cycle made (P31): two per block scanned, plus the
     /// head. Counted by the loop as it makes them, so the figure is what
     /// happened rather than what the loop is believed to do.
@@ -1519,6 +1623,9 @@ pub async fn scan_window(
             .events_at(hash)
             .await
             .with_context(|| format!("read events for block {block}"))?;
+        for line in required_claim_lines(block, &records) {
+            println!("{line}");
+        }
         let harvested = harvest_block(block, &records)?;
         report.blocks += 1;
 
@@ -1562,6 +1669,7 @@ pub async fn scan_window(
                     report.legs_tried += cost.legs_tried;
                     report.skipped_foreign += cost.skipped_foreign;
                     report.live_reads += cost.live_reads;
+                    report.previous_format += cost.previous_format;
                     verdict
                 }
             };
@@ -1634,6 +1742,9 @@ pub struct Tier2Cost {
     pub skipped_foreign: u64,
     /// Live storage reads made for an event that carried no legs.
     pub live_reads: u64,
+    /// Legs of the previous format read through `from_v0` before the
+    /// pre-filter (chain chore 7; [`read_through`]).
+    pub previous_format: u64,
 }
 
 /// TIER 2, for one unmatched reference — FROM THE HARVESTED EVENT (ruling 34).
@@ -1850,6 +1961,17 @@ pub async fn classify_by_key(
                     ),
                 })
             }
+        };
+        // A LEG OF THE PREVIOUS FORMAT IS READ THROUGH (chain chore 7, stop 2
+        // (b)) and counted: a pre-upgrade leg decodes as SCALE and not as
+        // v1.0.0's layout, and `from_v0` converts it, so it is classified as
+        // v0.1.0 classified it — a leg of ours kept, a stranger's foreign.
+        let ours = match read_through(&ours) {
+            Some(converted) => {
+                cost.previous_format += 1;
+                converted
+            }
+            None => ours,
         };
 
         // THE PRE-FILTER (5(b)): a revealed foreign id is skipped here, no key
@@ -3202,6 +3324,7 @@ mod tests {
 
         let catalogue = SeatCatalogue {
             key_indices: vec![0],
+            mediator_indices: vec![0],
             max_asset_id: Some(10_000),
             supplies: [(OUR_ASSET, 1_000)].into(),
         };
@@ -3285,6 +3408,7 @@ mod tests {
             };
         let catalogue = SeatCatalogue {
             key_indices: vec![0],
+            mediator_indices: vec![0],
             max_asset_id: Some(10_000),
             supplies: [(OUR_ASSET, 1_000)].into(),
         };
@@ -3390,6 +3514,12 @@ mod tests {
         // at the decode; under one that holds 38 — production's, where 38 is
         // ours — the trial runs bounded by 38's supply, and under this test's
         // seat (a foreign key to that leg) answers "not ours" in milliseconds.
+        //
+        // SINCE CHAIN CHORE 7 the leg is OF THE PREVIOUS FORMAT (DART v0.1.0):
+        // v1.0.0's layout refuses it at the pre-filter's decode, and it is
+        // READ THROUGH `from_v0` — so both cases measure what they measured
+        // under v0.1.0, on the converted leg, and `try_open_leg` handed the
+        // raw bytes answers the same (it reads through itself).
         let bytes = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/events/events-25833256.scale"),
@@ -3406,8 +3536,13 @@ mod tests {
         let stranger_leg: polymesh_dart::LegEncrypted =
             Decode::decode(&mut &legs[0][..]).expect("the leg decodes");
         let started = Instant::now();
+        assert!(
+            prefilter(&catalogue, &stranger_leg).is_err(),
+            "v1.0.0's layout refuses a v0.1.0 leg at the pre-filter's decode"
+        );
+        let read = read_through(&stranger_leg).expect("the leg is of the previous format");
         assert_eq!(
-            prefilter(&catalogue, &stranger_leg).expect("the id field decodes"),
+            prefilter(&catalogue, &read).expect("the id field decodes, read through"),
             Prefilter::ForeignAsset(38),
             "stranger B revealed asset 38 — not in this catalogue, so skipped at the decode"
         );
@@ -3415,7 +3550,7 @@ mod tests {
         let skipped_real = started.elapsed();
         println!(
             "tier2 {} ms — (i) the strangers' real block 25833256: asset 38 revealed, not in the \
-             catalogue, skipped",
+             catalogue, skipped (a leg of the previous format, read through)",
             skipped_real.as_millis()
         );
         assert!(skipped_real < UNDER_THE_BOUND, "{skipped_real:?}");
@@ -3425,7 +3560,7 @@ mod tests {
         };
         let started = Instant::now();
         assert_eq!(
-            prefilter(&with_38, &stranger_leg).expect("decodes"),
+            prefilter(&with_38, &read).expect("decodes"),
             Prefilter::Try {
                 max_amount: Some(1_000)
             },
@@ -3438,7 +3573,7 @@ mod tests {
         let tried_real = started.elapsed();
         println!(
             "tier2 {} ms — (iii') the strangers' real block 25833256 under a catalogue holding 38: \
-             tried under its supply, not ours to this seat",
+             tried under its supply, not ours to this seat (read through)",
             tried_real.as_millis()
         );
         assert!(tried_real < UNDER_THE_BOUND, "{tried_real:?}");
@@ -3788,7 +3923,8 @@ mod tests {
             Tier2Cost {
                 legs_tried: 1,
                 skipped_foreign: 0,
-                live_reads: 0
+                live_reads: 0,
+                previous_format: 0,
             }
         );
 
@@ -4305,7 +4441,8 @@ mod tests {
             Tier2Cost {
                 legs_tried: 0,
                 skipped_foreign: 0,
-                live_reads: 1
+                live_reads: 1,
+                previous_format: 0,
             }
         );
 
@@ -4362,7 +4499,8 @@ mod tests {
             Tier2Cost {
                 legs_tried: 1,
                 skipped_foreign: 0,
-                live_reads: 2
+                live_reads: 2,
+                previous_format: 0,
             }
         );
 
@@ -4418,7 +4556,8 @@ mod tests {
             Tier2Cost {
                 legs_tried: 0,
                 skipped_foreign: 1,
-                live_reads: 2
+                live_reads: 2,
+                previous_format: 0,
             },
             "skipped, never tried"
         );
@@ -4473,7 +4612,8 @@ mod tests {
             Tier2Cost {
                 legs_tried: 0,
                 skipped_foreign: 0,
-                live_reads: 2
+                live_reads: 2,
+                previous_format: 0,
             }
         );
     }
@@ -4505,6 +4645,111 @@ mod tests {
             blocks.cost(),
             "900 ms, 300 ms/block, 5 node reads, 1 time reads, tier2 7 ms (3 legs tried, \
              1 skipped foreign asset, 2 live reads, bound 10 s), connect 11 ms, prologue 13 ms"
+        );
+    }
+
+    /// STOP 2 (c) — THE NEW EVENTS ARE KNOWN AND NOT OURS. `RequiredClaimRemoved`
+    /// for the mediator (variant 27, `RoleKind::Mediator` = 2, in the vendored
+    /// 8002000 metadata) decodes through the generated bindings, is harvested
+    /// as nothing, and is the one line the scan prints for it; a settlement
+    /// event beside it gets no such line.
+    #[test]
+    fn a_required_claim_event_is_lined_and_not_harvested() {
+        let removed = decode_record(&record_bytes(27, &[2])).expect("8002000 knows the event");
+        let ours = decode_record(&record_bytes(16, &{
+            let mut f = a_ref().to_vec();
+            f.push(2); // SettlementStatusUpdated { status: Rejected }
+            f
+        }))
+        .expect("a roster event");
+        let records = vec![removed, ours];
+        let harvested = harvest_block(7, &records).expect("harvests");
+        assert_eq!(
+            harvested
+                .iter()
+                .map(|h| h.kind.as_str())
+                .collect::<Vec<_>>(),
+            ["ConfidentialAssets.SettlementStatusUpdated"],
+            "the claim event is not ours to harvest"
+        );
+        let lines = required_claim_lines(7, &records);
+        assert_eq!(
+            lines.len(),
+            1,
+            "one line, for the claim event alone: {lines:?}"
+        );
+        assert!(
+            lines[0].contains("block 7")
+                && lines[0].contains("RequiredClaimRemoved")
+                && lines[0].contains("Mediator"),
+            "{}",
+            lines[0]
+        );
+    }
+
+    /// STOP 2 (b) — A LEG OF THE PREVIOUS FORMAT IS READ THROUGH AND
+    /// CLASSIFIED AS v0.1.0 CLASSIFIED IT, never `Undecided` (which the
+    /// interpreter would defer for ever) and never set aside (the review's
+    /// finding 1: a pre-upgrade settlement of ours would have been dropped).
+    ///
+    /// S1's `SettlementCreated` (the fixture at 25803994, encrypted under DART
+    /// v0.1.0, revealing asset 38) reaches tier 2 as a stranger's would. Its
+    /// leg decodes as SCALE and not as v1.0.0's layout; read through, it is
+    /// foreign at the pre-filter under a catalogue without 38 — no key tried —
+    /// and tried under 38's supply under one that holds it, where this test's
+    /// seat is not its seat. Both count the leg as the previous format. That a
+    /// pre-upgrade leg OF OURS opens through the same read is the golden's
+    /// (`prover_state`, `a_pre_upgrade_leg_of_ours_opens_read_through`).
+    #[tokio::test]
+    async fn a_leg_of_the_previous_format_is_read_through_and_classified_as_before() {
+        let Some(db) = db().await else {
+            return;
+        };
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/events");
+        let bytes = std::fs::read(dir.join("events-25803994.scale")).expect("the fixture");
+        let records: Vec<EventRecord<RuntimeEvent>> =
+            Decode::decode(&mut &bytes[..]).expect("the block decodes");
+        let created = harvest_block(25_803_994, &records)
+            .expect("harvested")
+            .into_iter()
+            .find(|r| r.kind == "ConfidentialAssets.SettlementCreated")
+            .expect("S1's creation");
+        let source = crate::keys::EnvMasterSeed::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        );
+        let seat = source
+            .confidential(&crate::keys::DerivationLabel::platform_tier0())
+            .expect("seat");
+        let catalogue = SeatCatalogue {
+            key_indices: vec![0],
+            mediator_indices: vec![0],
+            max_asset_id: Some(39),
+            supplies: [(39, 1_000)].into(),
+        };
+        let mut cost = Tier2Cost::default();
+        let verdict = classify_by_key(
+            &db,
+            None::<&crate::reads::RecordedReads>,
+            &seat.inner().enc,
+            &catalogue,
+            &created,
+            &mut cost,
+        )
+        .await
+        .expect("classifies");
+        assert!(
+            matches!(verdict, Classification::Foreign),
+            "a stranger's v0.1.0 leg is foreign, as v0.1.0 read it — not {verdict:?}"
+        );
+        assert_eq!(
+            cost,
+            Tier2Cost {
+                legs_tried: 0,
+                skipped_foreign: 1,
+                live_reads: 0,
+                previous_format: 1,
+            },
+            "read through, then skipped at the pre-filter: no key tried"
         );
     }
 }

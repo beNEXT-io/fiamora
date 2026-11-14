@@ -33,12 +33,36 @@ endpoint named — loudly, rather than hanging.
 
 ## The build recipe is the doctrine
 
-**The prover pins to the verifier by SHA, with that revision's own patch block
-(C59).** `polymesh-dart` is pinned to `76f766f732fbf…` — branch `dart-v0.1.0`
-(PR 11, R1; `bbfb31e3b1eda…` from SPIKE-0001 to PR 10) — and the workspace
-root carries that revision's `[patch.crates-io]` block verbatim (unchanged
-across the move: the range touched `Cargo.lock`, `src/bp/leg.rs` and
-`src/bp/leg/instant.rs` only). **The pairing, stated (PR 9b) and re-stated (PR 11):** the deployed
+**The prover pins to the verifier by SHA, with the verifier's own patch block
+(C59).** Since chain chore 7, `polymesh-dart` 1.0.0 is pinned to
+`406b8349e9cffeaaa48b854573f62286d6b37b7c`, branch `dart-v1.0.0`. That is the
+revision Polymesh v8.2.0 (runtime spec 8_002_000) pins in its own
+`Cargo.lock` at `develop` `5a69307` (PolymeshAssociation/Polymesh#2012,
+merged 11 November 2026), confirmed with the Confidential Assets team on 10
+November.
+
+The workspace root's `[patch.crates-io]` block is the NODE'S, from Polymesh's
+root `Cargo.toml` at `5a69307`: every fork on `dart-v1.0.0`, with the seven
+crates its block names that ours lacked under v0.1.0. `ark-host-msm-impl` is
+unused in our graph and stays because the node has it. The node's
+`sp-crypto-hashing` entry, its own de-duplication for subxt, is not DART's
+and is not copied. `polymesh-dart`'s own manifest at `406b834` names other
+branches (`polymesh`, `main`, `polymesh-master`), which is why it is not the
+source.
+
+A branch moves, so the lock is the pin. `Cargo.lock` resolves the four
+repositories to the node's revisions: polymesh-dart `406b834`, curve-trees
+`bac76fa`, crypto `3b095f4` and arkworks-algebra `ece0f9c`.
+`version.rs`' `the_lockfile_resolves_the_constellation_the_verifier_was_built_with`
+reads the lockfile and asserts all four, so a `cargo update` that moves a
+branch is red in the suite, not `InvalidProof` on a walk. `406b834` does not
+descend from the v0.1.0 line below: the branches forked at `c9dc01d`.
+
+**Before it, DART v0.1.0:** `polymesh-dart` was pinned to `76f766f732fbf…`,
+branch `dart-v0.1.0` (PR 11, R1; `bbfb31e3b1eda…` from SPIKE-0001 to PR 10),
+and the workspace root carried that revision's `[patch.crates-io]` block
+verbatim (unchanged across that move: the range touched `Cargo.lock`,
+`src/bp/leg.rs` and `src/bp/leg/instant.rs` only). **The pairing, stated (PR 9b) and re-stated (PR 11):** the deployed
 testnet runtime pinned `polymesh-dart` at `c9dc01d` — unchanged from v8.1.0 (tag
 commit `6041f9f8e511a49013f3bda92090ffbba75e1b95`, runtime spec 8001000) to
 v8.1.1 (tag commit `356b7fe88ca5491b4217434fdaa48434f6f69d3e`, runtime spec
@@ -95,6 +119,43 @@ specs it replaced — 8001000 (PR 9b's prior), 8001010 (PR 9b's vendored,
 498,806 bytes) and 8001020 (PR 11's vendored, testnet v8.1.2, 498,888 bytes),
 each moved byte-identical — are kept under `metadata/prior/` as the fixtures
 the cross-spec equality test loads — nothing at boot or codegen reads `prior/`.
+
+**Since chain chore 7 the vendored spec is 8002000** (v8.2.0, DART v1.0.0).
+Its first file came from a tree, not a dialled node, because no node at 8002000
+existed to dial: Polymesh's own `.metadata/polymesh_testnet/8002000.meta` at
+`develop` `5a69307` (514,764 bytes, git blob `093036eb`, sha256
+`9ab4a0f3…dba3`). One spec number then carried three runtimes — that file, a
+node of `df73b93` (515,880 bytes) and the release — so on 13 November, with the
+tag `v8.2.0` cut (`b3a8845`) and Testnet upgraded to it, the pair was vendored
+again **from Testnet itself**: 517,778 bytes, transaction version 8, sha256
+`c0d62303…1ef4`. A node of the release's image
+(`polymeshassociation/polymesh:8.2.0-testnet-debian`, digest
+`sha256:7c1f7861…5e73`, `--chain testnet-dev`) served the same bytes under
+`cmp`. Against the file it replaced the structural diff is additions alone —
+#2031's `CachedDartParametersVersion`, #2021's per-NFT freezes, and the
+errors and storage `develop` added since `5a69307` — and nothing the bindings
+name moved. The replaced file is kept under `prior/` as
+`polymesh-8002000.meta`, byte-identical, beside its record. It is not on the
+proven-compatible list, because its spec is the vendored one, and nothing reads
+it.
+
+8001030 moved under `prior/` byte-identical and joined the proven-compatible
+list. The roster's ten events are laid out identically but for one bound:
+8002000's legs wrap a `BoundedVec<u8>` where 8001030's wrapped a `Vec<u8>`.
+Those are the same bytes on the wire, and the layout renderer reads a bound
+as the sequence it wraps (narrowly, by path, and tested so). The new
+bindings decode the recorded pre-upgrade blocks, so the last old blocks need
+no old binary. That is as well: a v0.1.0 binary cannot boot against the
+upgraded chain, whose preflight refuses 8002000.
+
+A leg of the previous format (DART v0.1.0) is not a halt, and it is not set
+aside. Every opener reads it through `from_v0`: tier 2, the ingest, the leg
+rows and the vantage table. Each classifies it as v0.1.0 classified it, so a
+leg of ours is kept and a stranger's is foreign. The cycle line counts it
+(`previous format N`), and the vantage line's source carries `PREVIOUS_FORMAT`'s
+words, "a leg of the previous format (DART v0.1.0), read through `from_v0`".
+Only the history refuses one, by name, because no replay can be built on it
+(`watcher::read_through`, `prover_state::attribute_leg`).
 A runtime this build must not decode halts the watcher, and since chain chore 3
 the halt is said where a person looks: `serve` records it beside its heartbeat
 on `chain_service_status` (`watch_halted_at`, `watch_halt_block`,
@@ -268,6 +329,37 @@ state*. The fold audits only what an account has done, so the tests that
 gather a history give an account two assets (`prover_state.rs`' two-asset
 fixtures).
 
+**Across DART v0.1.0 → v1.0.0 (chain chore 7) the cache carries an account and
+the heal does not.** `prover_state.rs` holds a golden captured at v0.1.0: the
+states, leaves and sealed `chain_account_states` rows of an issuer and an
+investor in two assets, with the legs they acted on. On v1.0.0 it shows three
+things:
+- **the cache:** every v0.1.0 row opens to its leaf and reads as current, and
+  affirmations built from the rows on a new leg of the old asset pass the
+  crate's verifier;
+- **the heal as it stands:** `replay` from v1.0.0's `init_asset_state`
+  cannot rebuild a pre-upgrade account. The opening's identity scalar and
+  random fields are derived differently: the arkworks fork's RFC 9380
+  correction, and HKDF in place of a field hash. Pinned as that fact;
+- **a legacy heal, measured and not built:** v0.1.0's opening through the
+  fork's `LegacyFieldHasher`, with the old legs read through `from_v0`,
+  reproduced every leaf (`fiamora-chain-chore-7-f1-measured-12nov.md`). The
+  founder ruled on 12 November that the Testnet data is made again from scratch
+  after the upgrade, with no migration of ours, so the test-only helper was
+  removed and the path is not built.
+
+So an account's state cannot be assumed rebuildable from its key across a
+protocol version: the sealed row is custody data, to be backed up and
+versioned, and no production upgrade is taken without the protocol's own path
+for existing accounts.
+
+**Beside it, the same world captured at v1.0.0** (`golden-v1.json`, by
+`GOLDEN_V1_CAPTURE=1` on `406b834` only): its rebuild from the recorded
+operations is green, its legs are v1.0.0's own layout, and its sealed rows
+open. It is what the next protocol move is measured against, as `golden.json`
+measured this one: capture the next golden on the old pin before the pin
+moves, then ask the same three questions on the new one.
+
 ## Gating against a scratch database
 
 A hand drive seals the database and the tree for everyone (canon, D·25): while
@@ -407,6 +499,167 @@ costs two busy threads until the process ends (a loop of `watch-once`
 processes ends them every cycle; a long-lived `serve` would not — the deploy
 slice's page). Rule 20 stays the runbook's STOP. The bound presumes the
 baby-steps table: the prologue's warm-up pays it before any cycle.
+
+## The local chain — how the next upgrade is rehearsed (chain chore 7)
+
+Before Testnet moves, the build is proven on a local chain running the Testnet
+runtime: Polymesh's own image of the release, `--chain testnet-dev`, a database
+migrated from `0000`, and the gateway's own commands and the web app's own
+pages against them. Nothing of it touches Testnet, and nothing of it signs with
+a key that holds anything anywhere else.
+
+**The node.** One container, named, on a loopback port that is not 3000 or
+5432, removed at the end:
+
+```sh
+docker run -d --name=fiamora-<chore>-testnet-dev -p 127.0.0.1:19944:9944 \
+  -v <dir>:/spec:ro polymeshassociation/polymesh:<release-image> \
+  --chain /spec/testnet-dev-params.json --alice --tmp \
+  --node-key 0000000000000000000000000000000000000000000000000000000000000001 \
+  --rpc-external --rpc-cors all --rpc-port 9944 --force-authoring
+```
+
+`--node-key` is required: without it the node exits with `NetworkKeyNotFound`.
+`build-spec` needs `--user 0`, because the image's user cannot write its base
+path.
+
+**The spec is testnet-dev's, with one entry added (F4).** The gateway proves
+with the chain's own DART parameters (`CachedDartParameters`). Only
+`on_runtime_upgrade` writes them, so a chain built from genesis holds none:
+measured at `5a69307` and again at `df73b93`. At `5a69307` an upgrade left an
+existing cache in place; since `df73b93` (#2031) an upgrade regenerates a
+cache that the current protocol version did not write. So the rehearsal
+starts from `build-spec --chain testnet-dev --raw`, with the parameters' SCALE
+value added under `ConfidentialAssets::CachedDartParameters`
+(`0x8efdde7c…7192`) in `genesis.raw.top`. The value is the pinned crate's own
+`save_params` bytes, 2,171,190 B at `406b834`. `examples/devchain.rs params
+<out.json>` writes the entry, and `params-check <file>` says whether a chain's
+cached bytes load in this build. Testnet's today, v0.1.0's 2,170,731 B, do
+not: v1.0.0 refuses them with `InvalidData` (the F4 paper). Testnet's upgrade
+regenerates them, since #2031.
+
+**The acts genesis leaves to its own keys.** `examples/devchain.rs` signs
+these with the development chain's published keys only. It refuses a node
+that is not loopback, and a chain whose name is not *Polymesh Testnet
+Develop*. Each act is an ordinary extrinsic, so polkadot.js can sign it just
+as well:
+
+| Act | Extrinsic | Signed by |
+|---|---|---|
+| the signer's identity | `identity.cdd_register_did_with_cdd(account, [], None)` | `//polymesh_1` — identity 1, the genesis's only DID registrar (`//Eve`, a CDD provider, is refused: *Only DID registrars … are allowed*). The registration grants 100,000 POLYX on this runtime |
+| more POLYX, if wanted | `balances.transfer_allow_death(account, n)` | `//polymesh_1` (each genesis key holds 6,000 POLYX) |
+| the roles' claims | `identity.add_claim(did, KnowYourCustomer(Custom("DART:AssetCreator" · "DART:Auditor" · "DART:Mediator")), None)` | `//polymesh_1` — identity 1, testnet-dev's `confidentialAssets.trustedIssuer` |
+
+All three claims go to the platform signer's DID. That DID creates the asset,
+and it registers the seat's encryption key and DART account, which is where
+the pallet checks the auditor and mediator claims. This is what a chain that
+requires the claims asks for. On Staging and Testnet, Robert disables the
+requirement right after the upgrade, so nothing is needed from us there: no
+claim, no DID (`chain-info`'s role lines say which a chain requires). The
+parameters are regenerated by the upgrade itself (#2031).
+
+**Then the gateway's own commands and the pages**, in the order *A fresh
+database on Testnet* gives below. Here `CHAIN_NETWORK=polymesh-local`,
+`CHAIN_NODE_WS=ws://127.0.0.1:19944`, a throwaway master with
+`CHAIN_ALLOW_SINGLE_MASTER_SEED=true`, and the scratch database's URLs.
+
+## A fresh database on Testnet (chain chore 7)
+
+The Testnet data is made again from scratch after the upgrade (the founder's
+ruling, 12 November). The new database never sees the old chain history. The
+old database is kept and not served, as a fallback that costs nothing. In
+order:
+
+1. **Before:** Testnet at the new spec. `chain-gateway chain-info` shows two
+   things there:
+   - **the roles open.** Robert disables the requirement on Staging and
+     Testnet after the upgrade, and no claim or DID is needed from us.
+     `chain-info`'s three role lines should then read `open`; a line that
+     reads otherwise names what the chain still requires;
+   - **the parameters accepted:** `dart params : <n> bytes, accepted by the
+     pinned revision`.
+
+   If the parameters do not load, `chain-info`, every burst and `serve`'s
+   status line refuse with the fact and both causes, ours first
+   (`src/dart_params.rs`): *the chain's cached DART parameters do not load in
+   this build; nothing was proved. Either this build's pin is not the DART
+   revision the chain runs — ours: compare the release's `Cargo.lock` with the
+   four in `version.rs` — or the chain's cache was not refreshed at its
+   upgrade — Polymesh's: since #2031 an upgrade regenerates it.*
+2. **The dev server and `serve` stopped**, and anything else with a session
+   on `fiamora`. The old database is left exactly as it stands.
+3. **The old database renamed aside, and a new one under its name**, from
+   `-d postgres` so that this session holds neither:
+
+   ```sh
+   docker exec fiamora-postgres-1 psql -U fiamora -d postgres -c 'alter database fiamora rename to fiamora_before_8_2'
+   docker exec fiamora-postgres-1 psql -U fiamora -d postgres -c 'create database fiamora'
+   ```
+
+   The three URLs (`MIGRATION_`, `APP_`, `CHAIN_DATABASE_URL`) stay as they
+   are. They name `fiamora`, which is now the new database, so there is no
+   URL to edit by hand and none that can disagree. The old database is kept
+   as `fiamora_before_8_2`, and no URL names it. The new one is in the same
+   cluster, so it inherits both roles and their passwords.
+
+   While a session is open on `fiamora`, the rename waits about five
+   seconds, then refuses and changes nothing:
+
+   ```
+   ERROR:  database "fiamora" is being accessed by other users
+   DETAIL:  There is 1 other session using the database.
+   ```
+
+   This names who holds it. Stop that, then run the rename again:
+
+   ```sh
+   docker exec fiamora-postgres-1 psql -U fiamora -d postgres -c "select pid, usename, application_name, client_addr, backend_start, state from pg_stat_activity where datname = 'fiamora'"
+   ```
+4. **`pnpm db:migrate`**, from `0000`, with the URLs as they are.
+5. **The first platform seat:**
+   `CONSOLE_DATABASE=fiamora pnpm console:seat <address> "<reason>"`.
+6. **The signer:** `chain-gateway identity`. It is the same address, DID and
+   POLYX as before, because they derive from the master and live on chain,
+   not in the database. Nothing is onboarded again.
+7. **The watcher's first cursor:** `chain-gateway watch-once` prints `cursor :
+   none — this is a cold start` and reads one block, the finalized head. With
+   no cursor and no `chain_evidence` in the new database, `backfill_start`
+   starts at the head, and nothing behind it is read. The old database's
+   history stays in the old database. Measured on the local chain: cursor
+   22, no events, with the signer's DID, funds and claims in blocks 9–21
+   unread.
+8. **`serve`.**
+9. **The pages:** operators made from the console by the seat (or
+   `FIXTURE_DATABASE=fiamora pnpm fixture:desk` for the demo's people), then
+   tokenise, order and decide.
+
+Steps 2 to 5 were measured on names of the Builder's, never on `fiamora`. A
+migrated, seated database was renamed aside and a new one created under its
+name. With one session open, the rename refused with the words above, SQLSTATE
+55006, after 5.3 s, and the query named that session; psql printed the same
+in a `postgres:16` container of the same image. `pnpm db:migrate` then applied
+all 71 migrations to the new database from `0000`, and the first seat was
+granted. `fiamora_app` and `fiamora_chain` connected to it with the unchanged
+passwords, and the old database kept its rows under its new name.
+
+**For a scratch run**, which must not touch `fiamora`, the named route stays:
+`create database <new>` from `-d postgres`; the URLs name `<new>` on the shell
+(*Gating against a scratch database*); `pnpm db:migrate`; and
+`CONSOLE_DATABASE=<new> pnpm console:seat <address> "<reason>"`.
+
+## What `.local/` holds, and what does not cross to a fresh database
+
+`services/chain/.local/` is gitignored. The gateway's code writes two kinds of
+file there, each at mode `0600`, and reads back one:
+
+| File | Written by | Read by | Belongs to |
+|---|---|---|---|
+| `observer-keys-<code>.md` | `export-observer <asset>` and the last step of `pnpm chain:walkthrough`: the import seeds of one asset's issuer and platform seat | nothing in the code | **a database:** the asset named by its code and on-chain id, and the issuer's label from its legal entity, are that database's. Not carried. A fresh database's assets export their own |
+| `stranger-<tag>.env` | the harness's `stranger-keys <tag>`: a stranger's own root seed, independent of the master | `stranger-onboard`, `-status`, `-register`, `-raise` (`load_stranger`) | **the old protocol:** its DID and POLYX stay on Testnet, but a confidential account it registered was opened under DART v0.1.0, and this build cannot rebuild such an account (F1). Not carried. A sitting makes a fresh stranger, as every sitting has |
+
+The platform signer's material is not there: it derives from
+`CHAIN_MASTER_SEED`. Anything else in that directory was not written by the
+gateway's code, and this README does not describe it.
 
 ## Files
 

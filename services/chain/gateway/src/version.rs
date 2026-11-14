@@ -54,12 +54,72 @@ mod tests {
     #[test]
     fn is_pinned_to_the_verifier_the_testnet_runs() {
         assert_eq!(
-            DART_REV, "76f766f732fbf290525fce663487d3c7fcc910c8",
-            "the pin is on the deployed verifier's line — polymesh-dart branch dart-v0.1.0: the \
-             testnet runtime pins 9df3109 (v8.1.2), and 76f766f is that commit plus two \
-             wrapper-API commits (is_party, asset_id, max_amount) with nothing under dart-bp/ \
-             (PR 11, R1, 22 Sep 2026; the verifier confirmed 23 Aug 2026). Building against \
-             any other line produces InvalidProof against that verifier — SPEC-0004 C59."
+            DART_REV, "406b8349e9cffeaaa48b854573f62286d6b37b7c",
+            "the pin is the verifier's own revision — polymesh-dart branch dart-v1.0.0 at \
+             406b834, which Polymesh v8.2.0 (spec 8002000) pins in its Cargo.lock at develop \
+             5a69307 (chain chore 7; confirmed with the Confidential Assets team on 10 Nov \
+             2026). Building against any other revision produces InvalidProof against that \
+             verifier — SPEC-0004 C59."
         );
+    }
+
+    /// THE CONSTELLATION, NOT THE CRATE (C59; chain chore 7, the order's stop 0).
+    ///
+    /// The patch block names its forks by BRANCH, as the node's own does, so a
+    /// `cargo update` can move any of them. This reads the live resolution —
+    /// the workspace's `Cargo.lock`, not a list typed beside it — and asserts
+    /// that each of the four repositories resolved to exactly one revision, the
+    /// one Polymesh v8.2.0's `Cargo.lock` holds at develop 5a69307. A fork that
+    /// moved is red here rather than `InvalidProof` on a walk; a repository that
+    /// vanished from the lock (a patch entry dropped) is red too.
+    #[test]
+    fn the_lockfile_resolves_the_constellation_the_verifier_was_built_with() {
+        use std::collections::{BTreeMap, BTreeSet};
+        const CONSTELLATION: [(&str, &str); 4] = [
+            (
+                "github.com/PolymeshAssociation/polymesh-dart",
+                "406b8349e9cffeaaa48b854573f62286d6b37b7c",
+            ),
+            (
+                "github.com/PolymeshAssociation/curve-trees",
+                "bac76fa2265895fee9e075d34f73a40783d86a3a",
+            ),
+            (
+                "github.com/PolymeshAssociation/crypto",
+                "3b095f40e5275359346a2af70860be5dce4a0d83",
+            ),
+            (
+                "github.com/PolymeshAssociation/arkworks-algebra",
+                "ece0f9c19ad7363668b5dddf556e987a3303ac28",
+            ),
+        ];
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.lock");
+        let lock = std::fs::read_to_string(path).expect("the workspace's Cargo.lock");
+        let mut resolved: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for line in lock.lines() {
+            let Some(source) = line
+                .strip_prefix("source = \"git+https://")
+                .and_then(|s| s.strip_suffix('"'))
+            else {
+                continue;
+            };
+            let repository = source
+                .split(['?', '#'])
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches(".git")
+                .to_string();
+            let revision = source.rsplit('#').next().unwrap_or_default().to_string();
+            resolved.entry(repository).or_default().insert(revision);
+        }
+        for (repository, revision) in CONSTELLATION {
+            assert_eq!(
+                resolved.get(repository),
+                Some(&BTreeSet::from([revision.to_string()])),
+                "{repository} must resolve to {revision} alone in {path} — the revision Polymesh \
+                 v8.2.0's own Cargo.lock holds; a moved branch builds a prover the verifier \
+                 rejects with InvalidProof (C59)"
+            );
+        }
     }
 }

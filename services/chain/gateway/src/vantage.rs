@@ -200,30 +200,26 @@ pub(crate) fn trial_died() -> String {
         .to_string()
 }
 
-/// THE INVESTOR'S DOOR (PR 11, item 5(c); R26): `is_party` with the key's
-/// ENCRYPTION public key as the account — the leg's `ct_s`/`ct_r` encrypt
-/// the parties' encryption keys, so that is the point the decrypted element
-/// is compared to (`AccountPublicKey::from_affine(enc.get_affine())`; the
-/// signing key would never match). Two decryptions of one element each and
-/// a comparison, no search: `Some(role)` for a party, `None` for anyone
-/// else, in milliseconds. `max_asset_id` and `auditor_check` are `None`, as
-/// the crate says an investor's call is; the closure type is named because
-/// a bare `None` cannot infer it.
+/// THE INVESTOR'S DOOR (PR 11, item 5(c); R26): `is_party` asked as an
+/// investor. At v0.1.0 the call took the key's ENCRYPTION public key as an
+/// account to compare against; at v1.0.0 it takes `is_investor: true` and
+/// settles the role itself from the key pair — `identify_role`, two scalar
+/// multiplications, no search (`polymesh-dart@406b834` `src/bp/leg.rs`
+/// 1688–1705). `Some(role)` for a party, `None` for anyone else, in
+/// milliseconds. `max_asset_id` and `auditor_check` are `None`, as the crate
+/// says an investor's call is; the closure type is named because a bare
+/// `None` cannot infer it.
 pub fn party_door(
     leg: &polymesh_dart::LegEncrypted,
     keys: &crate::keys::ConfidentialKeys,
 ) -> anyhow::Result<Option<polymesh_dart::LegRole>> {
-    let enc = &keys.inner().enc;
-    let affine = keys
-        .inner()
-        .public_keys()
-        .enc
-        .get_affine()
-        .map_err(|e| anyhow::anyhow!("the encryption public key's point: {e:?}"))?;
-    let account = polymesh_dart::AccountPublicKey::from_affine(affine)
-        .map_err(|e| anyhow::anyhow!("the account point: {e:?}"))?;
-    leg.is_party(enc, Some(account), None, None::<fn(&u32) -> Option<u64>>)
-        .map_err(|e| anyhow::anyhow!("is_party: {e:?}"))
+    leg.is_party(
+        &keys.inner().enc,
+        true,
+        None,
+        None::<fn(&u32) -> Option<u64>>,
+    )
+    .map_err(|e| anyhow::anyhow!("is_party: {e:?}"))
 }
 
 /// THE SEAT'S DOOR (5(c)): the same pre-filter the watcher's tier 2 applies
@@ -248,7 +244,7 @@ pub fn seat_door(
     let supplies = catalogue.supplies.clone();
     leg.is_party(
         &seat.inner().enc,
-        None,
+        false,
         catalogue.max_asset_id,
         Some(move |id: &u32| supplies.get(id).copied()),
     )
@@ -259,13 +255,17 @@ pub fn seat_door(
 /// leg decrypted in the named role with that party's account keys —
 /// `LegEncrypted::decrypt`, the sender's and receiver's own reading, under
 /// the backstop bound. Only ever called with a key resolved from the
-/// settlement's own row, so the role is the key's by construction.
+/// settlement's own row, so the role is the key's by construction. A leg of
+/// the previous format is read through first (`watcher::read_through`), as
+/// every opener reads it; the line's source says so (`with_previous_format`).
 pub fn open_as_party(
     leg: &polymesh_dart::LegEncrypted,
     role: polymesh_dart::LegRole,
     keys: &crate::keys::ConfidentialKeys,
     limit: Duration,
 ) -> Answer {
+    let converted = crate::watcher::read_through(leg);
+    let leg = converted.as_ref().unwrap_or(leg);
     let started = std::time::Instant::now();
     match party_door(leg, keys) {
         Ok(Some(_)) => {}
@@ -289,13 +289,16 @@ pub fn open_as_party(
 /// `try_decrypt_with_key` at each seat index we occupy, bounded by the
 /// catalogue's highest asset and the asset's supply — exactly as the
 /// watcher's tier 2 opens a leg (`try_open_leg`), with the role it opened as
-/// kept, under the backstop bound.
+/// kept, under the backstop bound. A leg of the previous format is read
+/// through first, as `open_as_party` reads it.
 pub fn open_as_seat(
     leg: &polymesh_dart::LegEncrypted,
     seat: &crate::keys::ConfidentialKeys,
     catalogue: &crate::watcher::SeatCatalogue,
     limit: Duration,
 ) -> Answer {
+    let converted = crate::watcher::read_through(leg);
+    let leg = converted.as_ref().unwrap_or(leg);
     let started = std::time::Instant::now();
     match seat_door(leg, seat, catalogue) {
         Ok(Some(_)) => {}
@@ -310,16 +313,35 @@ pub fn open_as_seat(
         Ok(crate::watcher::Prefilter::Try { max_amount }) => max_amount,
         _ => None,
     };
-    let (leg, enc, indices, max) = (
+    let (leg, enc, indices, max, mediators, affirmation) = (
         leg.clone(),
         seat.inner().enc.clone(),
         catalogue.key_indices.clone(),
         catalogue.max_asset_id,
+        catalogue.mediator_indices.clone(),
+        seat.inner().public_keys().acct,
     );
     match bounded(limit, move || {
+        // THE ROLE, AS TODAY'S LINE NAMES IT (chain chore 7, G5a). The seat's
+        // account key lets the crate find a hidden leg's mediator entry. A leg
+        // that REVEALS its asset id — every leg we make, ruling 22 — has none
+        // at v1.0.0, so the crate can only answer `auditor n` for it; the role
+        // there is the one our registration gives that index
+        // (`chain_asset_seats.is_mediator`, read into the catalogue).
+        let revealed = matches!(leg.asset_id(), Ok(Some(_)));
         for index in indices {
-            if let Ok(found) = leg.try_decrypt_with_key(&enc, Some(index), max, max_amount) {
-                return Some(found);
+            if let Ok((opened, role)) =
+                leg.try_decrypt_with_key(&enc, Some(index), Some(&affirmation), max, max_amount)
+            {
+                let role = match (role.kind, role.index) {
+                    (polymesh_dart::LegRoleKind::Auditor, Some(i))
+                        if revealed && mediators.contains(&usize::from(i)) =>
+                    {
+                        polymesh_dart::LegRole::mediator(i)
+                    }
+                    _ => role,
+                };
+                return Some((opened, role));
             }
         }
         None
@@ -363,9 +385,14 @@ pub fn vantage_line(who: &str, key: &str, state: &str, source: &str, answer: &An
             asset,
         } => format!("decrypts as {role} · amount {amount} · asset {asset}"),
         Answer::DoesNotDecrypt => "does not decrypt".into(),
+        // THE BACKSTOP'S WORDS NAME NO REVISION (chain chore 7): they used to
+        // say 76f766f's decrypt had no bounded refusal, a claim about one pin.
+        // What holds on any build is that a spent bound is not a verdict and
+        // that a key which is not a party's is turned away at the door first.
         Answer::NoAnswerWithin(limit) => format!(
-            "does not decrypt (no answer within {} s — a key that is not a recipient's has no \
-             bounded refusal in polymesh-dart 76f766f's decrypt; the seat's own key answers in ms)",
+            "does not decrypt (no answer within {} s — the backstop's bound, not a verdict; a key \
+             that is not a party's is turned away at the door first, and the seat's own key \
+             answers in ms)",
             limit.as_secs()
         ),
         Answer::NotAParty { ms } => format!("not a party to this leg ({ms} ms)"),
@@ -376,6 +403,18 @@ pub fn vantage_line(who: &str, key: &str, state: &str, source: &str, answer: &An
         "{who:<10} {:<30} · state {state} · {source} · {answer}",
         format!("({key})")
     )
+}
+
+/// THE SOURCE, SAYING WHEN THE LEG WAS READ THROUGH (chain chore 7): a leg of
+/// the previous format opens as every opener opens it, and its lines say so
+/// in the watcher's words, so a reader of the table knows the answer came
+/// through `from_v0` and not from this build's own layout.
+pub fn with_previous_format(source: String, leg: &polymesh_dart::LegEncrypted) -> String {
+    if crate::watcher::is_previous_format(leg) {
+        format!("{source} · {}", crate::watcher::PREVIOUS_FORMAT)
+    } else {
+        source
+    }
 }
 
 /// A read that failed, as a line's source AND its answer: C48a's words.
@@ -432,10 +471,16 @@ mod tests {
             vantage_line("control", "a key we do not hold", "Finalized", "storage cleared · from the harvested SettlementCreated at 25803994:2", &Answer::NotAParty { ms: 7 }),
             "control    (a key we do not hold)         · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · not a party to this leg (7 ms)"
         );
+        // A LEG OF THE PREVIOUS FORMAT (chain chore 7, stop 2 (b)): read
+        // through, and the source says so in the watcher's own words.
+        assert_eq!(
+            vantage_line("control", "a key we do not hold", "Finalized", &format!("storage cleared · from the harvested SettlementCreated at 25803994:2 · {}", crate::watcher::PREVIOUS_FORMAT), &Answer::NotAParty { ms: 3 }),
+            "control    (a key we do not hold)         · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · a leg of the previous format (DART v0.1.0), read through `from_v0` · not a party to this leg (3 ms)"
+        );
         // THE BACKSTOP'S LINE, kept: what PR 10's control spent.
         assert_eq!(
             vantage_line("control", "a key we do not hold", "Finalized", "storage cleared · from the harvested SettlementCreated at 25803994:2", &Answer::NoAnswerWithin(Duration::from_secs(10))),
-            "control    (a key we do not hold)         · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · does not decrypt (no answer within 10 s — a key that is not a recipient's has no bounded refusal in polymesh-dart 76f766f's decrypt; the seat's own key answers in ms)"
+            "control    (a key we do not hold)         · state Finalized · storage cleared · from the harvested SettlementCreated at 25803994:2 · does not decrypt (no answer within 10 s — the backstop's bound, not a verdict; a key that is not a party's is turned away at the door first, and the seat's own key answers in ms)"
         );
         assert_eq!(
             vantage_line("sender", "not a key we hold", "Pending", "storage SettlementLegs at block 1", &Answer::NotHeld),
