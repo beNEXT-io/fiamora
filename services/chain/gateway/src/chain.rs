@@ -132,8 +132,19 @@ pub async fn chain_info() -> Result<()> {
         .cached_dart_parameters()
         .await
         .context("REFUSING: could not read cached DART parameters")?;
+    // R-77 (chain chore 9): which protocol version wrote that cache — a read only.
+    let version = api
+        .query()
+        .confidential_assets()
+        .cached_dart_parameters_version()
+        .await
+        .context("read CachedDartParametersVersion")?
+        .map(|v| (u32::from(v.major), u32::from(v.minor), u32::from(v.patch)));
     let bytes = crate::dart_params::load_from_chain(cached)?;
-    println!("dart params    : {bytes} bytes, accepted by the pinned revision");
+    println!(
+        "dart params    : {bytes} bytes, accepted by the pinned revision · {}",
+        crate::dart_params::cache_version_words(version)
+    );
 
     // WHETHER EACH ROLE IS OPEN (addendum 6, C 3) — reads only: each role's
     // spec in `RequiredClaims`, kept beside the role it was read for, and
