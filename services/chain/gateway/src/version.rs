@@ -54,24 +54,26 @@ mod tests {
     #[test]
     fn is_pinned_to_the_verifier_the_testnet_runs() {
         assert_eq!(
-            DART_REV, "406b8349e9cffeaaa48b854573f62286d6b37b7c",
-            "the pin is the verifier's own revision — polymesh-dart branch dart-v1.0.0 at \
-             406b834, which Polymesh v8.2.0 (spec 8002000) pins in its Cargo.lock at develop \
-             5a69307 (chain chore 7; confirmed with the Confidential Assets team on 10 Nov \
-             2026). Building against any other revision produces InvalidProof against that \
-             verifier — SPEC-0004 C59."
+            DART_REV, "022cee37319a338b3a06e5f0eb3b2b997c83e231",
+            "the pin is the verifier's own revision — polymesh-dart tag dart-v1.0.1 at \
+             022cee3, which Polymesh v8.2.1 (spec 8002010) pins in its Cargo.lock at the \
+             release tag v8.2.1, f304ddc (chain chore 9). Building against any other revision \
+             produces InvalidProof against that verifier — SPEC-0004 C59."
         );
     }
 
     /// THE CONSTELLATION, NOT THE CRATE (C59; chain chore 7, the order's stop 0).
     ///
-    /// The patch block names its forks by BRANCH, as the node's own does, so a
-    /// `cargo update` can move any of them. This reads the live resolution —
+    /// The patch block names its forks by TAG since chain chore 9 (by branch
+    /// before), as the node's own does, and a tag can move as a branch can, so
+    /// a `cargo update` can move any of them. This reads the live resolution —
     /// the workspace's `Cargo.lock`, not a list typed beside it — and asserts
     /// that each of the four repositories resolved to exactly one revision, the
-    /// one Polymesh v8.2.0's `Cargo.lock` holds at develop 5a69307. A fork that
-    /// moved is red here rather than `InvalidProof` on a walk; a repository that
-    /// vanished from the lock (a patch entry dropped) is red too.
+    /// one Polymesh v8.2.1's `Cargo.lock` holds at the release tag v8.2.1
+    /// (f304ddc). A fork that moved is red here rather than `InvalidProof` on a
+    /// walk; a repository that vanished from the lock (a patch entry dropped)
+    /// is red too. polymesh-dart's `-bp` and `-common` resolve from its
+    /// repository, so they are held to its one revision with it.
     ///
     /// AND THE CLIENT WITH ITS CODEGEN (chain chore 8). Each must resolve to
     /// exactly the version written below, by the rule above: a deliberate bump
@@ -83,11 +85,11 @@ mod tests {
         const CONSTELLATION: [(&str, &str); 4] = [
             (
                 "github.com/PolymeshAssociation/polymesh-dart",
-                "406b8349e9cffeaaa48b854573f62286d6b37b7c",
+                "022cee37319a338b3a06e5f0eb3b2b997c83e231",
             ),
             (
                 "github.com/PolymeshAssociation/curve-trees",
-                "bac76fa2265895fee9e075d34f73a40783d86a3a",
+                "778bb7b227b82fde871bdd3a23025489273fdf75",
             ),
             (
                 "github.com/PolymeshAssociation/crypto",
@@ -95,7 +97,7 @@ mod tests {
             ),
             (
                 "github.com/PolymeshAssociation/arkworks-algebra",
-                "ece0f9c19ad7363668b5dddf556e987a3303ac28",
+                "238087721780fc533bd04eb66d6df3ec60ac9f49",
             ),
         ];
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.lock");
@@ -122,8 +124,8 @@ mod tests {
                 resolved.get(repository),
                 Some(&BTreeSet::from([revision.to_string()])),
                 "{repository} must resolve to {revision} alone in {path} — the revision Polymesh \
-                 v8.2.0's own Cargo.lock holds; a moved branch builds a prover the verifier \
-                 rejects with InvalidProof (C59)"
+                 v8.2.1's own Cargo.lock holds at the tag v8.2.1 (f304ddc); a moved tag or branch \
+                 builds a prover the verifier rejects with InvalidProof (C59)"
             );
         }
 

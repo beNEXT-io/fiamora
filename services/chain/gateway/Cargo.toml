@@ -23,13 +23,22 @@ path = "src/main.rs"
 # deployed verifier, and four hypotheses were eliminated before version skew
 # turned out to be the answer.
 #
-# dart-v1.0.0: 406b8349e9cffeaaa48b854573f62286d6b37b7c ("Separate bound for
-# keys in distribution proof (#28)", 6 Nov 2026) since chain chore 7 — the
-# revision Polymesh v8.2.0 (spec 8002000) pins in its own Cargo.lock at
-# develop 5a69307 (PolymeshAssociation/Polymesh#2012, merged 11 Nov 2026), and
-# confirmed with the Confidential Assets team on 10 November 2026 as what
-# v8.2.0 pins. It does not descend from the v0.1.0 line below: the two
-# branches forked at c9dc01d.
+# dart-v1.0.1: 022cee37319a338b3a06e5f0eb3b2b997c83e231 ("Device derives
+# registration randomness and binds the new account comm… (#34)") since chain
+# chore 9 — the revision Polymesh v8.2.1 (spec 8002010) pins in its own
+# Cargo.lock at the release tag v8.2.1 (f304ddc, the squash of
+# PolymeshAssociation/Polymesh#2035, 25 Nov 2026). Five commits on v1.0.0
+# (#29, #30, #32, #33, #34), a fix from the bug bounty. The tag `dart-v1.0.1`
+# moved before the release (313a413, then 022cee3, by the architect's reading
+# of 24 November), so the lock is the pin and `version.rs` asserts it.
+#
+# dart-v1.0.0 before it: 406b8349e9cffeaaa48b854573f62286d6b37b7c ("Separate
+# bound for keys in distribution proof (#28)", 6 Nov 2026) from chain chore 7
+# to chain chore 8 — the revision Polymesh v8.2.0 (spec 8002000) pins in its
+# own Cargo.lock at develop 5a69307 (PolymeshAssociation/Polymesh#2012, merged
+# 11 Nov 2026), and confirmed with the Confidential Assets team on 10 November
+# 2026 as what v8.2.0 pins. It does not descend from the v0.1.0 line below:
+# the two branches forked at c9dc01d.
 #
 # dart-v0.1.0 before it: bbfb31e3b1edacb860ba87d5862437b67aac391a ("Dart
 # v0.1.0") from SPIKE-0001 to PR 10, then 76f766f732fbf290525fce663487d3c7fcc910c8
@@ -40,7 +49,7 @@ path = "src/main.rs"
 # and is not optional — see the comment there. `host_proofs` is named because
 # v1.0.0 puts every proof behind it; it is a default feature, named because we
 # rely on it.
-polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", rev = "406b8349e9cffeaaa48b854573f62286d6b37b7c", features = [
+polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", rev = "022cee37319a338b3a06e5f0eb3b2b997c83e231", features = [
   "std",
   "backend_bp",
   "host_proofs",
