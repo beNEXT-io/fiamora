@@ -1769,16 +1769,26 @@ pub struct Tier2Cost {
 /// is why `unwrap_or(0)` exists; "not enough data to fill buffer" means bytes
 /// CAME BACK and would not parse.
 ///
-/// The true cause is OPEN — plausibly the generated `settlement_leg_count`
-/// value type disagreeing with the runtime — and its probe belongs to PR 9,
-/// first checked against our own pending ref. It is left open here rather than
-/// guessed at, because a comment that names the wrong cause is worse than one
-/// that names none: the next reader stops looking.
+/// # What it was — known since chain chore 8 (14 November 2026)
 ///
-/// THE FIX IS CORRECT UNDER EVERY CANDIDATE CAUSE, which is why it stands while
-/// the cause does not. The harvest really is the durable source — legs really
-/// are removed at `Finalized`, DART-confirmed — and never halting the cursor on
-/// a failed read is right whatever made the read fail.
+/// The read that fails is the COUNT's, `SettlementLegCount` — addendum 10's
+/// error names it — and the cause is the generated value type disagreeing with
+/// the runtime, as this doc had guessed and left open until it was measured.
+/// The chain stores the count as `Compact<u32>` (the pallet's `lib.rs`
+/// 1418–1419 at `v8.2.0`), so one leg is the single byte `0x04`. `polymesh-api-codegen` 3.8.0
+/// dropped the wrapper on storage values and generated a bare `u32`, and one
+/// byte cannot fill four. So every live read of a count that EXISTED failed
+/// on those bindings, and only an absent key read cleanly, as `None`. On Testnet, addendum 10's
+/// harvest met it on 36 of 61 of other people's settlements; the other 25 were
+/// absent. 3.9.1 keeps the wrapper and `LiveReads::settlement_leg_count`
+/// unwraps it; `reads.rs`' test
+/// `the_generated_leg_count_decodes_the_byte_the_chain_stores_for_one_leg`
+/// decodes the chain's byte into the accessor's own type.
+///
+/// THE FIX STANDS FOR EVERY OTHER CAUSE, as it stood while this one was open.
+/// The harvest really is the durable source — legs really are removed at
+/// `Finalized`, DART-confirmed — and never halting the cursor on a failed read
+/// is right whatever makes a read fail.
 ///
 /// The limitation was documented and its consequence was not. A stated
 /// limitation that the code turns into a hard error is worse than an unstated
@@ -1890,8 +1900,10 @@ pub async fn classify_by_key(
                 });
             }
             // THIS IS THE WEDGE'S GRAVE — and what is buried here is the HALT,
-            // not a diagnosis. The read failed; why it failed is open (see this
-            // function's doc). Whatever the cause, one settlement we cannot read
+            // not a diagnosis. The read failed. The cause the watcher met on
+            // Testnet is known and fixed (codegen 3.8.0's bare `u32` for the
+            // chain's `Compact<u32>`; see this function's doc), and others
+            // remain possible. Whatever the cause, one settlement we cannot read
             // must not stop the cursor for every settlement after it.
             Liveness::Unreadable(e) => {
                 return Ok(Classification::Undecided {

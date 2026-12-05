@@ -39,52 +39,56 @@ opt-level = 3
 #
 #   2. THE BLOCK IS VERSIONED WITH THE DART BRANCH, and the verifier's is the
 #      one that counts. This one is the NODE'S: Polymesh's root Cargo.toml at
-#      develop 5a69307 (v8.2.0), where every fork is pinned to branch
-#      `dart-v1.0.0`. polymesh-dart's own manifest at 406b834 names other
-#      branches (`polymesh`, `main`, `polymesh-master`) and is NOT what the
-#      verifier was built with. The node's block lists `ark-host-msm-impl`, the
+#      the release tag v8.2.1 (f304ddc), where every fork is pinned to tag
+#      `dart-v1.0.1` (chain chore 9; at v8.2.0, develop 5a69307, it was branch
+#      `dart-v1.0.0`). polymesh-dart's own manifest names other branches
+#      (`polymesh`, `main`, `polymesh-master`) and is NOT what the verifier was
+#      built with. The node's block lists `ark-host-msm-impl`, the
 #      two `ark-host-hash-to-curve` crates and four curves this one lacked under
 #      v0.1.0; they are here because the node has them. Its `sp-crypto-hashing`
 #      entry is not: that is the node's own de-duplication for subxt on its
 #      polkadot-sdk fork, not part of DART's constellation. (Chain chore 7.)
 #
-#   3. A BRANCH MOVES; THE LOCK IS THE PIN. `Cargo.lock` resolves the four
-#      repositories to the node's own revisions — polymesh-dart 406b834,
-#      curve-trees bac76fa, crypto 3b095f4, arkworks-algebra ece0f9c — and
-#      `version.rs`' test reads the lockfile and asserts them, so a
-#      `cargo update` that moves a branch is red in the suite rather than
-#      `InvalidProof` on a walk.
+#   3. A BRANCH MOVES, AND SO CAN A TAG; THE LOCK IS THE PIN. `dart-v1.0.1`
+#      on polymesh-dart pointed at 313a413 at 13:55 GMT on 24 November and at
+#      022cee3 by 20:29 (the architect's reading, chain chore 9's order).
+#      `Cargo.lock` resolves the four repositories to the node's own revisions
+#      — polymesh-dart 022cee3, curve-trees 778bb7b, crypto 3b095f4,
+#      arkworks-algebra 2380877 — and `version.rs`' test reads the lockfile and
+#      asserts them, so a `cargo update` that moves a tag or a branch is red in
+#      the suite rather than `InvalidProof` on a walk.
 #
 # So "pin the prover to the verifier" means pinning ALL OF IT — eighteen forks
 # and the crate — not just the one line that names `polymesh-dart`. Building
 # against the wrong revision produces `InvalidProof` at runtime; building with
 # the wrong patch block does not compile. The second failure is the kind one.
 #
-# TRANSCRIBED FROM A PUBLIC SOURCE: Polymesh's root Cargo.toml at 5a69307, on
-# GitHub. Nothing here comes from any non-public repository.
+# TRANSCRIBED FROM A PUBLIC SOURCE: Polymesh's root Cargo.toml at the tag
+# v8.2.1 (f304ddc), on GitHub. Nothing here comes from any non-public
+# repository.
 # ═══════════════════════════════════════════════════════════════════════════
 [patch.crates-io]
-bulletproofs = { git = "https://github.com/PolymeshAssociation/curve-trees", branch = "dart-v1.0.0" }
-curve_tree_relations = { package = "relations", git = "https://github.com/PolymeshAssociation/curve-trees", branch = "dart-v1.0.0" }
-ark-ec-divisors = { package = "ark-ec-divisors", git = "https://github.com/PolymeshAssociation/curve-trees", branch = "dart-v1.0.0" }
-ark-dlog-gadget = { package = "ark-dlog-gadget", git = "https://github.com/PolymeshAssociation/curve-trees", branch = "dart-v1.0.0" }
-dock_crypto_utils = { git = "https://github.com/PolymeshAssociation/crypto", branch = "dart-v1.0.0" }
-schnorr_pok = { git = "https://github.com/PolymeshAssociation/crypto", branch = "dart-v1.0.0" }
-ark-serialize = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-ec = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-host-msm = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-ff = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-pallas = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-vesta = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-helios = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-selene = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-wei25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-curve25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-ed25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-host-msm-impl = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-host-hash-to-curve = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-host-hash-to-curve-impl = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-bn254 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-bls12-381 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-secp256k1 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
-ark-secq256k1 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", branch = "dart-v1.0.0" }
+bulletproofs = { git = "https://github.com/PolymeshAssociation/curve-trees", tag = "dart-v1.0.1" }
+curve_tree_relations = { package = "relations", git = "https://github.com/PolymeshAssociation/curve-trees", tag = "dart-v1.0.1" }
+ark-ec-divisors = { package = "ark-ec-divisors", git = "https://github.com/PolymeshAssociation/curve-trees", tag = "dart-v1.0.1" }
+ark-dlog-gadget = { package = "ark-dlog-gadget", git = "https://github.com/PolymeshAssociation/curve-trees", tag = "dart-v1.0.1" }
+dock_crypto_utils = { git = "https://github.com/PolymeshAssociation/crypto", tag = "dart-v1.0.1" }
+schnorr_pok = { git = "https://github.com/PolymeshAssociation/crypto", tag = "dart-v1.0.1" }
+ark-serialize = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-ec = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-host-msm = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-ff = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-pallas = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-vesta = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-helios = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-selene = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-wei25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-curve25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-ed25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-host-msm-impl = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-host-hash-to-curve = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-host-hash-to-curve-impl = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-bn254 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-bls12-381 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-secp256k1 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
+ark-secq256k1 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }

@@ -62,3 +62,41 @@ pub fn load_from_chain(cached: Option<Vec<u8>>) -> anyhow::Result<usize> {
     })?;
     Ok(cached.len())
 }
+
+/// WHICH PROTOCOL VERSION WROTE THE CHAIN'S CACHE — R-77 (chain chore 9). Since
+/// #2031 the chain records it in `CachedDartParametersVersion`, written by
+/// `generate_and_save_dart_params` at an upgrade, so on the day this is how a
+/// person sees that the upgrade regenerated the parameters. A read only, said
+/// beside the parameters line; the refusal's words do not change. `None` is a
+/// chain that recorded no version: a cache from genesis, or one written before
+/// #2031.
+pub fn cache_version_words(version: Option<(u32, u32, u32)>) -> String {
+    match version {
+        Some((major, minor, patch)) => {
+            format!("the chain's cache written under protocol {major}.{minor}.{patch}")
+        }
+        None => "the chain records no protocol version for its cache (a cache from genesis, or \
+                 one written before #2031)"
+            .to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R-77's words, pinned: the version as the chain records it, and its
+    /// absence named rather than left blank.
+    #[test]
+    fn the_cache_version_is_said_in_words() {
+        assert_eq!(
+            cache_version_words(Some((1, 0, 1))),
+            "the chain's cache written under protocol 1.0.1"
+        );
+        assert_eq!(
+            cache_version_words(None),
+            "the chain records no protocol version for its cache (a cache from genesis, or one \
+             written before #2031)"
+        );
+    }
+}

@@ -303,13 +303,18 @@ impl ChainReads for LiveReads<'_> {
         Ok(state.map(|s| s.encode()))
     }
 
+    /// The chain stores the count as `Compact<u32>`, and since codegen 3.9.1
+    /// the generated accessor keeps the wrapper (chain chore 8): unwrapped here,
+    /// so the trait still answers a plain `u32`.
     async fn settlement_leg_count(&self, reference: &[u8; 32]) -> Result<Option<u32>> {
-        self.api
+        let count = self
+            .api
             .query_at(self.hash)
             .confidential_assets()
             .settlement_leg_count(Self::chain_ref(reference)?)
             .await
-            .context("read SettlementLegCount")
+            .context("read SettlementLegCount")?;
+        Ok(count.map(|count| count.0))
     }
 
     async fn settlement_leg(&self, reference: &[u8; 32], leg_id: u8) -> Result<Option<Vec<u8>>> {
@@ -653,5 +658,59 @@ mod tests {
         assert_eq!(LegParty::Sender.encode(), vec![0]);
         assert_eq!(LegParty::Receiver.encode(), vec![1]);
         assert_eq!(LegParty::Mediator(3).encode(), vec![2, 3]);
+    }
+
+    /// THE CHAIN'S OWN BYTE, DECODED INTO THE TYPE THE GENERATED ACCESSOR
+    /// DECODES INTO (chain chore 8, stop 0).
+    ///
+    /// The chain stores `SettlementLegCount` as `Compact<u32>`
+    /// (`pallets/confidential-assets/src/lib.rs` 1418–1419 at `v8.2.0`), so one
+    /// leg is the single byte `0x04`. The seam is the generated accessor's own
+    /// signature: `value_of` names the `V` of its `Result<Option<V>>`, which is
+    /// the type `LiveReads::settlement_leg_count` hands to the client's
+    /// `get_storage_by_key`, and the test decodes the chain's byte into it. No
+    /// node: the recorded stand-in answers a decoded `u32` and so never meets
+    /// the decode.
+    ///
+    /// Where the generated type is a bare `u32` (`polymesh-api-codegen` 3.8.0
+    /// dropped the wrapper on storage values), one byte cannot fill four, and
+    /// this is red with the words the watcher met on 36 of other people's
+    /// settlements: *Not enough data to fill buffer*.
+    #[test]
+    fn the_generated_leg_count_decodes_the_byte_the_chain_stores_for_one_leg() {
+        use std::future::Future;
+        use std::marker::PhantomData;
+
+        /// The `V` of an accessor's `Result<Option<V>>`, named from the
+        /// accessor's own signature — whatever the bindings generate.
+        fn value_of<'q, S: 'q, K, F, Fut, V>(_accessor: F) -> PhantomData<V>
+        where
+            F: Fn(&'q S, K) -> Fut,
+            Fut: Future<Output = polymesh_api_client::error::Result<Option<V>>>,
+        {
+            PhantomData
+        }
+
+        /// Decodes all of `bytes` as `V`, as the client's storage read does.
+        fn decode_as<V: Decode + Into<u32>>(
+            _: PhantomData<V>,
+            mut bytes: &[u8],
+        ) -> std::result::Result<u32, String> {
+            let value = V::decode(&mut bytes).map_err(|e| e.to_string())?;
+            if !bytes.is_empty() {
+                return Err(format!("{} byte(s) left undecoded", bytes.len()));
+            }
+            Ok(value.into())
+        }
+
+        let generated = value_of(
+            crate::polymesh::api::confidential_assets::ConfidentialAssetsQueryApi::settlement_leg_count,
+        );
+        assert_eq!(
+            decode_as(generated, &[0x04]),
+            Ok(1),
+            "SettlementLegCount for one leg is the chain's Compact<u32> byte 0x04; the generated \
+             accessor must decode it as 1"
+        );
     }
 }

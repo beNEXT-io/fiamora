@@ -56,12 +56,13 @@ fn testnets_v0_cache_is_refused_with_both_causes_and_this_pins_own_loads() {
     let own = this_pins_own();
     assert_eq!(
         own.len(),
-        2_171_190,
-        "this pin's own parameters, as stop 4 measured them"
+        2_167_217,
+        "this pin's own parameters: 2,167,217 bytes at v1.0.1 (chain chore 9), where v1.0.0's \
+         were 2,171,190 (chain chore 7's stop 4)"
     );
 
     let refused = load_from_chain(Some(testnets_cache()))
-        .expect_err("v1.0.0 refuses v0.1.0's cached parameters (F4)");
+        .expect_err("this pin refuses v0.1.0's cached parameters (F4)");
     let words = format!("{refused:#}");
     println!("{words}");
     for needle in [

@@ -4513,7 +4513,8 @@ mod tests {
                  holds — fields that differ from the recorded state: [\"identity\", \"rho\", \
                  \"current_rho\", \"randomness\", \"current_randomness\"]"
             ),
-            "the heal as it stands, on DART v1.0.0"
+            "the heal as it stands, on this build (DART v1.0.0 since chain chore 7, v1.0.1 since \
+             chain chore 9)"
         );
     }
 
@@ -4534,7 +4535,7 @@ mod tests {
         assert_eq!(
             golden_heal_first_difference(&w, &V1),
             None,
-            "the v1.0.0 golden rebuilds from its recorded operations on DART v1.0.0"
+            "the v1.0.0 golden rebuilds from its recorded operations on this build"
         );
         let golden: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(GOLDEN_V1).expect("the v1 golden"))
@@ -4542,7 +4543,7 @@ mod tests {
         assert_eq!(
             golden["provenance"]["dart"].as_str(),
             Some(GOLDEN_V1_REV),
-            "captured on this pin"
+            "captured on 406b834, the v1.0.0 pin, and never again"
         );
         for account in golden["accounts"].as_array().expect("accounts") {
             for step in account["steps"].as_array().expect("steps") {
@@ -4554,7 +4555,7 @@ mod tests {
                     .expect("a LegEncrypted");
                     assert!(
                         encrypted.decode().is_ok(),
-                        "its legs are this build's own layout"
+                        "its legs, v1.0.0's, decode on this build"
                     );
                 }
             }
@@ -4655,8 +4656,27 @@ mod tests {
     /// upgrade, and only the heal is in question.
     #[tokio::test]
     async fn the_golden_sealed_rows_are_current_and_still_prove() {
+        golden_rows_are_current_and_still_prove(&V0).await;
+    }
+
+    /// (i) AGAIN, OF THE v1.0.0 GOLDEN (chain chore 9, the order's stop 1,
+    /// question 1). The next protocol move is measured against
+    /// `golden-v1.json`, so its rows are asked the same: sealed by a v1.0.0
+    /// build at `406b834`, does each open to the same state and leaf and read
+    /// as current on this build, and do a sender's and a receiver's
+    /// affirmation built from them on a new leg of the old asset pass the
+    /// crate's own verifier? Not captured again: the file is the v1.0.0 build's.
+    #[tokio::test]
+    async fn the_golden_v1_sealed_rows_are_current_and_still_prove() {
+        golden_rows_are_current_and_still_prove(&V1).await;
+    }
+
+    async fn golden_rows_are_current_and_still_prove(file: &GoldenFile) {
         let w = GoldenWorld::new();
-        let golden = golden_json();
+        let golden: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(file.path).expect("the golden"))
+                .expect("the golden's json");
+        let rev = &file.rev[..7];
         let accounts = golden["accounts"].as_array().expect("accounts");
 
         // THE CHAIN AS THE GOLDEN LEFT IT: every recorded leaf in the tree, and
@@ -4687,7 +4707,7 @@ mod tests {
                 is_current(&tree, &published, state)
                     .await
                     .expect("judge the row"),
-                "{who} in {asset}: the row a v0.1.0 build sealed is current on this build"
+                "{who} in {asset}: the row a {rev} build sealed is current on this build"
             );
         }
         let superseded = golden_open(&w, &accounts[0]["opening"]);
@@ -4695,11 +4715,12 @@ mod tests {
             !is_current(&tree, &published, &superseded)
                 .await
                 .expect("judge the row"),
-            "and a row the account moved past is not — the same leaf, its nullifier published"
+            "and a row the account moved past is not — the same leaf, its nullifier published \
+             ({rev}'s golden)"
         );
 
         // A NEW LEG OF THE OLD ASSET, made by this build: the issuer sends 50 of
-        // asset 9700 to the investor, each proving from its v0.1.0 row.
+        // asset 9700 to the investor, each proving from its row as recorded.
         const NEW: u64 = 50;
         let leg = w.leg(GOLDEN_A, NEW, 3);
         let (leg_ref, encrypted) = leg.decode(0).expect("this build's own leg");
@@ -4723,10 +4744,10 @@ mod tests {
             &mut issuer,
             &tree,
         )
-        .expect("a sender's affirmation builds from the v0.1.0 row");
+        .unwrap_or_else(|e| panic!("a sender's affirmation builds from the {rev} row: {e:?}"));
         sender
             .verify(&encrypted, &root, &mut rng)
-            .expect("and the crate's own verifier accepts it");
+            .unwrap_or_else(|e| panic!("the crate's own verifier accepts the {rev} sender: {e:?}"));
 
         let mut investor = row("investor");
         let receiver = crate::burst::build_receiver_affirmation(
@@ -4737,10 +4758,12 @@ mod tests {
             &mut investor,
             &tree,
         )
-        .expect("a receiver's affirmation builds from the v0.1.0 row");
+        .unwrap_or_else(|e| panic!("a receiver's affirmation builds from the {rev} row: {e:?}"));
         receiver
             .verify(&encrypted, &root, &mut rng)
-            .expect("and the crate's own verifier accepts it");
+            .unwrap_or_else(|e| {
+                panic!("the crate's own verifier accepts the {rev} receiver: {e:?}")
+            });
     }
 
     /// The golden's seat catalogue: the platform seat at index 0 on both
